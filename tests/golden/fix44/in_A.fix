@@ -1,0 +1,148 @@
+# FIX 4.4 decode corpus (tests/unit/FixCodecTest.cpp reads it). SOH is written '|', any other byte outside 0x20..0x7E
+# (and '|', '\') as \xHH. BodyLength and CheckSum are literal: a case that needs them wrong says so.
+#   case <name>                 a case; `row <name>` tags the framing or field rule it covers (accepting or refusing)
+#   max <n>                     the decoder's maxMessageBytes for the case (default 4096)
+#   wire <bytes>                the message
+#   expect message | reject <SessionRejectReason> <RefTagID> | garbled <rule> | unsupported
+#   text <text>                 the Reject's Text, or the Logout text of a garbled frame
+#   msgtype <value>, seq <n>|none   the MsgType and MsgSeqNum the result reports
+#   field <tag> <value>         a decoded message's fields from MsgType on, every one, in wire order
+#   number <tag> <n>            a field's value read by type (10^-8 units, ms since the epoch, the integer)
+#   ignored <tag>               an IGNORED field: listed among the fields, never returned by the getters
+# Rows ignored_<MsgType|header> and refused_<MsgType|header> cover the field classes of the table per message.
+
+case a_logon_every_tag
+row enum
+wire 8=FIX.4.4|9=144|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|553=CLIENT1|554=c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LXNlY3I|789=1|9001=Y|10=170|
+expect message
+msgtype A
+seq 1
+field 35 A
+field 49 CLIENT1
+field 56 OEX
+field 34 1
+field 52 20261128-12:00:00.000
+field 98 0
+field 108 30
+field 141 Y
+field 553 CLIENT1
+field 554 c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LXNlY3I
+field 789 1
+field 9001 Y
+number 108 30
+number 789 1
+
+case a_logon_without_reset_flag
+row required
+wire 8=FIX.4.4|9=72|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|554=pw|10=135|
+expect message
+field 35 A
+field 49 CLIENT1
+field 56 OEX
+field 34 1
+field 52 20261128-12:00:00.000
+field 98 0
+field 108 30
+field 554 pw
+
+case a_logon_with_the_resume_tag
+wire 8=FIX.4.4|9=90|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|554=pw|9005=123456|10=245|
+expect message
+field 35 A
+field 49 CLIENT1
+field 56 OEX
+field 34 1
+field 52 20261128-12:00:00.000
+field 98 0
+field 108 30
+field 141 Y
+field 554 pw
+field 9005 123456
+number 9005 123456
+
+case a_encrypt_method_des
+row enum
+wire 8=FIX.4.4|9=78|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=1|108=30|141=Y|554=pw|10=187|
+expect reject 5 98
+seq 1
+
+case a_encrypt_method_leading_zeros
+row enum
+wire 8=FIX.4.4|9=80|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=000|108=30|141=Y|554=pw|10=019|
+expect message
+field 35 A
+field 49 CLIENT1
+field 56 OEX
+field 34 1
+field 52 20261128-12:00:00.000
+field 98 000
+field 108 30
+field 141 Y
+field 554 pw
+number 98 0
+
+case a_heartbeat_interval_negative
+row type
+wire 8=FIX.4.4|9=78|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=-5|141=Y|554=pw|10=185|
+expect reject 6 108
+
+case a_reset_flag_not_boolean
+row type
+wire 8=FIX.4.4|9=78|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=y|554=pw|10=218|
+expect reject 6 141
+
+case a_cancel_on_disconnect_not_boolean
+row type
+wire 8=FIX.4.4|9=85|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|554=pw|9001=1|10=241|
+expect reject 6 9001
+
+case a_password_missing
+row required
+wire 8=FIX.4.4|9=71|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|10=240|
+expect reject 1 554
+
+case a_heartbeat_interval_missing
+row required
+wire 8=FIX.4.4|9=71|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|141=Y|554=pw|10=121|
+expect reject 1 108
+
+case a_msg_types_group
+row refused_A
+wire 8=FIX.4.4|9=96|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|554=pw|384=1|372=D|385=R|10=022|
+expect reject 2 384
+
+case a_raw_data
+row refused_A
+wire 8=FIX.4.4|9=84|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|95=4|96=abcd|10=011|
+expect reject 2 95
+
+case a_sending_time_missing
+row required
+wire 8=FIX.4.4|9=53|35=A|49=CLIENT1|56=OEX|34=1|98=0|108=30|141=Y|554=pw|10=246|
+expect reject 1 52
+
+case a_test_message_indicator_no
+row ignored_A
+wire 8=FIX.4.4|9=84|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|554=pw|464=N|10=225|
+expect message
+field 35 A
+field 49 CLIENT1
+field 56 OEX
+field 34 1
+field 52 20261128-12:00:00.000
+field 98 0
+field 108 30
+field 141 Y
+field 554 pw
+field 464 N
+ignored 464
+
+case a_test_message_indicator_yes
+row ignored_A
+wire 8=FIX.4.4|9=84|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|554=pw|464=Y|10=236|
+expect reject 5 464
+
+case a_max_message_size
+row refused_A
+wire 8=FIX.4.4|9=87|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|554=pw|383=1024|10=093|
+expect reject 2 383

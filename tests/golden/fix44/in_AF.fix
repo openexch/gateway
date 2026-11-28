@@ -1,0 +1,83 @@
+# FIX 4.4 decode corpus (tests/unit/FixCodecTest.cpp reads it). SOH is written '|', any other byte outside 0x20..0x7E
+# (and '|', '\') as \xHH. BodyLength and CheckSum are literal: a case that needs them wrong says so.
+#   case <name>                 a case; `row <name>` tags the framing or field rule it covers (accepting or refusing)
+#   max <n>                     the decoder's maxMessageBytes for the case (default 4096)
+#   wire <bytes>                the message
+#   expect message | reject <SessionRejectReason> <RefTagID> | garbled <rule> | unsupported
+#   text <text>                 the Reject's Text, or the Logout text of a garbled frame
+#   msgtype <value>, seq <n>|none   the MsgType and MsgSeqNum the result reports
+#   field <tag> <value>         a decoded message's fields from MsgType on, every one, in wire order
+#   number <tag> <n>            a field's value read by type (10^-8 units, ms since the epoch, the integer)
+#   ignored <tag>               an IGNORED field: listed among the fields, never returned by the getters
+# Rows ignored_<MsgType|header> and refused_<MsgType|header> cover the field classes of the table per message.
+
+case af_all_orders
+wire 8=FIX.4.4|9=71|35=AF|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|584=mass-1|585=7|10=249|
+expect message
+msgtype AF
+field 35 AF
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 584 mass-1
+field 585 7
+number 585 7
+
+case af_one_market
+wire 8=FIX.4.4|9=87|35=AF|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|584=mass-2|585=1|55=BTC-USD|54=2|10=110|
+expect message
+field 35 AF
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 584 mass-2
+field 585 1
+field 55 BTC-USD
+field 54 2
+
+case af_type_with_leading_zeros
+row enum
+wire 8=FIX.4.4|9=72|35=AF|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|584=mass-3|585=07|10=044|
+expect message
+field 35 AF
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 584 mass-3
+field 585 07
+number 585 7
+
+case af_type_party
+row enum
+wire 8=FIX.4.4|9=71|35=AF|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|584=mass-4|585=8|10=253|
+expect reject 5 585
+
+case af_request_id_missing
+row required
+wire 8=FIX.4.4|9=60|35=AF|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|585=7|10=006|
+expect reject 1 584
+
+case af_account
+wire 8=FIX.4.4|9=76|35=AF|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|584=mass-5|585=7|1=42|10=215|
+expect message
+field 35 AF
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 584 mass-5
+field 585 7
+field 1 42
+
+case af_trading_session
+row refused_AF
+wire 8=FIX.4.4|9=80|35=AF|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|584=mass-6|585=7|336=OPEN|10=010|
+expect reject 2 336
+
+case af_security_id
+row refused_AF
+wire 8=FIX.4.4|9=92|35=AF|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|584=mass-7|585=1|55=BTC-USD|48=BTCUSD|10=005|
+expect reject 2 48

@@ -1,0 +1,30 @@
+# FIX 4.4 encode corpus: the exact bytes the encoder writes for each case of tests/unit/FixCodecTest.cpp (built there
+# by case name with the setters), BodyLength and CheckSum included. The same file is read back by the decoder in the
+# gateway's own direction (expect message). Format as the decode corpus (in_*.fix).
+
+case bmr_cancel_replace
+wire 8=FIX.4.4|9=149|35=j|49=OEX|56=CLIENT1|34=5|52=20261128-12:00:00.123|45=7|372=G|380=3|58=OrderCancelReplaceRequest is not supported yet: cancel and send a new order|10=153|
+expect message
+field 35 j
+field 49 OEX
+field 56 CLIENT1
+field 34 5
+field 52 20261128-12:00:00.123
+field 45 7
+field 372 G
+field 380 3
+field 58 OrderCancelReplaceRequest is not supported yet: cancel and send a new order
+
+case bmr_core_unavailable
+wire 8=FIX.4.4|9=102|35=j|49=OEX|56=CLIENT1|34=5|52=20261128-12:00:00.123|45=8|372=D|379=order-9|380=4|58=CORE_UNAVAILABLE|10=204|
+expect message
+field 35 j
+field 49 OEX
+field 56 CLIENT1
+field 34 5
+field 52 20261128-12:00:00.123
+field 45 8
+field 372 D
+field 379 order-9
+field 380 4
+field 58 CORE_UNAVAILABLE

@@ -1,0 +1,19 @@
+# FIX 4.4 encode corpus: the exact bytes the encoder writes for each case of tests/unit/FixCodecTest.cpp (built there
+# by case name with the setters), BodyLength and CheckSum included. The same file is read back by the decoder in the
+# gateway's own direction (expect message). Format as the decode corpus (in_*.fix).
+
+case ocr_too_late
+wire 8=FIX.4.4|9=113|35=9|49=OEX|56=CLIENT1|34=5|52=20261128-12:00:00.123|37=1001|11=cancel-1|41=order-1|39=8|434=1|102=0|58=not open|10=127|
+expect message
+field 35 9
+field 49 OEX
+field 56 CLIENT1
+field 34 5
+field 52 20261128-12:00:00.123
+field 37 1001
+field 11 cancel-1
+field 41 order-1
+field 39 8
+field 434 1
+field 102 0
+field 58 not open

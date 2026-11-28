@@ -667,6 +667,59 @@ if(GW_PG_TESTS)
     endforeach()
 endif()
 
+# The FIX codec (fix/, oe_fix_codec) T0: the 4.4 table, the strict decoder and framer against the golden corpus
+# (tests/golden/fix44: one file per MsgType, framing, unknown and unsupported MsgTypes, the outbound bytes, the decimal
+# and timestamp forms), every rule in both transport modes, and the encoder byte for byte. fix.fuzz_replay is the
+# seeded random leg (no fuzzing engine: the same seeds with any compiler, bounded to seconds).
+set(GW_FIX_GOLDEN_DEFINITION GW_FIX_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/fix44")
+add_executable(gw_fix_codec_tests unit/TestMain.cpp unit/FixCodecTest.cpp)
+target_include_directories(gw_fix_codec_tests PRIVATE unit)
+target_compile_definitions(gw_fix_codec_tests PRIVATE ${GW_FIX_GOLDEN_DEFINITION})
+target_link_libraries(gw_fix_codec_tests PRIVATE oe_fix_codec)
+target_compile_options(gw_fix_codec_tests PRIVATE ${GW_WARNINGS})
+add_test(NAME fix.codec COMMAND gw_fix_codec_tests)
+add_executable(gw_fix_fuzz_tests unit/TestMain.cpp unit/FixFuzzTest.cpp)
+target_include_directories(gw_fix_fuzz_tests PRIVATE unit)
+target_compile_definitions(gw_fix_fuzz_tests PRIVATE ${GW_FIX_GOLDEN_DEFINITION})
+target_link_libraries(gw_fix_fuzz_tests PRIVATE oe_fix_codec)
+target_compile_options(gw_fix_fuzz_tests PRIVATE ${GW_WARNINGS})
+add_test(NAME fix.fuzz_replay COMMAND gw_fix_fuzz_tests fix_fuzz_replay)
+set_tests_properties(fix.fuzz_replay PROPERTIES TIMEOUT 120)
+
+# Controls for the codec rows: each build compiles the codec sources with one rule switched off (test-only defines,
+# never in a binary) and runs the case that guards it; the case must fail with the named text.
+#   GW_NC_FIX_NO_CHECKSUM             the CheckSum value is not compared
+#   GW_NC_FIX_LAX_BODYLENGTH          a frame ends at the first SOH 10= after MsgType, whatever BodyLength says
+#   GW_NC_FIX_DUP_TAG_LAST_WINS       a repeated tag replaces the earlier value
+#   GW_NC_FIX_UNKNOWN_TAG_IGNORED     a tag outside the table is skipped
+#   GW_NC_FIX_PLAINTEXT_RULES_DIFFER  a plaintext decoder takes an empty value to the type check
+#   GW_NC_FIX_REFUSED_IGNORED         a field the table refuses for its meaning is taken and dropped
+set(GW_FIX_CODEC_CONTROLS
+    "GW_NC_FIX_NO_CHECKSUM|fix_codec_checksum|bad CheckSum accepted"
+    "GW_NC_FIX_LAX_BODYLENGTH|fix_codec_bodylength|wrong BodyLength accepted"
+    "GW_NC_FIX_DUP_TAG_LAST_WINS|fix_codec_duplicate_tag|duplicate tag accepted"
+    "GW_NC_FIX_UNKNOWN_TAG_IGNORED|fix_codec_unknown_tag|unknown tag ignored"
+    "GW_NC_FIX_PLAINTEXT_RULES_DIFFER|fix_codec_same_rules_every_mode|rule differs between TLS and plaintext"
+    "GW_NC_FIX_REFUSED_IGNORED|fix_codec_refused_semantic|refused-semantic field ignored")
+set(GW_FIX_CODEC_TEST_SOURCES)
+foreach(_source IN LISTS GW_FIX_CODEC_SOURCES)
+    list(APPEND GW_FIX_CODEC_TEST_SOURCES "${PROJECT_SOURCE_DIR}/${_source}")
+endforeach()
+foreach(control IN LISTS GW_FIX_CODEC_CONTROLS)
+    string(REPLACE "|" ";" parts "${control}")
+    list(GET parts 0 define)
+    list(GET parts 1 case)
+    list(GET parts 2 text)
+    string(TOLOWER "${define}" target)
+    add_executable(${target} unit/TestMain.cpp unit/FixCodecTest.cpp ${GW_FIX_CODEC_TEST_SOURCES})
+    target_include_directories(${target} PRIVATE unit "${PROJECT_SOURCE_DIR}/fix")
+    target_compile_definitions(${target} PRIVATE ${GW_FIX_GOLDEN_DEFINITION} ${define})
+    target_link_libraries(${target} PRIVATE gw_common)
+    target_compile_options(${target} PRIVATE ${GW_WARNINGS})
+    add_test(NAME fix.${target} COMMAND ${target} ${case})
+    set_tests_properties(fix.${target} PROPERTIES PASS_REGULAR_EXPRESSION "${text}")
+endforeach()
+
 add_test(NAME lock COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/lock/lock_test.sh" "${PROJECT_SOURCE_DIR}" "${CMAKE_COMMAND}"
     "${CMAKE_CURRENT_BINARY_DIR}/lock-work")
 

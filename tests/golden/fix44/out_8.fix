@@ -1,0 +1,153 @@
+# FIX 4.4 encode corpus: the exact bytes the encoder writes for each case of tests/unit/FixCodecTest.cpp (built there
+# by case name with the setters), BodyLength and CheckSum included. The same file is read back by the decoder in the
+# gateway's own direction (expect message). Format as the decode corpus (in_*.fix).
+
+case er_pending_new
+wire 8=FIX.4.4|9=204|35=8|49=OEX|56=CLIENT1|34=5|52=20261128-12:00:00.123|37=1001|11=order-1|17=7-42|150=A|39=A|636=Y|55=BTC-USD|54=1|38=1.5|40=2|44=50000.25|151=1.5|14=0|6=0|60=20261128-12:00:00.120|9002=PENDING_NEW|9004=42|10=029|
+expect message
+field 35 8
+field 49 OEX
+field 56 CLIENT1
+field 34 5
+field 52 20261128-12:00:00.123
+field 37 1001
+field 11 order-1
+field 17 7-42
+field 150 A
+field 39 A
+field 636 Y
+field 55 BTC-USD
+field 54 1
+field 38 1.5
+field 40 2
+field 44 50000.25
+field 151 1.5
+field 14 0
+field 6 0
+field 60 20261128-12:00:00.120
+field 9002 PENDING_NEW
+field 9004 42
+
+case er_partial_fill
+wire 8=FIX.4.4|9=244|35=8|49=OEX|56=CLIENT1|34=5|52=20261128-12:00:00.123|37=1001|11=order-1|17=7-44|150=F|39=1|636=Y|55=BTC-USD|54=1|38=1.5|40=2|44=50000.25|32=0.5|31=50000.25|151=1|14=0.5|6=50000.25|60=20261128-12:00:00.121|9002=PARTIALLY_FILLED|9003=777|9004=44|10=249|
+expect message
+field 35 8
+field 49 OEX
+field 56 CLIENT1
+field 34 5
+field 52 20261128-12:00:00.123
+field 37 1001
+field 11 order-1
+field 17 7-44
+field 150 F
+field 39 1
+field 636 Y
+field 55 BTC-USD
+field 54 1
+field 38 1.5
+field 40 2
+field 44 50000.25
+field 32 0.5
+field 31 50000.25
+field 151 1
+field 14 0.5
+field 6 50000.25
+field 60 20261128-12:00:00.121
+field 9002 PARTIALLY_FILLED
+field 9003 777
+field 9004 44
+
+case er_rejected
+wire 8=FIX.4.4|9=242|35=8|49=OEX|56=CLIENT1|34=5|52=20261128-12:00:00.123|37=1002|11=0b7f6c2e-5a1d-4c3e-9f20-1a2b3c4d5e6f|17=7-45|150=8|39=8|103=0|55=ETH-USD|54=2|38=10|40=1|151=0|14=0|6=0|60=20261128-12:00:00.122|58=PRICE_COLLAR meReason=3|9002=REJECTED|9004=45|10=157|
+expect message
+field 35 8
+field 49 OEX
+field 56 CLIENT1
+field 34 5
+field 52 20261128-12:00:00.123
+field 37 1002
+field 11 0b7f6c2e-5a1d-4c3e-9f20-1a2b3c4d5e6f
+field 17 7-45
+field 150 8
+field 39 8
+field 103 0
+field 55 ETH-USD
+field 54 2
+field 38 10
+field 40 1
+field 151 0
+field 14 0
+field 6 0
+field 60 20261128-12:00:00.122
+field 58 PRICE_COLLAR meReason=3
+field 9002 REJECTED
+field 9004 45
+
+case er_armed_stop
+wire 8=FIX.4.4|9=229|35=8|49=OEX|56=CLIENT1|34=5|52=20261128-12:00:00.123|37=1003|11=stop-1|17=7-46|150=0|39=0|636=N|55=BTC-USD|54=2|38=0.00000001|40=4|44=49000|99=49500.5|151=0.00000001|14=0|6=0|60=20261128-12:00:00.123|9002=PENDING_TRIGGER|9004=46|10=249|
+expect message
+field 35 8
+field 49 OEX
+field 56 CLIENT1
+field 34 5
+field 52 20261128-12:00:00.123
+field 37 1003
+field 11 stop-1
+field 17 7-46
+field 150 0
+field 39 0
+field 636 N
+field 55 BTC-USD
+field 54 2
+field 38 0.00000001
+field 40 4
+field 44 49000
+field 99 49500.5
+field 151 0.00000001
+field 14 0
+field 6 0
+field 60 20261128-12:00:00.123
+field 9002 PENDING_TRIGGER
+field 9004 46
+
+case er_no_open_orders
+wire 8=FIX.4.4|9=165|35=8|49=OEX|56=CLIENT1|34=5|52=20261128-12:00:00.123|37=NONE|17=7-x1-1795867200000-1|150=I|39=8|55=NONE|54=1|151=0|14=0|6=0|58=no open orders|584=mass-1|911=0|912=Y|10=243|
+expect message
+field 35 8
+field 49 OEX
+field 56 CLIENT1
+field 34 5
+field 52 20261128-12:00:00.123
+field 37 NONE
+field 17 7-x1-1795867200000-1
+field 150 I
+field 39 8
+field 55 NONE
+field 54 1
+field 151 0
+field 14 0
+field 6 0
+field 58 no open orders
+field 584 mass-1
+field 911 0
+field 912 Y
+
+case er_resent
+wire 8=FIX.4.4|9=144|35=8|49=OEX|56=CLIENT1|34=5|43=Y|52=20261128-12:00:05.000|122=20261128-12:00:00.123|37=1001|17=7-42|150=A|39=A|55=BTC-USD|54=1|151=1.5|14=0|6=0|10=246|
+expect message
+field 35 8
+field 49 OEX
+field 56 CLIENT1
+field 34 5
+field 43 Y
+field 52 20261128-12:00:05.000
+field 122 20261128-12:00:00.123
+field 37 1001
+field 17 7-42
+field 150 A
+field 39 A
+field 55 BTC-USD
+field 54 1
+field 151 1.5
+field 14 0
+field 6 0
