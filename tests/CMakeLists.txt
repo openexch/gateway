@@ -211,8 +211,9 @@ add_dependencies(gw_stream_tests gw_test_slow_dns)
 add_test(NAME stream COMMAND gw_stream_tests)
 set_tests_properties(stream PROPERTIES ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:gw_test_slow_dns>")
 
-# Controls for the stream rows: each build compiles StreamCore and WsServer with one rule switched off (test-only
-# defines, never in a binary) and runs the case that guards it; the case must fail with the named text.
+# Controls for the stream rows: each build compiles StreamCore, WsServer and the event follower and snapshot stitch of
+# gw_common (EventFollower.cpp, SnapshotStitch.cpp: three of the rules live there) with one rule switched off
+# (test-only defines, never in a binary) and runs the case that guards it; the case must fail with the named text.
 #   GW_NC_STITCH_INCLUSIVE      the live frames after a stitched snapshot start at asOf.eventSeq instead of above it
 #   GW_NC_SINGLE_PAGE_ASOF      the folded span starts at the last page's position instead of the first page's
 #   GW_NC_NO_REPLAY             a hole in the event stream is skipped, never replayed
@@ -246,9 +247,45 @@ foreach(control IN LISTS GW_STREAM_CONTROLS)
     string(TOLOWER "${define}" target)
     string(REPLACE "gw_nc_" "gw_stream_nc_" target "${target}")
     add_executable(${target} unit/TestMain.cpp unit/StreamCoreTest.cpp unit/WsServerTest.cpp
-        "${PROJECT_SOURCE_DIR}/stream/StreamCore.cpp" "${PROJECT_SOURCE_DIR}/stream/WsServer.cpp")
+        "${PROJECT_SOURCE_DIR}/stream/StreamCore.cpp" "${PROJECT_SOURCE_DIR}/stream/WsServer.cpp"
+        "${PROJECT_SOURCE_DIR}/common/src/EventFollower.cpp" "${PROJECT_SOURCE_DIR}/common/src/SnapshotStitch.cpp")
     target_include_directories(${target} PRIVATE unit "${PROJECT_SOURCE_DIR}/stream")
     target_compile_definitions(${target} PRIVATE ${define} GW_NO_ORDER_ENTRY)
+    target_link_libraries(${target} PRIVATE gw_common)
+    target_compile_options(${target} PRIVATE ${GW_WARNINGS})
+    add_test(NAME ${target} COMMAND ${target} ${case})
+    set_tests_properties(${target} PROPERTIES PASS_REGULAR_EXPRESSION "${text}")
+endforeach()
+
+# The order event follower and the snapshot stitch of gw_common on their own (tests/unit/EventFollowerTest.cpp, over
+# the model core of CoreModel.h): the components any consumer of the order event stream builds on.
+add_executable(gw_follow_tests unit/TestMain.cpp unit/EventFollowerTest.cpp)
+target_include_directories(gw_follow_tests PRIVATE unit)
+target_link_libraries(gw_follow_tests PRIVATE gw_common)
+target_compile_options(gw_follow_tests PRIVATE ${GW_WARNINGS})
+add_test(NAME follow COMMAND gw_follow_tests)
+
+# Controls for the follower rows: EventFollower and SnapshotStitch built with one rule switched off (the same test-only
+# defines as the stream's controls of those rules, never in a binary) and the case that guards it; the case must fail
+# with the named text.
+#   GW_NC_NO_REPLAY             a hole in the event stream is skipped, never replayed
+#   GW_NC_STITCH_INCLUSIVE      the events that follow a stitch start at asOf.eventSeq instead of above it
+#   GW_NC_SINGLE_PAGE_ASOF      the folded span starts at the last page's position instead of the first page's
+set(GW_FOLLOW_CONTROLS
+    "GW_NC_NO_REPLAY|follow_gap_is_replayed|event [0-9]+ missing"
+    "GW_NC_STITCH_INCLUSIVE|follow_stitch_across_pages|following event [0-9]+ at or below asOf"
+    "GW_NC_SINGLE_PAGE_ASOF|follow_stitch_across_pages|stitched state differs from the core")
+foreach(control IN LISTS GW_FOLLOW_CONTROLS)
+    string(REPLACE "|" ";" parts "${control}")
+    list(GET parts 0 define)
+    list(GET parts 1 case)
+    list(GET parts 2 text)
+    string(TOLOWER "${define}" target)
+    string(REPLACE "gw_nc_" "gw_follow_nc_" target "${target}")
+    add_executable(${target} unit/TestMain.cpp unit/EventFollowerTest.cpp
+        "${PROJECT_SOURCE_DIR}/common/src/EventFollower.cpp" "${PROJECT_SOURCE_DIR}/common/src/SnapshotStitch.cpp")
+    target_include_directories(${target} PRIVATE unit)
+    target_compile_definitions(${target} PRIVATE ${define})
     target_link_libraries(${target} PRIVATE gw_common)
     target_compile_options(${target} PRIVATE ${GW_WARNINGS})
     add_test(NAME ${target} COMMAND ${target} ${case})
