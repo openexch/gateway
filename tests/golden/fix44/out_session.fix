@@ -1,0 +1,73 @@
+# FIX 4.4 encode corpus: the exact bytes the encoder writes for each case of tests/unit/FixCodecTest.cpp (built there
+# by case name with the setters), BodyLength and CheckSum included. The same file is read back by the decoder in the
+# gateway's own direction (expect message). Format as the decode corpus (in_*.fix).
+
+case out_logon
+wire 8=FIX.4.4|9=78|35=A|49=OEX|56=CLIENT1|34=1|52=20261128-12:00:00.123|98=0|108=30|141=Y|9001=Y|10=094|
+expect message
+field 35 A
+field 49 OEX
+field 56 CLIENT1
+field 34 1
+field 52 20261128-12:00:00.123
+field 98 0
+field 108 30
+field 141 Y
+field 9001 Y
+
+case out_heartbeat
+wire 8=FIX.4.4|9=64|35=0|49=OEX|56=CLIENT1|34=5|52=20261128-12:00:00.123|112=TEST-1|10=021|
+expect message
+field 35 0
+field 49 OEX
+field 56 CLIENT1
+field 34 5
+field 52 20261128-12:00:00.123
+field 112 TEST-1
+
+case out_test_request
+wire 8=FIX.4.4|9=64|35=1|49=OEX|56=CLIENT1|34=5|52=20261128-12:00:00.123|112=TEST-2|10=023|
+expect message
+field 35 1
+field 49 OEX
+field 56 CLIENT1
+field 34 5
+field 52 20261128-12:00:00.123
+field 112 TEST-2
+
+case out_reject
+wire 8=FIX.4.4|9=120|35=3|49=OEX|56=CLIENT1|34=5|52=20261128-12:00:00.123|45=3|371=55|372=D|373=13|58=tag 55 (Symbol) appears more than once|10=018|
+expect message
+field 35 3
+field 49 OEX
+field 56 CLIENT1
+field 34 5
+field 52 20261128-12:00:00.123
+field 45 3
+field 371 55
+field 372 D
+field 373 13
+field 58 tag 55 (Symbol) appears more than once
+
+case out_gap_fill
+wire 8=FIX.4.4|9=95|35=4|49=OEX|56=CLIENT1|34=3|43=Y|52=20261128-12:00:05.000|122=20261128-12:00:05.000|123=Y|36=6|10=162|
+expect message
+field 35 4
+field 49 OEX
+field 56 CLIENT1
+field 34 3
+field 43 Y
+field 52 20261128-12:00:05.000
+field 122 20261128-12:00:05.000
+field 123 Y
+field 36 6
+
+case out_logout
+wire 8=FIX.4.4|9=91|35=5|49=OEX|56=CLIENT1|34=5|52=20261128-12:00:00.123|58=garbled message: CheckSum is wrong|10=225|
+expect message
+field 35 5
+field 49 OEX
+field 56 CLIENT1
+field 34 5
+field 52 20261128-12:00:00.123
+field 58 garbled message: CheckSum is wrong

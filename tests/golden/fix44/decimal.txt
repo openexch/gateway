@@ -1,0 +1,43 @@
+# The one outbound decimal formatter and the inbound decimal rule (tests/unit/FixCodecTest.cpp).
+#   out <10^-8 units> <text>|refused     the text written for every price and quantity tag
+#   in <text> <10^-8 units>|refused      the value read from a price or quantity tag (refused: SessionRejectReason 6)
+out 0 0
+out 1 0.00000001
+out 10 0.0000001
+out 99999999 0.99999999
+out 100000000 1
+out 100000001 1.00000001
+out 150000000 1.5
+out 1250000000 12.5
+out 5000025000000 50000.25
+out 12345678900000000 123456789
+out 1000000000000000000 10000000000
+out 9223372036854775807 92233720368.54775807
+out 9223372036854775806 92233720368.54775806
+out -1 refused
+out -9223372036854775808 refused
+in 0 0
+in 00 0
+in 1 100000000
+in 1.5 150000000
+in 1.50000000 150000000
+in 001.50 150000000
+in 0.00000001 1
+in 12.5 1250000000
+in 92233720368.54775807 9223372036854775807
+in 50000.25 5000025000000
+in 92233720368.54775808 refused
+in 1.000000001 refused
+in -1 refused
+in +1 refused
+in 1e5 refused
+in 1E5 refused
+in .5 refused
+in 1. refused
+in  refused
+in 1,5 refused
+in  1 refused
+in 1  refused
+in 0x10 refused
+in 1.5.1 refused
+in 99999999999999999999 refused

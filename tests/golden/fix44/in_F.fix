@@ -1,0 +1,139 @@
+# FIX 4.4 decode corpus (tests/unit/FixCodecTest.cpp reads it). SOH is written '|', any other byte outside 0x20..0x7E
+# (and '|', '\') as \xHH. BodyLength and CheckSum are literal: a case that needs them wrong says so.
+#   case <name>                 a case; `row <name>` tags the framing or field rule it covers (accepting or refusing)
+#   max <n>                     the decoder's maxMessageBytes for the case (default 4096)
+#   wire <bytes>                the message
+#   expect message | reject <SessionRejectReason> <RefTagID> | garbled <rule> | unsupported
+#   text <text>                 the Reject's Text, or the Logout text of a garbled frame
+#   msgtype <value>, seq <n>|none   the MsgType and MsgSeqNum the result reports
+#   field <tag> <value>         a decoded message's fields from MsgType on, every one, in wire order
+#   number <tag> <n>            a field's value read by type (10^-8 units, ms since the epoch, the integer)
+#   ignored <tag>               an IGNORED field: listed among the fields, never returned by the getters
+# Rows ignored_<MsgType|header> and refused_<MsgType|header> cover the field classes of the table per message.
+
+case f_by_orig_clordid
+wire 8=FIX.4.4|9=117|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|10=144|
+expect message
+msgtype F
+field 35 F
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 41 order-1
+field 11 cancel-1
+field 55 BTC-USD
+field 54 1
+field 60 20261128-12:00:00.000
+
+case f_by_order_id
+wire 8=FIX.4.4|9=125|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|41=order-1|11=cancel-1|55=BTC-USD|54=2|60=20261128-12:00:00.000|10=250|
+expect message
+field 35 F
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 37 1001
+field 41 order-1
+field 11 cancel-1
+field 55 BTC-USD
+field 54 2
+field 60 20261128-12:00:00.000
+
+case f_orig_clordid_missing
+row required
+wire 8=FIX.4.4|9=114|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|11=cancel-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|10=218|
+expect reject 1 41
+
+case f_order_qty
+row ignored_F
+wire 8=FIX.4.4|9=122|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|55=BTC-USD|54=1|38=1|60=20261128-12:00:00.000|10=102|
+expect message
+field 35 F
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 41 order-1
+field 11 cancel-1
+field 55 BTC-USD
+field 54 1
+field 38 1
+field 60 20261128-12:00:00.000
+ignored 38
+ignored 55
+ignored 54
+ignored 60
+
+case f_without_the_repeated_order_fields
+row ignored_F
+wire 8=FIX.4.4|9=76|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|10=054|
+expect message
+field 35 F
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 41 order-1
+field 11 cancel-1
+
+case f_ignored_side_still_checked
+row ignored_F
+wire 8=FIX.4.4|9=82|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|54=12|10=061|
+expect reject 6 54
+
+case f_ignored_instrument_and_references
+row ignored_F
+wire 8=FIX.4.4|9=201|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|526=ref-1|583=link-1|1=42|55=BTC-USD|48=BTCUSD|22=8|207=OEX|167=FOR|460=4|54=2|60=20261128-12:00:00.000|152=100|58=cancel it|10=016|
+expect message
+field 35 F
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 41 order-1
+field 11 cancel-1
+field 526 ref-1
+field 583 link-1
+field 1 42
+field 55 BTC-USD
+field 48 BTCUSD
+field 22 8
+field 207 OEX
+field 167 FOR
+field 460 4
+field 54 2
+field 60 20261128-12:00:00.000
+field 152 100
+field 58 cancel it
+
+case f_conditional_cancel
+row refused_F
+wire 8=FIX.4.4|9=139|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|586=20261128-11:00:00|55=BTC-USD|54=1|60=20261128-12:00:00.000|10=206|
+expect reject 2 586
+
+case f_list
+row refused_F
+wire 8=FIX.4.4|9=127|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|66=list-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|10=085|
+expect reject 2 66
+
+case f_parties
+row refused_F
+wire 8=FIX.4.4|9=91|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|453=1|448=desk|10=195|
+expect reject 2 453
+
+case f_same_text_in_two_tags
+row duplicate
+wire 8=FIX.4.4|9=116|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|10=069|
+expect message
+field 35 F
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 41 order-1
+field 11 order-1
+field 55 BTC-USD
+field 54 1
+field 60 20261128-12:00:00.000

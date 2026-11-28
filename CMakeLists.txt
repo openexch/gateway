@@ -245,6 +245,15 @@ target_link_libraries(oe_marketdata_app PUBLIC gw_common cluster_tools::forwarde
 target_compile_options(oe_marketdata_app PRIVATE ${GW_WARNINGS})
 target_compile_definitions(oe_marketdata_app PRIVATE GW_NO_ORDER_ENTRY)
 
+# oe_fix_codec: the FIX tag=value codec of the FIX order-entry binary to come (fix/): the version tables (FIX 4.4), the
+# strict framer and decoder, the encoder and the value forms. No binary links it yet. The decimal rule and its one
+# formatter are the REST surface's (gw_common).
+set(GW_FIX_CODEC_SOURCES fix/FixTable.cpp fix/Fix44Table.cpp fix/FixValues.cpp fix/FixDecoder.cpp fix/FixEncoder.cpp)
+add_library(oe_fix_codec STATIC ${GW_FIX_CODEC_SOURCES})
+target_include_directories(oe_fix_codec PUBLIC fix)
+target_link_libraries(oe_fix_codec PUBLIC gw_common)
+target_compile_options(oe_fix_codec PRIVATE ${GW_WARNINGS})
+
 # The binaries: the embedded driver first in the link list (its archive resolves the C client symbols before
 # aeron_static is scanned).
 add_executable(oe-gateway gateway/main.cpp)

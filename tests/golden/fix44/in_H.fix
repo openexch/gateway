@@ -1,0 +1,91 @@
+# FIX 4.4 decode corpus (tests/unit/FixCodecTest.cpp reads it). SOH is written '|', any other byte outside 0x20..0x7E
+# (and '|', '\') as \xHH. BodyLength and CheckSum are literal: a case that needs them wrong says so.
+#   case <name>                 a case; `row <name>` tags the framing or field rule it covers (accepting or refusing)
+#   max <n>                     the decoder's maxMessageBytes for the case (default 4096)
+#   wire <bytes>                the message
+#   expect message | reject <SessionRejectReason> <RefTagID> | garbled <rule> | unsupported
+#   text <text>                 the Reject's Text, or the Logout text of a garbled frame
+#   msgtype <value>, seq <n>|none   the MsgType and MsgSeqNum the result reports
+#   field <tag> <value>         a decoded message's fields from MsgType on, every one, in wire order
+#   number <tag> <n>            a field's value read by type (10^-8 units, ms since the epoch, the integer)
+#   ignored <tag>               an IGNORED field: listed among the fields, never returned by the getters
+# Rows ignored_<MsgType|header> and refused_<MsgType|header> cover the field classes of the table per message.
+
+case h_by_order_id
+wire 8=FIX.4.4|9=77|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|55=BTC-USD|54=1|10=148|
+expect message
+msgtype H
+field 35 H
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 37 1001
+field 55 BTC-USD
+field 54 1
+
+case h_by_clordid_with_request_id
+wire 8=FIX.4.4|9=93|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|790=status-9|10=042|
+expect message
+field 35 H
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 11 order-1
+field 55 BTC-USD
+field 54 1
+field 790 status-9
+
+case h_without_side_and_symbol
+row ignored_H
+wire 8=FIX.4.4|9=61|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|10=027|
+expect message
+field 35 H
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 37 1001
+
+case h_without_any_id
+row ignored_H
+# neither OrderID nor ClOrdID: taken here, answered by the application layer (BusinessMessageReject 5)
+wire 8=FIX.4.4|9=69|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|55=BTC-USD|54=1|10=043|
+expect message
+field 35 H
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 55 BTC-USD
+field 54 1
+ignored 55
+ignored 54
+
+case h_ignored_instrument
+row ignored_H
+wire 8=FIX.4.4|9=100|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|1=42|55=BTC-USD|48=BTCUSD|22=8|54=1|10=133|
+expect message
+field 35 H
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 11 order-1
+field 1 42
+field 55 BTC-USD
+field 48 BTCUSD
+field 22 8
+field 54 1
+ignored 48
+
+case h_ignored_side_still_checked
+row ignored_H
+wire 8=FIX.4.4|9=66|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|54=Z|10=033|
+expect reject 5 54
+
+case h_parties
+row refused_H
+wire 8=FIX.4.4|9=76|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|453=1|448=desk|10=177|
+expect reject 2 453

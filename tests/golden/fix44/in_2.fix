@@ -1,0 +1,54 @@
+# FIX 4.4 decode corpus (tests/unit/FixCodecTest.cpp reads it). SOH is written '|', any other byte outside 0x20..0x7E
+# (and '|', '\') as \xHH. BodyLength and CheckSum are literal: a case that needs them wrong says so.
+#   case <name>                 a case; `row <name>` tags the framing or field rule it covers (accepting or refusing)
+#   max <n>                     the decoder's maxMessageBytes for the case (default 4096)
+#   wire <bytes>                the message
+#   expect message | reject <SessionRejectReason> <RefTagID> | garbled <rule> | unsupported
+#   text <text>                 the Reject's Text, or the Logout text of a garbled frame
+#   msgtype <value>, seq <n>|none   the MsgType and MsgSeqNum the result reports
+#   field <tag> <value>         a decoded message's fields from MsgType on, every one, in wire order
+#   number <tag> <n>            a field's value read by type (10^-8 units, ms since the epoch, the integer)
+#   ignored <tag>               an IGNORED field: listed among the fields, never returned by the getters
+# Rows ignored_<MsgType|header> and refused_<MsgType|header> cover the field classes of the table per message.
+
+case rr_to_the_latest
+wire 8=FIX.4.4|9=62|35=2|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|7=1|16=0|10=023|
+expect message
+msgtype 2
+field 35 2
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 7 1
+field 16 0
+number 7 1
+number 16 0
+
+case rr_end_missing
+row required
+wire 8=FIX.4.4|9=57|35=2|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|7=1|10=070|
+expect reject 1 16
+
+case rr_begin_not_a_number
+row type
+wire 8=FIX.4.4|9=64|35=2|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|7=one|16=0|10=042|
+expect reject 6 7
+
+case rr_begin_above_int64
+row type
+wire 8=FIX.4.4|9=80|35=2|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|7=9223372036854775808|16=0|10=207|
+expect reject 6 7
+
+case rr_begin_at_int64_max
+row type
+wire 8=FIX.4.4|9=80|35=2|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|7=9223372036854775807|16=0|10=206|
+expect message
+field 35 2
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 7 9223372036854775807
+field 16 0
+number 7 9223372036854775807

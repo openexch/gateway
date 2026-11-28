@@ -15,7 +15,9 @@ permissions:
 jobs:
   build-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # The build, the unit and integration tests and the negative-control builds together take about 45 minutes on a
+    # warm cache; the bound leaves room for them and for a cold cache.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 

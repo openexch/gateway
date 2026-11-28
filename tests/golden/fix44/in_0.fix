@@ -1,0 +1,105 @@
+# FIX 4.4 decode corpus (tests/unit/FixCodecTest.cpp reads it). SOH is written '|', any other byte outside 0x20..0x7E
+# (and '|', '\') as \xHH. BodyLength and CheckSum are literal: a case that needs them wrong says so.
+#   case <name>                 a case; `row <name>` tags the framing or field rule it covers (accepting or refusing)
+#   max <n>                     the decoder's maxMessageBytes for the case (default 4096)
+#   wire <bytes>                the message
+#   expect message | reject <SessionRejectReason> <RefTagID> | garbled <rule> | unsupported
+#   text <text>                 the Reject's Text, or the Logout text of a garbled frame
+#   msgtype <value>, seq <n>|none   the MsgType and MsgSeqNum the result reports
+#   field <tag> <value>         a decoded message's fields from MsgType on, every one, in wire order
+#   number <tag> <n>            a field's value read by type (10^-8 units, ms since the epoch, the integer)
+#   ignored <tag>               an IGNORED field: listed among the fields, never returned by the getters
+# Rows ignored_<MsgType|header> and refused_<MsgType|header> cover the field classes of the table per message.
+
+case hb_plain
+row framing
+wire 8=FIX.4.4|9=53|35=0|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|10=154|
+expect message
+msgtype 0
+field 35 0
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+
+case hb_answering_a_test_request
+wire 8=FIX.4.4|9=64|35=0|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|112=TEST-1|10=012|
+expect message
+field 35 0
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 112 TEST-1
+
+case hb_poss_dup_resend
+row order
+wire 8=FIX.4.4|9=84|35=0|49=CLIENT1|56=OEX|34=2|43=Y|52=20261128-12:00:01.000|122=20261128-12:00:00.000|10=136|
+expect message
+field 35 0
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 43 Y
+field 52 20261128-12:00:01.000
+field 122 20261128-12:00:00.000
+number 122 1795867200000
+
+case hb_empty_test_request_id
+row empty
+wire 8=FIX.4.4|9=58|35=0|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|112=|10=113|
+expect reject 4 112
+
+case hb_text
+row not_defined
+wire 8=FIX.4.4|9=62|35=0|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|58=hello|10=089|
+expect reject 2 58
+
+case hb_poss_resend
+row ignored_header
+wire 8=FIX.4.4|9=58|35=0|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|97=Y|10=166|
+expect message
+field 35 0
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 97 Y
+ignored 97
+
+case hb_ignored_header_tags
+row ignored_header
+wire 8=FIX.4.4|9=109|35=0|49=CLIENT1|50=desk-1|142=LDN|56=OEX|57=gw-1|143=FRA|34=2|52=20261128-12:00:00.000|369=1|347=ISO-2022-JP|10=078|
+expect message
+field 35 0
+field 49 CLIENT1
+field 50 desk-1
+field 142 LDN
+field 56 OEX
+field 57 gw-1
+field 143 FRA
+field 34 2
+field 52 20261128-12:00:00.000
+field 369 1
+field 347 ISO-2022-JP
+ignored 50
+ignored 57
+ignored 142
+ignored 143
+ignored 369
+ignored 347
+
+case hb_ignored_header_tag_not_boolean
+row ignored_header
+wire 8=FIX.4.4|9=58|35=0|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|97=X|10=165|
+expect reject 6 97
+
+case hb_secure_data
+row refused_header
+wire 8=FIX.4.4|9=66|35=0|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|90=4|91=abcd|10=171|
+expect reject 2 90
+
+case hb_poss_dup_not_boolean
+row type
+wire 8=FIX.4.4|9=58|35=0|49=CLIENT1|56=OEX|34=2|43=1|52=20261128-12:00:00.000|10=117|
+expect reject 6 43
