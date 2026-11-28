@@ -720,6 +720,73 @@ foreach(control IN LISTS GW_FIX_CODEC_CONTROLS)
     set_tests_properties(fix.${target} PROPERTIES PASS_REGULAR_EXPRESSION "${text}")
 endforeach()
 
+# The FIX session material T0: the ClOrdID mapping and requestId (fix.clordid, golden/fix44/clordid.txt), the sessions
+# file, the logon check and the budgets (fix.sessions), and the transport: settings, TLS material and the listener
+# over loopback with material made at test time, a small echo consumer standing in for the session layer (fix.tls).
+add_executable(gw_fix_clordid_tests unit/TestMain.cpp unit/FixClOrdIdTest.cpp)
+target_include_directories(gw_fix_clordid_tests PRIVATE unit)
+target_compile_definitions(gw_fix_clordid_tests PRIVATE ${GW_FIX_GOLDEN_DEFINITION})
+target_link_libraries(gw_fix_clordid_tests PRIVATE oe_fix_identity)
+target_compile_options(gw_fix_clordid_tests PRIVATE ${GW_WARNINGS})
+add_test(NAME fix.clordid COMMAND gw_fix_clordid_tests)
+add_executable(gw_fix_sessions_tests unit/TestMain.cpp unit/FixSessionsTest.cpp)
+target_include_directories(gw_fix_sessions_tests PRIVATE unit)
+target_link_libraries(gw_fix_sessions_tests PRIVATE oe_fix_identity)
+target_compile_options(gw_fix_sessions_tests PRIVATE ${GW_WARNINGS})
+add_test(NAME fix.sessions COMMAND gw_fix_sessions_tests)
+add_executable(gw_fix_tls_tests unit/TestMain.cpp unit/FixTlsTest.cpp)
+target_include_directories(gw_fix_tls_tests PRIVATE unit)
+target_link_libraries(gw_fix_tls_tests PRIVATE oe_fix_transport)
+target_compile_options(gw_fix_tls_tests PRIVATE ${GW_WARNINGS})
+add_test(NAME fix.tls COMMAND gw_fix_tls_tests)
+set_tests_properties(fix.tls PROPERTIES TIMEOUT 180)
+
+# Controls for the session material: each build compiles the sources of its group with one rule switched off
+# (test-only defines, never in a binary) and runs the case that guards it; the case must fail with the named text.
+#   GW_NC_FIX_CLORDID_CASE_FOLD        an uppercase UUID ClOrdID is taken (it would come back lowercase)
+#   GW_NC_FIX_REST_REQUEST_ID          the requestId is REST's Idempotency-Key derivation of the ClOrdID alone
+#   GW_NC_FIX_LOGON_TEXT_LEAKS         a refused logon's text names its cause
+#   GW_NC_FIX_SESSIONS_PAIR_LAST_WINS  a repeated CompID pair replaces the earlier line
+#   GW_NC_FIX_PLAINTEXT_ONE_SETTING    FIX_TLS=off alone selects plaintext
+#   GW_NC_FIX_TLS_NO_FLOOR             the TLS context gets no minimum version
+#   GW_NC_FIX_NO_HANDSHAKE_TIMEOUT     the handshake has no timer
+set(GW_FIX_MATERIAL_CONTROLS
+    "GW_NC_FIX_CLORDID_CASE_FOLD|clordid|fix_clordid_round_trip|ClOrdID not reversible"
+    "GW_NC_FIX_REST_REQUEST_ID|clordid|fix_request_id_domain|FIX requestId equals a REST Idempotency-Key"
+    "GW_NC_FIX_LOGON_TEXT_LEAKS|sessions|fix_logon_refusal_one_text|logon refusal names the cause"
+    "GW_NC_FIX_SESSIONS_PAIR_LAST_WINS|sessions|fix_sessions_duplicate_pair|repeated CompID pair accepted"
+    "GW_NC_FIX_PLAINTEXT_ONE_SETTING|tls|fix_transport_plaintext_needs_both|plaintext allowed by one setting"
+    "GW_NC_FIX_TLS_NO_FLOOR|tls|fix_tls_version_floor|TLS 1.2 handshake accepted below the floor"
+    "GW_NC_FIX_NO_HANDSHAKE_TIMEOUT|tls|fix_tls_handshake_timeout|silent connection held past the handshake timeout")
+set(GW_FIX_MATERIAL_TEST_clordid unit/FixClOrdIdTest.cpp)
+set(GW_FIX_MATERIAL_TEST_sessions unit/FixSessionsTest.cpp)
+set(GW_FIX_MATERIAL_TEST_tls unit/FixTlsTest.cpp)
+set(GW_FIX_MATERIAL_SOURCES_clordid ${GW_FIX_IDENTITY_SOURCES})
+set(GW_FIX_MATERIAL_SOURCES_sessions ${GW_FIX_IDENTITY_SOURCES})
+set(GW_FIX_MATERIAL_SOURCES_tls ${GW_FIX_TRANSPORT_SOURCES})
+set(GW_FIX_MATERIAL_LINK_clordid gw_common)
+set(GW_FIX_MATERIAL_LINK_sessions gw_common)
+set(GW_FIX_MATERIAL_LINK_tls gw_common gw::ssl)
+foreach(control IN LISTS GW_FIX_MATERIAL_CONTROLS)
+    string(REPLACE "|" ";" parts "${control}")
+    list(GET parts 0 define)
+    list(GET parts 1 group)
+    list(GET parts 2 case)
+    list(GET parts 3 text)
+    string(TOLOWER "${define}" target)
+    set(_sources)
+    foreach(_source IN LISTS GW_FIX_MATERIAL_SOURCES_${group})
+        list(APPEND _sources "${PROJECT_SOURCE_DIR}/${_source}")
+    endforeach()
+    add_executable(${target} unit/TestMain.cpp ${GW_FIX_MATERIAL_TEST_${group}} ${_sources})
+    target_include_directories(${target} PRIVATE unit "${PROJECT_SOURCE_DIR}/fix")
+    target_compile_definitions(${target} PRIVATE ${GW_FIX_GOLDEN_DEFINITION} ${define})
+    target_link_libraries(${target} PRIVATE ${GW_FIX_MATERIAL_LINK_${group}})
+    target_compile_options(${target} PRIVATE ${GW_WARNINGS})
+    add_test(NAME fix.${target} COMMAND ${target} ${case})
+    set_tests_properties(fix.${target} PROPERTIES PASS_REGULAR_EXPRESSION "${text}" TIMEOUT 120)
+endforeach()
+
 add_test(NAME lock COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/lock/lock_test.sh" "${PROJECT_SOURCE_DIR}" "${CMAKE_COMMAND}"
     "${CMAKE_CURRENT_BINARY_DIR}/lock-work")
 

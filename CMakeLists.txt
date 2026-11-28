@@ -252,6 +252,23 @@ target_include_directories(oe_fix_codec PUBLIC fix)
 target_link_libraries(oe_fix_codec PUBLIC gw_common)
 target_compile_options(oe_fix_codec PRIVATE ${GW_WARNINGS})
 
+# oe_fix_identity: who a FIX session is and what its orders are called in the core: the ClOrdID <-> clientOrderId
+# mapping and the NewOrderSingle requestId, the sessions file (CompID pair -> userId, SHA-256 credential) and the
+# per-session, per-user and logon-failure budgets on the shared token buckets. No binary links it yet.
+set(GW_FIX_IDENTITY_SOURCES fix/ClOrdId.cpp fix/FixSessions.cpp fix/FixLimits.cpp)
+add_library(oe_fix_identity STATIC ${GW_FIX_IDENTITY_SOURCES})
+target_include_directories(oe_fix_identity PUBLIC fix)
+target_link_libraries(oe_fix_identity PUBLIC gw_common)
+target_compile_options(oe_fix_identity PRIVATE ${GW_WARNINGS})
+
+# oe_fix_transport: the FIX listener: TLS in the process on the pinned OpenSSL (libssl), the development plaintext
+# mode behind its two settings, and the byte-stream hand-off to the session layer. No binary links it yet.
+set(GW_FIX_TRANSPORT_SOURCES fix/FixTransport.cpp fix/FixListener.cpp)
+add_library(oe_fix_transport STATIC ${GW_FIX_TRANSPORT_SOURCES})
+target_include_directories(oe_fix_transport PUBLIC fix)
+target_link_libraries(oe_fix_transport PUBLIC gw_common gw::ssl)
+target_compile_options(oe_fix_transport PRIVATE ${GW_WARNINGS})
+
 # The binaries: the embedded driver first in the link list (its archive resolves the C client symbols before
 # aeron_static is scanned).
 add_executable(oe-gateway gateway/main.cpp)

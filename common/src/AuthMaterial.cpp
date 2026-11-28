@@ -11,7 +11,14 @@ namespace openexchange { namespace gateway {
 
 namespace {
 
-bool readFile(const std::string &path, std::string &out, std::string &why)
+bool positiveInt64(const std::string &text, std::int64_t &out)
+{
+    return parsePositiveDecimal(text, out);
+}
+
+}
+
+bool readCredentialFile(const std::string &path, std::string &out, std::string &why)
 {
     std::ifstream in(path, std::ios::binary);
     if (!in)
@@ -30,11 +37,24 @@ bool readFile(const std::string &path, std::string &out, std::string &why)
     return true;
 }
 
-bool positiveInt64(const std::string &text, std::int64_t &out)
+void forEachCredentialLine(const std::string &text, const std::function<void(int, const std::string &)> &line)
 {
-    return parsePositiveDecimal(text, out);
-}
-
+    std::istringstream lines(text);
+    std::string current;
+    int number = 0;
+    while (std::getline(lines, current))
+    {
+        ++number;
+        if (!current.empty() && '\r' == current.back())
+        {
+            current.pop_back();
+        }
+        if (current.empty() || '#' == current.front())
+        {
+            continue;
+        }
+        line(number, current);
+    }
 }
 
 void ApiKeyTable::add(const std::string &key, std::int64_t userId)
@@ -56,27 +76,14 @@ std::optional<std::int64_t> ApiKeyTable::find(std::string_view key) const
 
 void parseApiKeys(const std::string &text, const std::string &source, ApiKeyTable &out, std::vector<std::string> &errors)
 {
-    std::istringstream lines(text);
-    std::string line;
-    int number = 0;
     std::size_t entries = 0;
-    while (std::getline(lines, line))
-    {
-        ++number;
-        if (!line.empty() && '\r' == line.back())
-        {
-            line.pop_back();
-        }
-        if (line.empty() || '#' == line.front())
-        {
-            continue;
-        }
+    forEachCredentialLine(text, [&](int number, const std::string &line) {
         const std::size_t colon = line.rfind(':');
         const std::string where = source + " line " + std::to_string(number);
         if (std::string::npos == colon)
         {
             errors.push_back(where + ": expected key:userId");
-            continue;
+            return;
         }
         const std::string key = line.substr(0, colon);
         const std::string user = line.substr(colon + 1);
@@ -90,21 +97,21 @@ void parseApiKeys(const std::string &text, const std::string &source, ApiKeyTabl
         {
             errors.push_back(where + ": the key must be " + std::to_string(API_KEY_MIN_CHARS) +
                 " or more visible ASCII characters without ':'");
-            continue;
+            return;
         }
         if (!positiveInt64(user, userId))
         {
             errors.push_back(where + ": the userId must be a positive integer");
-            continue;
+            return;
         }
         if (out.find(key))
         {
             errors.push_back(where + ": the key is listed twice");
-            continue;
+            return;
         }
         out.add(key, userId);
         ++entries;
-    }
+    });
     if (0 == entries && 0 == out.size())
     {
         errors.push_back(source + " holds no key:userId entry");
@@ -140,7 +147,7 @@ AuthMaterial loadAuthMaterial(const CommonSettings &s, std::vector<std::string> 
     {
         std::string text;
         std::string why;
-        if (!readFile(*s.apiKeysFile, text, why))
+        if (!readCredentialFile(*s.apiKeysFile, text, why))
         {
             errors.push_back("GATEWAY_API_KEYS_FILE: cannot read " + *s.apiKeysFile + ": " + why);
         }
@@ -153,7 +160,7 @@ AuthMaterial loadAuthMaterial(const CommonSettings &s, std::vector<std::string> 
     {
         std::string text;
         std::string why;
-        if (!readFile(*s.jwtSecretFile, text, why))
+        if (!readCredentialFile(*s.jwtSecretFile, text, why))
         {
             errors.push_back("GATEWAY_JWT_SECRET_FILE: cannot read " + *s.jwtSecretFile + ": " + why);
         }

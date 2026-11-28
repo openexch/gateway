@@ -1,0 +1,67 @@
+# ClOrdID(11) <-> clientOrderId golden cases (fix/ClOrdId.h). Values computed independently from the mapping rule.
+# accept <ClOrdID> <the 128 bits as 32 hex digits, high first> <uuid|short>
+# refuse <ClOrdID>   (\xHH stands for one byte); refuse-empty is the empty ClOrdID
+# render <32 hex digits> <tag 11 text, or - when omitted>
+# requestid <SenderCompID> <TargetCompID> <ClOrdID> <requestId as 32 hex digits>
+accept a 61000000000000000000000000000000 short
+accept ! 21000000000000000000000000000000 short
+accept ~ 7e000000000000000000000000000000 short
+accept ORD-1 4f52442d310000000000000000000000 short
+accept 12345678 31323334353637380000000000000000 short
+accept 123456789 31323334353637383900000000000000 short
+accept ABCDEFGHIJKLMNOP 4142434445464748494a4b4c4d4e4f50 short
+accept ~~~~~~~~~~~~~~~~ 7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e short
+accept !!!!!!!!!!!!!!!! 21212121212121212121212121212121 short
+accept a-b_c.d/e:f 612d625f632e642f653a660000000000 short
+accept 0 30000000000000000000000000000000 short
+accept 123e4567-e89b-42d3-a456-426614174000 123e4567e89b42d3a456426614174000 uuid
+accept 00000000-0000-0000-8000-000000000000 00000000000000008000000000000000 uuid
+accept ffffffff-ffff-ffff-bfff-ffffffffffff ffffffffffffffffbfffffffffffffff uuid
+accept f81d4fae-7dec-11d0-a765-00a0c91e6bf6 f81d4fae7dec11d0a76500a0c91e6bf6 uuid
+accept 01890a5d-ac96-774b-bcce-b302099a8057 01890a5dac96774bbcceb302099a8057 uuid
+accept 00000000-0000-0000-9fff-000000000000 00000000000000009fff000000000000 uuid
+refuse-empty
+refuse 00000000-0000-4000
+refuse ABCDEFGHIJKLMNOPQ
+refuse a\x20b
+refuse \x20
+refuse a\x7f
+refuse \x7f
+refuse a\x01
+refuse \x80
+refuse caf\xc3\xa9
+refuse 123E4567-E89B-42D3-A456-426614174000
+refuse 123e4567-e89b-42d3-A456-426614174000
+refuse 123e4567-e89b-42d3-0456-426614174000
+refuse 123e4567-e89b-42d3-7456-426614174000
+refuse 123e4567-e89b-42d3-c456-426614174000
+refuse 123e4567-e89b-42d3-f456-426614174000
+refuse 00000000-0000-0000-0000-000000000000
+refuse 123e4567e89b42d3a456426614174000
+refuse 123e4567-e89b-42d3-a456-42661417400
+refuse 123e4567-e89b-42d3-a456-4266141740000
+refuse {123e4567-e89b-42d3-a456-426614174000}
+refuse 123e4567-e89b-42d3-a4564-26614174000
+refuse 123e4567-e89b-42d3-a456-42661417400g
+refuse ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
+refuse 12345678901234567890123456789012345
+refuse aaaaaaaaaaaaaaaaa
+refuse aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+refuse aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+render 00000000000000000000000000000000 -
+render 61000000000000000000000000000000 a
+render 4142434445464748494a4b4c4d4e4f50 ABCDEFGHIJKLMNOP
+render 123e4567e89b42d3a456426614174000 123e4567-e89b-42d3-a456-426614174000
+render 123e4567e89b42d30456426614174000 123e4567-e89b-42d3-0456-426614174000
+render ffffffffffffffffffffffffffffffff ffffffff-ffff-ffff-ffff-ffffffffffff
+render ffffffffffffffffcfffffffffffffff ffffffff-ffff-ffff-cfff-ffffffffffff
+render 61006200000000000000000000000000 61006200-0000-0000-0000-000000000000
+render 20000000000000000000000000000000 20000000-0000-0000-0000-000000000000
+render 41424344454647480000000000000000 ABCDEFGH
+render 31323334353637383930000000000000 1234567890
+requestid CLIENT1 OEXCH ORD-1 46378de26f2235346de234972b6140f8
+requestid CLIENT1 OEXCH ORD-2 1ce7e1d4c3bff45f5d1a0f1775d87036
+requestid CLIENT2 OEXCH ORD-1 8b6edbdc3b9ee777cc1637ff28451e26
+requestid CLIENT1 OEXCH2 ORD-1 114592f3127082fedad7324eaba8eb37
+requestid CLIENT1 OEXCH 123e4567-e89b-42d3-a456-426614174000 1f96c227ecbc4371a8347532dc42a9e8
+requestid A B a a33659f9574425a861feebb320173cf8

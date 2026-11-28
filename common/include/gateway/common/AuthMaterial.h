@@ -2,6 +2,7 @@
 #define GATEWAY_COMMON_AUTH_MATERIAL_H
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -51,6 +52,13 @@ inline constexpr std::size_t JWT_SECRET_MIN_BYTES = 32;
 
 // Reads the files the enabled modes need; every problem is appended to `errors`.
 AuthMaterial loadAuthMaterial(const CommonSettings &settings, std::vector<std::string> &errors);
+
+// The file rules every credential file shares (the FIX sessions file reads through them too):
+// readCredentialFile reads the whole file, false with the reason (strerror) when it is missing or unreadable;
+// forEachCredentialLine calls `line(number, text)` for every line that is neither blank nor a '#' comment, numbered from
+// 1 in the file, with one trailing '\r' removed.
+bool readCredentialFile(const std::string &path, std::string &out, std::string &why);
+void forEachCredentialLine(const std::string &text, const std::function<void(int, const std::string &)> &line);
 
 // The parsers alone (tests).
 void parseApiKeys(const std::string &text, const std::string &source, ApiKeyTable &out, std::vector<std::string> &errors);
