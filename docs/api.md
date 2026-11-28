@@ -678,6 +678,11 @@ Query: `assetId` (an asset id, `"0"` included; absent = every asset), `limit` (a
 previous `balanceAfter` of the same asset, and null when no earlier leg is kept (age retention may have deleted it). A trade between two orders of the
 same user has two legs per asset, one per side.
 
+Retention: when the operator enables age retention of the money history, the oldest movements are deleted, each
+with all of its legs. The route has no floor marker and no error for it: a walk ends earlier, and a page that reaches
+the deleted range holds only the kept rows, so a cursor that points into it answers 200 with `items: []` and
+`nextCursor: null`, like the last page.
+
 Errors: 400 `VALIDATION` (as 4.6); 503 `MOVEMENTS_UNAVAILABLE` when the gateway has no `GATEWAY_MONEY_PG_URL` (detail
 `this gateway does not read the money database`) or that database cannot answer (Retry-After
 `GATEWAY_HISTORY_RETRY_AFTER_MS`, 60000); 503 `HISTORY_BUSY` when the read queue is full. A read takes one token of
