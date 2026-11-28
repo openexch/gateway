@@ -166,6 +166,7 @@ add_library(gw_common STATIC
     common/src/Crypto.cpp
     common/src/DutyBridge.cpp
     common/src/Environment.cpp
+    common/src/EventFollower.cpp
     common/src/FrontLog.cpp
     common/src/History.cpp
     common/src/HttpServer.cpp
@@ -183,6 +184,7 @@ add_library(gw_common STATIC
     common/src/Settings.cpp
     common/src/SessionParts.cpp
     common/src/SettingsReader.cpp
+    common/src/SnapshotStitch.cpp
     common/src/Wire.cpp
     common/src/WorkPool.cpp)
 target_include_directories(gw_common PUBLIC common/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
