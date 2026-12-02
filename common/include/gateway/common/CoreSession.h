@@ -124,7 +124,8 @@ struct SessionCounters
     std::uint64_t configReads = 0;
     std::uint64_t configReports = 0;
     std::uint64_t reconnects = 0;
-    std::uint64_t staleTermFrames = 0;   // snapshot frames of another leadership term, dropped
+    std::uint64_t staleTermFrames = 0;   // snapshot frames of another leadership term, or for a request requeued and not
+                                         // yet offered again, dropped
     std::uint64_t snapshotCountMismatch = 0; // snapshot replies whose End counted other rows than arrived (INTERNAL)
     std::uint64_t commandsOfferedUnregistered = 0; // stays 0: no command before the registration ack; counted where that rule would break
     std::uint64_t refusalWarnings = 0;   // WARN lines written for refused egress frames (rate limited)

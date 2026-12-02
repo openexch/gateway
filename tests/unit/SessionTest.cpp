@@ -361,10 +361,15 @@ TEST(session_requeued_snapshot_drops_frames_of_the_old_term)
     rig.cycle(2); // A is offered in the old term; its reply (order 7001) is held
     const std::int64_t oldTerm = rig.term;
     const std::uint64_t staleBefore = rig.session.counters().staleTermFrames;
+    const std::uint64_t reoffersBefore = rig.session.counters().reoffers;
+    const std::uint64_t requeuedBefore = rig.session.counters().requeuedAfterRegistration;
     rig.muted = false;
     rig.newLeader(1);
     rig.cycle(20); // registered again: A is requeued and waits for a query token
     CHECK_MSG(nullptr == rig.outcomeOf(a.ticket), "A ended before its re-offer");
+    // the window under test: A requeued and not offered again yet
+    CHECK_MSG(1 == rig.session.counters().requeuedAfterRegistration - requeuedBefore, "A was not requeued");
+    CHECK_MSG(reoffersBefore == rig.session.counters().reoffers, "A was offered again before the old frames arrived");
     rig.releaseHeldAtTerm(oldTerm); // the old term's batch and End, late
     rig.cycle(3);
     CHECK_MSG(nullptr == rig.outcomeOf(a.ticket), "the old term's End completed the requeued A");
@@ -429,8 +434,8 @@ TEST(session_snapshot_batch_of_another_term_dropped)
     CHECK(nullptr != page && 1 == page->entries.size() && 7001 == page->entries[0].orderId);
 }
 
-// A 106 whose correlation id names a request that is not a snapshot query (a balance read in flight) is dropped and
-// counted; that request's own reply still completes it.
+// A 106 or 107 whose correlation id names a request that is not a snapshot query (a balance read in flight) is dropped
+// and counted as late; that request's own reply still completes it.
 TEST(session_snapshot_batch_naming_another_request_dropped)
 {
     Rig rig;
@@ -441,9 +446,10 @@ TEST(session_snapshot_batch_naming_another_request_dropped)
     rig.cycle(2);
     const std::uint64_t lateBefore = rig.session.counters().lateReplies;
     rig.pushNow(rig.snapshotBatch(rig.lastQueryCorrelation, 1001, 7001));
+    rig.pushNow(rig.snapshotEnd(rig.lastQueryCorrelation, 0)); // an End naming the balance read: not its answer either
     rig.cycle(2);
-    CHECK(1 == rig.session.counters().lateReplies - lateBefore);
-    CHECK(nullptr == rig.outcomeOf(q.ticket));
+    CHECK(2 == rig.session.counters().lateReplies - lateBefore);
+    CHECK_MSG(nullptr == rig.outcomeOf(q.ticket), "a snapshot End completed the balance read");
     rig.releaseHeld();
     rig.muted = false;
     rig.cycle(3);
