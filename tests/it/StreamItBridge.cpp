@@ -4,6 +4,10 @@
 // ACK_NEW and FILL events for both orders. Under core behaviour 4 the feed is admitted only once bound: `bind` sends the
 // ME's FRESH MeEngineConfig (68, journalSeq 1, meEpoch = the core's genesisId), which binds the epoch and activates the
 // ME lane (an ADMIN gate OPEN is refused before it); each trade then carries that epoch and journalSeq tradeId + 1.
+// An offer is not an append: a frame offered to a leader that dies before the log holds it is lost, and the core takes
+// the next one as a gap (BRIDGE_HALT: the global gate suspended). So, as the ME's bridge resends from the core's cursor,
+// this one offers again, at each new session or leadership term, every frame it offered in the previous one, ahead of
+// any new frame; the core takes a copy of an applied frame as a duplicate.
 //
 // usage: gw_stream_it_bridge --mode embedded|external --dir <driver parent dir | AERON_DIR> --ingress <id=host:port,...>
 //            --host <response host> [--instance N]
@@ -11,7 +15,8 @@
 // stdin:  bind <genesisId>
 //         | trade <tradeId> <market> <takerOrderId> <takerUser> <makerOrderId> <makerUser> <price> <qty> <takerIsBuy 0|1>
 //         | status | quit
-// stdout: "REGISTERED", "SENT bind", "SENT <tradeId>", "STATUS registered=<0|1>", "ERROR ..."
+// stdout: "REGISTERED", "SENT bind", "SENT <tradeId>", "RESENT bind|<tradeId>" (offered again after a session or term
+//         change), "STATUS registered=<0|1>", "ERROR ..."
 #include <poll.h>
 #include <unistd.h>
 
@@ -24,6 +29,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "cluster_tools/client/ClusterClient.h"
@@ -142,8 +148,16 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "gw_stream_it_bridge: connect refused: %s\n", client.lastDetail().c_str());
             return 78;
         }
-        std::deque<std::vector<std::uint8_t>> queue;
-        std::deque<std::string> queueIds;
+        struct Frame
+        {
+            std::vector<std::uint8_t> bytes;
+            std::string id;
+            bool resend = false;
+        };
+        std::deque<Frame> queue;
+        std::vector<Frame> offeredThisEra;  // offered in the current session and term: offered again in the next one
+        std::pair<std::uint64_t, std::int64_t> era{ 0, 0 };
+        bool haveEra = false;
         std::int64_t meEpoch = 0;  // the bound epoch (bind), 0 before: a trade is refused here, never sent unbound
         bool announced = false;
         std::string pendingLine;
@@ -163,16 +177,31 @@ int main(int argc, char **argv)
                 announced = true;
                 out("REGISTERED");
             }
+            if (registrar.isRegistered())
+            {
+                const std::pair<std::uint64_t, std::int64_t> now{ client.sessionEpoch(), client.leadershipTermId() };
+                if (haveEra && now != era)
+                {
+                    for (auto it = offeredThisEra.rbegin(); it != offeredThisEra.rend(); ++it)
+                    {
+                        it->resend = true;
+                        queue.push_front(std::move(*it));
+                    }
+                    offeredThisEra.clear();
+                }
+                era = now;
+                haveEra = true;
+            }
             while (registrar.isRegistered() && !queue.empty())
             {
-                const cl::OfferResult r = client.tryOffer(queue.front().data(), queue.front().size());
+                const cl::OfferResult r = client.tryOffer(queue.front().bytes.data(), queue.front().bytes.size());
                 if (cl::OfferStatus::OK != r.status)
                 {
                     break;
                 }
-                out("SENT " + queueIds.front());
+                out((queue.front().resend ? "RESENT " : "SENT ") + queue.front().id);
+                offeredThisEra.push_back(std::move(queue.front()));
                 queue.pop_front();
-                queueIds.pop_front();
             }
             pollfd p{ 0, POLLIN, 0 };
             if (::poll(&p, 1, 0) > 0)
@@ -222,8 +251,7 @@ int main(int argc, char **argv)
                             .maxWireVersion(13)
                             .decision(money::ConfigDecision::FRESH);
                         b.resize(money::MessageHeader::encodedLength() + c.encodedLength());
-                        queue.push_back(std::move(b));
-                        queueIds.push_back("bind");
+                        queue.push_back(Frame{ std::move(b), "bind" });
                     }
                     else if ("trade" == verb && 0 == meEpoch)
                     {
@@ -257,8 +285,7 @@ int main(int argc, char **argv)
                             .meEpoch(meEpoch)
                             .journalSeq(tradeId + 1);
                         b.resize(money::MessageHeader::encodedLength() + t.encodedLength());
-                        queue.push_back(std::move(b));
-                        queueIds.push_back(std::to_string(tradeId));
+                        queue.push_back(Frame{ std::move(b), std::to_string(tradeId) });
                     }
                     else if (!verb.empty())
                     {
@@ -269,6 +296,12 @@ int main(int argc, char **argv)
             std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
         client.close();
+    }
+    monitor->beginDeliberateClose(); // the owner's close from here on, not a fatal one (as gw_session_it)
+    aeron.reset();
+    if (driver)
+    {
+        driver->close(5000);
     }
     return 0;
 }

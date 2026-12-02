@@ -233,9 +233,6 @@ class Bridge:
         for line in self.p.stdout:
             with self.lock:
                 self.lines.append(line.strip())
-        # the bridge closed its stdout: it exited (or is exiting); the time places it against the core logs
-        rc = self.p.wait()
-        print(f"{time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime())}Z the test bridge exited {rc}", flush=True)
 
     def registered(self, timeout):
         end = time.time() + timeout
