@@ -363,7 +363,6 @@ jobs:
         run: >-
           ctest --test-dir build --tests-from-file "${GITHUB_WORKSPACE}/build/t1-plan/shard-${{ matrix.shard }}.txt"
           --no-tests=error --output-on-failure --output-junit "${GITHUB_WORKSPACE}/t1-junit-${{ matrix.shard }}.xml"
-          --stop-on-failure
 
       - name: Tails of the process logs of the failed cases
         if: failure()
