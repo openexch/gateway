@@ -167,7 +167,7 @@ TEST(history_row_json)
     CHECK_MSG(json == R"({"orderId":"900","clientOrderId":null,"marketId":"1","side":"BUY","type":"MARKET",)"
         R"("timeInForce":"IOC","price":null,"stopPrice":null,"quantity":"1.5","filledQuantity":"1.5",)"
         R"("remainingQuantity":"0","status":"FILLED","reason":null,"meReason":null,"meOrderId":"55",)"
-        R"("hold":{"assetId":"2","amount":"100","remaining":"0"},"createdAt":1800000000000,"updatedAt":1800000000500})",
+        R"("hold":{"assetId":"2","amount":"100","remaining":"0"},"createdAt":1800000000000123,"updatedAt":1800000000500999})",
         json);
     CHECK(1'800'000'000'500'999 == key.a && 900 == key.b); // the keyset stays in microseconds
     Row r = orderRow();
@@ -208,7 +208,7 @@ TEST(history_row_json)
     const Row fill = { "77", "900", "1", "SELL", "10000000000", "50000000", "t", "1800000000600456" };
     CHECK_MSG(fillJson(fill, json, key, problem), problem);
     CHECK_MSG(json == R"({"tradeId":"77","orderId":"900","marketId":"1","side":"SELL","price":"100","quantity":"0.5",)"
-        R"("maker":true,"executedAt":1800000000600})", json);
+        R"("maker":true,"executedAt":1800000000600456})", json);
     CHECK(1'800'000'000'600'456 == key.a && 77 == key.b && 900 == key.c);
     Row bad = fill;
     bad[6] = "maybe";
@@ -266,7 +266,7 @@ TEST(history_movements_statement_cursor_and_item)
     const Row settle = { "4", "1", "400", "settle", "0", "-20000000000", "80000000000", "1200999", "77", "1" };
     CHECK_MSG(movementJson(settle, codes, json, key, problem), problem);
     CHECK_MSG(json == R"({"journalSeq":4,"legNo":1,"logPosition":400,"kind":"settle","assetId":"0","asset":"USD",)"
-        R"("delta":"-200","balanceAfter":"800","at":1200,"tradeId":"77","marketId":"1"})", json);
+        R"("delta":"-200","balanceAfter":"800","at":1200999,"tradeId":"77","marketId":"1"})", json);
     CHECK(4 == key.a && 1 == key.b);
     const Row opening = { "1", "0", "100", "opening", "9", "100000000000", "100000000000", std::nullopt, std::nullopt,
         std::nullopt };

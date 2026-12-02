@@ -88,8 +88,8 @@ public:
         e.holdAssetId = 0;
         e.holdAmount = quantity;
         e.holdRemaining = quantity;
-        e.createdAtUs = position;
-        e.updatedAtUs = position;
+        e.createdAtUs = timeBaseUs + position;
+        e.updatedAtUs = timeBaseUs + position;
         e.meReason = 255;
         open[e.orderId] = e;
         emit(e);
@@ -106,7 +106,7 @@ public:
         e.lastPrice = e.price;
         e.tradeId = ++nextTradeId;
         e.status = 0 == e.remainingQty ? money::OrderStatus::FILLED : money::OrderStatus::PARTIALLY_FILLED;
-        e.updatedAtUs = position;
+        e.updatedAtUs = timeBaseUs + position;
         fills[e.userId].push_back(e.tradeId);
         if (0 == e.remainingQty)
         {
@@ -131,7 +131,7 @@ public:
         e.filledQty = e.quantity;
         e.remainingQty = 0;
         e.status = money::OrderStatus::FILLED;
-        e.updatedAtUs = position;
+        e.updatedAtUs = timeBaseUs + position;
         open.erase(orderId);
         emit(e);
     }
@@ -141,7 +141,7 @@ public:
         wire::OrderEvent e = open.at(orderId);
         e.eventKind = money::EventKind::CANCELLED;
         e.status = money::OrderStatus::CANCELLED;
-        e.updatedAtUs = position;
+        e.updatedAtUs = timeBaseUs + position;
         open.erase(orderId);
         emit(e);
     }
@@ -342,6 +342,7 @@ public:
     }
 
     std::int64_t position = 1000;
+    std::int64_t timeBaseUs = 0; // added to the position for an event's times (epoch microseconds)
     std::int64_t seq = 0;
     std::int64_t ringCapacity = 1 << 20;
     int pageSize = 3;

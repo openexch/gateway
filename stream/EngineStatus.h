@@ -37,7 +37,8 @@
 //                            polled after the leader can read negative; not clamped. Null while there is no leader
 //   node.entriesBehind       null: no node reports a count of entries, only byte positions
 //   node.snapshot.position   <p>snapshot_last_log_position, for both engines (-1 or absent = never -> null)
-//   node.snapshot.atMs       the poll time minus <p>snapshot_age_seconds, fixed when the snapshot is first seen
+//   node.snapshot.atUs       the poll time minus <p>snapshot_age_seconds, fixed when the snapshot is first seen
+//                            (epoch microseconds, like every time point of the frames; durations stay *Ms)
 //   node.snapshot.stateHash  <p>snapshot_state_hash, taken only when it is all decimal digits; absent, negative or any
 //                            other text is null, so an engine that cannot name its hash never reads as "matched"
 //   node.version             /health version= (the build's release version, as the engine wrote it; absent = null)
@@ -140,7 +141,7 @@ enum class Flavor : std::uint8_t
 struct SnapshotView
 {
     std::optional<std::int64_t> position;
-    std::optional<std::int64_t> atMs;
+    std::optional<std::int64_t> atUs; // epoch microseconds
     std::optional<std::string> stateHash;
     std::optional<std::string> agreement; // matched, diverged
 };
@@ -168,7 +169,7 @@ struct NodeView
 struct Election
 {
     std::string phase; // start, end
-    std::int64_t observedAtMs = 0;
+    std::int64_t observedAtUs = 0; // epoch microseconds
     std::optional<std::int64_t> previousTerm;
     std::optional<std::int64_t> previousLeaderId;
     std::optional<std::int64_t> lastCommitPosition; // start: the old leader's last polled commit
@@ -185,7 +186,7 @@ public:
     ClusterModel(Flavor flavor, std::vector<NodeEndpointSpec> nodes);
 
     // One sample per configured node, in configuration order. Returns the election events this round shows.
-    std::vector<Election> ingest(const std::vector<NodeSample> &round, std::int64_t nowMs);
+    std::vector<Election> ingest(const std::vector<NodeSample> &round, std::int64_t nowUs);
 
     Flavor flavor() const noexcept { return m_flavor; }
     const char *key() const noexcept;
@@ -201,7 +202,7 @@ public:
     std::string json() const; // the cluster's block of the engine frame
 
 private:
-    NodeView readNode(const NodeEndpointSpec &spec, const NodeSample &sample, std::int64_t nowMs, const NodeView *before);
+    NodeView readNode(const NodeEndpointSpec &spec, const NodeSample &sample, std::int64_t nowUs, const NodeView *before);
     void deriveSnapshot();
 
     Flavor m_flavor;
@@ -217,7 +218,7 @@ private:
     std::optional<std::int64_t> m_knownLeader;
     std::optional<std::int64_t> m_knownTerm;
     std::optional<std::int64_t> m_knownLeaderCommit;
-    std::int64_t m_knownLeaderSeenMs = 0;
+    std::int64_t m_knownLeaderSeenUs = 0;
     bool m_electionOpen = false;
 };
 

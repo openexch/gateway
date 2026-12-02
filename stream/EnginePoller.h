@@ -107,9 +107,9 @@ public:
     // join takes at most the request timeout; false when it took longer than boundMs + the request timeout.
     bool stop(std::int64_t boundMs);
 
-    // One round on the caller's thread (the thread body; the tests drive it directly). nowWallMs: the time written into
-    // the frames; nowSteadyMs: the rate cap's clock.
-    void roundOnce(std::int64_t nowWallMs, std::int64_t nowSteadyMs);
+    // One round on the caller's thread (the thread body; the tests drive it directly). nowWallUs: the time written into
+    // the frames (epoch microseconds); nowSteadyMs: the rate cap's clock.
+    void roundOnce(std::int64_t nowWallUs, std::int64_t nowSteadyMs);
 
 private:
     void run();

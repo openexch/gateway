@@ -533,8 +533,8 @@ TEST(md_live_start_and_candles_route)
     const std::vector<PendingEntry> j = journal(31, 600);
     commitAll(url, j, 64, 0);
     const std::vector<TradeRow> set = tradesOf(j);
-    // the writer's clock is epoch milliseconds; the seed's window is computed in microseconds from it
-    const std::int64_t clock = set.back().executedAtUs / 1000 + 23 * 3'600'000LL + 1'800'000LL; // the window holds a part
+    // the writer's clock is epoch microseconds, like the trades' times and the seed's window
+    const std::int64_t clock = set.back().executedAtUs + 23 * 3'600'000'000LL + 1'800'000'000LL; // the window holds a part
     TradeLedger ledger(16);
     HistoryWriterSettings s;
     s.pg = options(url);
@@ -542,7 +542,7 @@ TEST(md_live_start_and_candles_route)
     s.recentTrades = 5;
     s.candleHistory = 10;
     HistoryWriter w(s, ledger);
-    w.arrivalClockMs = [clock] { return clock; };
+    w.arrivalClockUs = [clock] { return clock; };
     CHECK(0 == w.startCheck());
     const WriterReport r = ledger.collect();
     CHECK(r.state.has_value() && r.seed.has_value());
@@ -573,7 +573,7 @@ TEST(md_live_start_and_candles_route)
             std::vector<CandleRow> want;
             for (std::size_t i = 0; i < minutes.size(); ++i)
             {
-                if (i + 10 >= minutes.size() || minutes[i].bucketStartUs >= clock * 1000 - TICKER_WINDOW_US - 60'000'000)
+                if (i + 10 >= minutes.size() || minutes[i].bucketStartUs >= clock - TICKER_WINDOW_US - 60'000'000)
                 {
                     want.push_back(minutes[i]);
                 }

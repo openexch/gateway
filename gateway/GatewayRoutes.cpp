@@ -176,8 +176,7 @@ public:
         return v;
     }
 
-    // epoch milliseconds: a JSON integer above 0 whose microseconds fit an int64; returned in epoch microseconds (the
-    // engines' unit), 0 when absent
+    // epoch microseconds (the API's time unit): a JSON integer above 0 that fits an int64; 0 when absent
     std::int64_t time(const char *key)
     {
         const json::value *v = m_o.if_contains(key);
@@ -185,21 +184,15 @@ public:
         {
             return 0;
         }
-        std::optional<std::int64_t> us;
-        if (v->is_int64())
+        if (v->is_int64() && v->as_int64() > 0)
         {
-            us = rest::microsOfApiMillis(v->as_int64());
+            return v->as_int64();
         }
-        else if (v->is_uint64() && v->as_uint64() <= static_cast<std::uint64_t>(INT64_MAX))
+        if (v->is_uint64() && v->as_uint64() <= static_cast<std::uint64_t>(INT64_MAX) && v->as_uint64() > 0)
         {
-            us = rest::microsOfApiMillis(static_cast<std::int64_t>(v->as_uint64()));
+            return static_cast<std::int64_t>(v->as_uint64());
         }
-        if (us)
-        {
-            return *us;
-        }
-        fail(key, "must be a positive integer (epoch milliseconds) up to " +
-            std::to_string(INT64_MAX / rest::MICROS_PER_MILLI));
+        fail(key, "must be a positive integer (epoch microseconds)");
         return 0;
     }
 
@@ -640,7 +633,7 @@ void GatewayApi::createOrder(const Ex &ex)
                 idJson(ack->orderId) + ",\"status\":" + api::quote(rest::nameOf(ack->status)) + ",\"duplicate\":" +
                 (ack->duplicate ? "true" : "false") + ",\"marketId\":" + idJson(ack->marketId) + ",\"hold\":{\"assetId\":" +
                 idJson(ack->holdAssetId) + ",\"amount\":" + moneyJson(ack->holdAmount) + "},\"acceptedAt\":" +
-                std::to_string(rest::apiMillis(ack->acceptedAtUs)) + ",\"eventSeq\":" + std::to_string(ack->eventSeq) + "}"));
+                std::to_string(ack->acceptedAtUs) + ",\"eventSeq\":" + std::to_string(ack->eventSeq) + "}"));
         });
     });
 }

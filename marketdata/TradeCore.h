@@ -50,7 +50,7 @@ struct TradeCoreSettings
 class TradeCore final : public LiveTrades
 {
 public:
-    TradeCore(TradeCoreSettings settings, std::function<std::int64_t()> wallClockMs,
+    TradeCore(TradeCoreSettings settings, std::function<std::int64_t()> wallClockUs,
         std::function<std::int64_t()> monoNs);
 
     // ---- the journal follower (LiveTrades)
@@ -90,7 +90,7 @@ private:
     const Market *market(int marketId) const;
 
     TradeCoreSettings m_settings;
-    std::function<std::int64_t()> m_wallClockMs;
+    std::function<std::int64_t()> m_wallClockUs;
     std::function<std::int64_t()> m_monoNs;
     std::map<int, Market> m_markets;
     bool m_started = false;

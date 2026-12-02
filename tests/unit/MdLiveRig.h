@@ -43,8 +43,8 @@ public:
     std::vector<Seen> frames;
 };
 
-// `ts` in epoch milliseconds (the frames' unit); the trade carries it in microseconds, plus 999 us the frames floor
-// away (the ME journal's clusterTimeUs is microseconds).
+// `ts` in epoch milliseconds (to keep the cases readable); the trade carries it in microseconds plus 999 us, which the
+// frames keep (every frame time is epoch microseconds, the ME journal's clusterTimeUs as is).
 inline TradeRow trade(std::int64_t id, std::int32_t market, std::int64_t price, std::int64_t qty, bool buy,
     std::int64_t ts)
 {
@@ -102,8 +102,8 @@ inline MarketSeed seedOf(const std::vector<TradeRow> &trades, std::size_t recent
 struct LiveRig
 {
     explicit LiveRig(std::vector<int> expected = { 1, 2, 3 }, std::size_t recent = 3, std::size_t history = 4) :
-        core(BookCoreSettings{ expected, MarketDataReadyBounds{ 10'000, 15'000 } }, stats, [this] { return wallMs; }),
-        trades(TradeCoreSettings{ expected, recent, history, 20, 1000 }, [this] { return wallMs; }, [this] { return now; }),
+        core(BookCoreSettings{ expected, MarketDataReadyBounds{ 10'000, 15'000 } }, stats, [this] { return wallUs; }),
+        trades(TradeCoreSettings{ expected, recent, history, 20, 1000 }, [this] { return wallUs; }, [this] { return now; }),
         recentTrades(recent)
     {
         core.attachTrades(&trades);
@@ -129,11 +129,11 @@ struct LiveRig
     void cycle(std::int64_t ms)
     {
         now += ms * MS;
-        wallMs += ms;
+        wallUs += ms * 1000;
         core.doWork(now);
     }
 
-    std::int64_t wallMs = T0 + 150'000;
+    std::int64_t wallUs = (T0 + 150'000) * 1000; // the wall clock, epoch microseconds
     std::int64_t now = 5'000 * MS;
     MdStats stats;
     BookCore core;

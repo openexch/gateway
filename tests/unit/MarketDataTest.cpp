@@ -245,7 +245,7 @@ struct Rig
 {
     explicit Rig(std::vector<int> expected = { 1, 2, 3 }) :
         core(BookCoreSettings{ std::move(expected), MarketDataReadyBounds{ 10'000, 15'000 } }, stats,
-            [] { return std::int64_t{ 1'700'000'009'999LL }; })
+            [] { return std::int64_t{ 1'700'000'009'999'123LL }; }) // the wall clock, epoch microseconds
     {
     }
     std::shared_ptr<TestOutlet> client(std::uint64_t id, int market)

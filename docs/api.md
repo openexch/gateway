@@ -19,10 +19,11 @@ on the admin bind lists every setting in force with its source. The values in th
   `"0.00000001"`. A JSON number is refused. Responses print money without trailing zeros (`"1"`, `"0.25"`).
 - **Ids** (`orderId`, `marketId`, `assetId`, `userId`, `tradeId`, `meOrderId`) are decimal strings of integers, with no
   sign and no leading zero.
-- **Times** (`acceptedAt`, `createdAt`, `updatedAt`, `executedAt`, `expiresAt`) are JSON integers, epoch milliseconds of
-  the core's cluster time. The engines keep their cluster time in epoch microseconds; the gateway answers
-  floor(microseconds / 1000), and a sent `expiresAt` (milliseconds, at most 9223372036854775) reaches the core times
-  1000.
+- **Times** (`acceptedAt`, `createdAt`, `updatedAt`, `executedAt`, `expiresAt`, `at`; the market data `timestamp`; the
+  engine frame `atUs`) are JSON integers, epoch microseconds (about 1.8 x 10^15, below 2^53, so exact in a JavaScript
+  number). A cluster time is the engine's own value, never rounded; a sent `expiresAt` reaches the core unchanged.
+  Durations and settings keep their own units: a name ending in `Ms` or `_MS` is milliseconds, a candle's `time` is
+  epoch seconds.
 - **Sequence numbers and log positions** (`eventSeq`, `asOf.logPosition`) are JSON integers.
 - **Strict input.** A body field, query parameter or client frame key that the route does not name is refused with
   400 `VALIDATION`, naming it. An old client's `orderType` is never silently ignored.
@@ -381,7 +382,7 @@ state.
 {"orderId":"1042","clientOrderId":"7a1d3c52-0f4e-4b8e-9c1a-2b3c4d5e6f70","marketId":"1","side":"BUY","type":"LIMIT",
  "timeInForce":"GTC","price":"65000.5","stopPrice":null,"quantity":"0.01","filledQuantity":"0",
  "remainingQuantity":"0.01","status":"NEW","reason":null,"meReason":null,"meOrderId":"880017",
- "hold":{"assetId":"2","amount":"650.005"},"createdAt":1763373600123,"updatedAt":1763373600131,
+ "hold":{"assetId":"2","amount":"650.005"},"createdAt":1763373600123456,"updatedAt":1763373600131008,
  "displayQuantity":null,"expiresAt":null,"budget":null}
 ```
 
@@ -418,7 +419,7 @@ Headers: credential, `Idempotency-Key` (required), `Content-Type: application/js
 | `stopPrice` | money | required on `STOP_LOSS` and `STOP_LIMIT`, refused otherwise |
 | `trailingDelta` | money | required on `TRAILING_STOP`, refused otherwise |
 | `displayQuantity` | money | required on `ICEBERG` and below `quantity`, refused otherwise |
-| `expiresAt` | integer ms | required with `GTD`, refused otherwise |
+| `expiresAt` | integer, epoch µs | required with `GTD`, refused otherwise; above 0 and at most 9223372036854775807 |
 | `clientOrderId` | UUID string | optional, not the nil UUID |
 
 The gateway checks shape only. Tick, lot, band, balance, risk and market existence are the core's decisions.
@@ -436,7 +437,7 @@ Content-Type: application/json
 
 ```json
 {"orderId":"1042","status":"PENDING_NEW","duplicate":false,"marketId":"1",
- "hold":{"assetId":"2","amount":"650.005"},"acceptedAt":1763373600123,"eventSeq":88211}
+ "hold":{"assetId":"2","amount":"650.005"},"acceptedAt":1763373600123456,"eventSeq":88211}
 ```
 
 `eventSeq` is the core's order event sequence number of this acceptance (the same space as the stream's `eventSeq`).
@@ -449,7 +450,7 @@ part of a STOP_LOSS or STOP_LIMIT order`, `trailingDelta is required and positiv
 `displayQuantity is only part of an ICEBERG order`, `displayQuantity must be below quantity`, `expiresAt is required
 with GTD`, `expiresAt is only part of a GTD order`; `invalid field` for `side` (`must be BUY or SELL`), `type`,
 `timeInForce`, `clientOrderId` (`must be a UUID other than the nil UUID`), `expiresAt` (`must be a positive integer
-(epoch milliseconds)`); 400 `MISSING_IDEMPOTENCY_KEY`; 400 `VALIDATION` `invalid Idempotency-Key`.
+(epoch microseconds)`); 400 `MISSING_IDEMPOTENCY_KEY`; 400 `VALIDATION` `invalid Idempotency-Key`.
 
 #### GET /api/v2/orders?marketId=
 
@@ -578,9 +579,9 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMDA3IiwiZXhwIjoxNzYzMzgwM
 
 ```json
 {"items":[{"tradeId":"500231","orderId":"1042","marketId":"1","side":"BUY","price":"65000.5","quantity":"0.004",
-           "maker":true,"executedAt":1763373601200},
+           "maker":true,"executedAt":1763373601200311},
           {"tradeId":"500230","orderId":"1042","marketId":"1","side":"BUY","price":"65000.5","quantity":"0.006",
-           "maker":true,"executedAt":1763373601195}],
+           "maker":true,"executedAt":1763373601195870}],
  "nextCursor":"ZjF8...","asOf":{"ageMs":120,"stale":false,"eventSeq":88230}}
 ```
 
@@ -617,10 +618,10 @@ of another order or route is 400). Answer `{orderId, items, nextCursor, asOf}`; 
 | `eventSeq` | the core's event sequence (integer) |
 | `event`, `status` | the record's kind (`ACCEPTED`, `DISPATCHED`, `ACK_NEW`, `FILL`, `CANCELLED`, ...) and the order's status after it |
 | `coreLogPosition` | core log position of the entry that applied it (integer) |
-| `me` | `{epoch, egressSeq, journalSeq, at}` of the matching-engine record that caused it, or null: `epoch` (a string) the matching engine's genesis, `egressSeq` its egress sequence of that record, `journalSeq` its journal sequence, `at` its time in matching-engine cluster time (ms); the three are integers |
+| `me` | `{epoch, egressSeq, journalSeq, at}` of the matching-engine record that caused it, or null: `epoch` (a string) the matching engine's genesis, `egressSeq` its egress sequence of that record, `journalSeq` its journal sequence, `at` its time in matching-engine cluster time (µs); the three are integers |
 | `liquidity` | `TAKER`, `MAKER` or null |
 | `tradeId`, `lastPrice`, `lastQty` | the trade, or null when the record has none |
-| `holdRemaining`, `at` | the hold left after the record; core cluster time (ms) |
+| `holdRemaining`, `at` | the hold left after the record; core cluster time (µs) |
 
 Stages: core accepted with its hold = `ACCEPTED`; forwarded to the matching engine = the `coreLogPosition` of
 `ACCEPTED` for a new order (the core forwards it in the same entry; a stop order is forwarded when it triggers),
@@ -658,9 +659,9 @@ Query: `assetId` (an asset id, `"0"` included; absent = every asset), `limit` (a
 
 ```json
 {"items":[{"journalSeq":4,"legNo":1,"logPosition":51234816,"kind":"settle","assetId":"0","asset":"USD",
-           "delta":"-200","balanceAfter":"800","at":1763373601200,"tradeId":"500231","marketId":"1"},
+           "delta":"-200","balanceAfter":"800","at":1763373601200311,"tradeId":"500231","marketId":"1"},
           {"journalSeq":2,"legNo":0,"logPosition":51200000,"kind":"deposit","assetId":"1","asset":"BTC",
-           "delta":"5","balanceAfter":"5","at":1763373500000,"tradeId":null,"marketId":null}],
+           "delta":"5","balanceAfter":"5","at":1763373500000042,"tradeId":null,"marketId":null}],
  "nextCursor":"bTF8..."}
 ```
 
@@ -672,7 +673,7 @@ Query: `assetId` (an asset id, `"0"` included; absent = every asset), `limit` (a
 | `assetId`, `asset` | the asset (id as a string) and its code from the core config (null when the config does not name it) |
 | `delta` | the signed change of the asset's total (available + locked), a decimal string (`"-200"`, `"5"`) |
 | `balanceAfter` | the asset's total after the movement, a decimal string |
-| `at` | core cluster time of the movement (ms), null for `opening` |
+| `at` | core cluster time of the movement (µs), null for `opening` |
 | `tradeId`, `marketId` | the trade and its market for `settle`, else null |
 
 `delta` of a deposit or withdrawal is the journalled amount; for an opening leg it is `balanceAfter` minus the previous
@@ -748,7 +749,7 @@ Every server frame has `type`. Ids and money follow section 1; `eventSeq` is a J
 | `snapshot` (orders) | `{"type":"snapshot","channel":"orders","asOf":{"eventSeq":88200},"orders":[Order,...]}` | on subscribe to `orders` and after a `resync` |
 | `snapshot` (balances) | `{"type":"snapshot","channel":"balances","assets":[{"assetId":"2","asset":"USD","available":"9349.995","locked":"650.005"}]}` | on subscribe to `balances`, and after the stream re-registers with the core |
 | `order` | `{"type":"order","eventSeq":88212,"event":"FILL","order":Order}` | every order event of the user; `event` is the core event kind |
-| `fill` | `{"type":"fill","eventSeq":88212,"fill":{"tradeId":"500231","orderId":"1042","marketId":"1","side":"BUY","price":"65000.5","quantity":"0.004","maker":null,"executedAt":1763373601200}}` | one per `FILL` event with a trade (`tradeId` above 0; a `FILL` without one goes out as an `order` frame only); never coalesced; `maker` is `null` on the stream (it is set in history) |
+| `fill` | `{"type":"fill","eventSeq":88212,"fill":{"tradeId":"500231","orderId":"1042","marketId":"1","side":"BUY","price":"65000.5","quantity":"0.004","maker":null,"executedAt":1763373601200311}}` | one per `FILL` event with a trade (`tradeId` above 0; a `FILL` without one goes out as an `order` frame only); never coalesced; `maker` is `null` on the stream (it is set in history) |
 | `balance` | `{"type":"balance","assetId":"2","asset":"USD","available":"9349.995","locked":"650.005"}` | each change of one of the user's balances |
 | `admission` | `{"type":"admission","marketId":"0","gate":"SUSPENDED","reasons":["ADMIN"],"circuitBreaker":false}` | to every signed-in connection, subscribed or not |
 | `heartbeat` | `{"type":"heartbeat","eventSeq":88230}` | every `STREAM_HEARTBEAT_MS` (5000) to connections with `orders` or `fills` active |
@@ -770,8 +771,9 @@ events folded into the snapshot, then live `order` and `fill` frames above `asOf
 alone sends no snapshot; fills flow from the next event.
 
 `engine` frame fields: `core` and `matchingEngine` each hold `{configured, term, leaderId, nodes:[{id, role, live,
-recovery, term, commitPosition, appliedPosition, behindBytes, entriesBehind, snapshot:{position, atMs, stateHash,
-agreement}, version, buildCommit, error}], lastElection, snapshot:{position, atMs, agreement, divergedNodes}}`;
+recovery, term, commitPosition, appliedPosition, behindBytes, entriesBehind, snapshot:{position, atUs, stateHash,
+agreement}, version, buildCommit, error}], lastElection, snapshot:{position, atUs, agreement, divergedNodes}}`
+(`lastElection` is null or `{atUs, previousLeaderId, leaderId, previousTerm, term, durationMs, observedGapMs}`);
 `bridge` is `{consumedJournalSeq, meJournalSeq, entriesBehind}`; `stream` is `{version, buildCommit}`, the build of
 the oe-stream instance that sent the frame (the values its `--version` prints). Fields with no source are `null`.
 
@@ -788,7 +790,7 @@ addresses and stays in the oe-stream process log, one line each time a node's re
 
 `role` is `unreachable` when neither `/health` nor `/metrics` answered; when only one answered, `role` is `null` and
 `error` is the code of the request that failed. `election` start
-frames carry `atMs, previousTerm, previousLeaderId, lastCommitPosition, candidates`; end frames carry `atMs,
+frames carry `atUs, previousTerm, previousLeaderId, lastCommitPosition, candidates`; end frames carry `atUs,
 previousTerm, previousLeaderId, term, leaderId, firstEntryPosition, durationMs, observedGapMs, orderEntryReopened`.
 
 ### 5.4 Heartbeat and liveness
@@ -1044,6 +1046,7 @@ Order latency (`oe-gateway`, routes `create`, `cancel` and `amend`; buckets 1, 1
 | `OMS_CORS_ORIGINS=*` allowed | explicit origins only | |
 | `/health`, `/ready`, `/metrics` on the public port | admin bind only; `/api/v2/status` is public | |
 | money accepted as a JSON number | strings only | |
+| times in epoch milliseconds | epoch microseconds (section 1) | multiply a sent `expiresAt` by 1000; divide a received time by 1000 for a millisecond clock |
 
 ## 10. Market data trades (`oe-marketdata`)
 
@@ -1053,7 +1056,7 @@ configures a retention window for the tape, trades older than it are removed fro
 kept).
 
 ```json
-{"tradeId":"105","journalSeq":210,"price":"15002","quantity":"0.05","tradeCount":1,"side":"BUY","timestamp":1700000140000}
+{"tradeId":"105","journalSeq":210,"price":"15002","quantity":"0.05","tradeCount":1,"side":"BUY","timestamp":1700000140000000}
 ```
 
 | Field | Meaning |
@@ -1063,4 +1066,10 @@ kept).
 | `price`, `quantity` | decimal strings |
 | `tradeCount` | always 1 |
 | `side` | the taker's side, `BUY` or `SELL` |
-| `timestamp` | the trade's time in the matching engine's journal (ms) |
+| `timestamp` | the trade's time in the matching engine's journal (epoch µs) |
+
+Every `timestamp` of the market data frames is epoch microseconds: a trade's and a ticker's (`TICKER_STATS`, each
+entry of `TICKERS`) are the matching engine's journal time of the newest trade; `BOOK_SNAPSHOT` and `BOOK_DELTA` carry
+the matching engine's sending time of the book frame; the envelope `timestamp` of `TRADES_BATCH` and `TICKERS`, and
+`PONG`'s, is the time `oe-marketdata` sent the frame. A candle's `time` (`CANDLE_HISTORY`, `CANDLE_UPDATE`,
+`GET /api/candles`) is its bucket start in epoch seconds.

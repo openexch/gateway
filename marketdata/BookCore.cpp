@@ -65,8 +65,8 @@ BookStamps readBookStamps(const std::uint8_t *payload, std::size_t length) noexc
     return s;
 }
 
-BookCore::BookCore(BookCoreSettings settings, MdStats &stats, std::function<std::int64_t()> wallClockMs) :
-    m_settings(std::move(settings)), m_stats(stats), m_wallClockMs(std::move(wallClockMs))
+BookCore::BookCore(BookCoreSettings settings, MdStats &stats, std::function<std::int64_t()> wallClockUs) :
+    m_settings(std::move(settings)), m_stats(stats), m_wallClockUs(std::move(wallClockUs))
 {
     for (const int id : m_settings.expectedMarkets)
     {
@@ -409,7 +409,7 @@ void BookCore::initialState(std::uint64_t, Conn &conn, std::int64_t nowNs)
         send(conn, snapshotFrame(conn.market, nowNs, nullptr));
 #ifdef MD_NC_EMPTY_SERIES
         // control build only (never published): empty series in place of the history the service does not have
-        send(conn, make(renderTradesBatch(conn.market, {}, m_wallClockMs()), FrameType::TRADES_BATCH));
+        send(conn, make(renderTradesBatch(conn.market, {}, m_wallClockUs()), FrameType::TRADES_BATCH));
         send(conn, make(renderCandleHistory(conn.market, "1m", {}), FrameType::CANDLE_HISTORY));
         return;
 #endif
@@ -475,7 +475,7 @@ void BookCore::ping(std::uint64_t connId)
     const auto it = m_conns.find(connId);
     if (m_conns.end() != it)
     {
-        send(it->second, make(renderPong(m_wallClockMs()), FrameType::PONG));
+        send(it->second, make(renderPong(m_wallClockUs()), FrameType::PONG));
     }
 }
 

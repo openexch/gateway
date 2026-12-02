@@ -155,33 +155,25 @@ TEST(rest_create_shape)
     CHECK(problem(x).find("expiresAt") != std::string::npos);
 }
 
-// The time edge: the engines' epoch microseconds out as floor(us / 1000) ms, a client's ms in as ms x 1000, refused
-// when not above 0 or when the microseconds do not fit an int64; and the order JSON renders its microsecond times so.
-TEST(rest_time_edge)
+// The time unit: every absolute time of the API is epoch microseconds, the engines' own values rendered as they are (no
+// rounding to milliseconds anywhere at the edge).
+TEST(rest_time_unit_is_microseconds)
 {
-    CHECK(0 == rest::apiMillis(0) && 0 == rest::apiMillis(999) && 1 == rest::apiMillis(1000));
-    CHECK(1'800'000'000'000 == rest::apiMillis(1'800'000'000'000'999));
-    CHECK(-1 == rest::apiMillis(-1) && -1 == rest::apiMillis(-1000) && -2 == rest::apiMillis(-1001)); // floor
-    CHECK(INT64_MAX / 1000 == rest::apiMillis(INT64_MAX));
-    CHECK(1'900'000'000'000'000 == rest::microsOfApiMillis(1'900'000'000'000).value_or(-1));
-    CHECK(INT64_MAX / 1000 * 1000 == rest::microsOfApiMillis(INT64_MAX / 1000).value_or(-1));
-    CHECK(!rest::microsOfApiMillis(INT64_MAX / 1000 + 1) && !rest::microsOfApiMillis(0) &&
-        !rest::microsOfApiMillis(-1) && !rest::microsOfApiMillis(INT64_MAX));
     wire::OrderEvent e;
     e.orderId = 1;
     e.createdAtUs = 1'700'000'000'000'001;
     e.updatedAtUs = 1'700'000'000'001'999;
     const std::string event = rest::orderJson(e);
-    CHECK_MSG(event.find("\"createdAt\":1700000000000,\"updatedAt\":1700000000001}") != std::string::npos, event);
-    CHECK_MSG(rest::fillJson(e).find("\"executedAt\":1700000000001}") != std::string::npos, rest::fillJson(e));
+    CHECK_MSG(event.find("\"createdAt\":1700000000000001,\"updatedAt\":1700000000001999}") != std::string::npos, event);
+    CHECK_MSG(rest::fillJson(e).find("\"executedAt\":1700000000001999}") != std::string::npos, rest::fillJson(e));
     wire::OrderSnapshotEntry s;
     s.orderId = 1;
     s.createdAtUs = 1'700'000'000'000'500;
     s.updatedAtUs = 1'700'000'000'002'500;
     s.expiresAtUs = 1'800'000'000'000'999;
     const std::string open = rest::orderJson(s);
-    CHECK_MSG(open.find("\"createdAt\":1700000000000,\"updatedAt\":1700000000002") != std::string::npos, open);
-    CHECK_MSG(open.find("\"expiresAt\":1800000000000") != std::string::npos, open);
+    CHECK_MSG(open.find("\"createdAt\":1700000000000500,\"updatedAt\":1700000000002500") != std::string::npos, open);
+    CHECK_MSG(open.find("\"expiresAt\":1800000000000999,") != std::string::npos, open);
 }
 
 // The status table, row by row: every CoreRejectReason and RejectReason the schema has, its status, code and keyFinal.

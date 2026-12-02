@@ -80,7 +80,7 @@ std::string renderBookSnapshot(int marketId, const fwd::BookLadder *ladder, std:
         out += 0 == i ? "" : ",";
         level(out, ladder->ask(i).price, ladder->ask(i).quantity, ladder->ask(i).orderCount);
     }
-    out += "]" + bookVersionField(bookVersion) + ",\"timestamp\":" + std::to_string(rest::apiMillis(sentAtUs));
+    out += "]" + bookVersionField(bookVersion) + ",\"timestamp\":" + std::to_string(sentAtUs);
     if (stale)
     {
         out += ",\"stale\":true";
@@ -106,7 +106,7 @@ std::string renderBookDelta(int marketId, const fwd::BookFrame &f, const BookSta
     }
     out += "],\"bidVersion\":" + std::to_string(stamps.bidVersion) + ",\"askVersion\":" +
         std::to_string(stamps.askVersion) + bookVersionField(f.bookVersion) + ",\"fromVersion\":" +
-        std::to_string(f.fromVersion) + ",\"timestamp\":" + std::to_string(rest::apiMillis(stamps.sentAtUs)) + "}";
+        std::to_string(f.fromVersion) + ",\"timestamp\":" + std::to_string(stamps.sentAtUs) + "}";
     return out;
 }
 
@@ -115,9 +115,9 @@ std::string renderSubscribed(int marketId)
     return "{\"type\":\"SUBSCRIPTION_CONFIRMED\",\"status\":\"subscribed\"," + marketField(marketId) + "}";
 }
 
-std::string renderPong(std::int64_t timestampMs)
+std::string renderPong(std::int64_t timestampUs)
 {
-    return "{\"type\":\"PONG\",\"timestamp\":" + std::to_string(timestampMs) + "}";
+    return "{\"type\":\"PONG\",\"timestamp\":" + std::to_string(timestampUs) + "}";
 }
 
 std::string renderError(const std::string &code, const std::string &message, const std::vector<std::string> &parts)
@@ -184,12 +184,12 @@ std::string tickerFields(int marketId, const std::optional<Ticker> &t, std::int6
     return marketField(marketId) + ",\"lastPrice\":" + dec(v.lastPrice) + ",\"priceChange\":" + dec(v.priceChange) +
         ",\"priceChangePercent\":" + dec(v.priceChangePctE8) + ",\"high24h\":" + dec(v.high24h) + ",\"low24h\":" +
         dec(v.low24h) + ",\"volume24h\":" + dec128(v.volume24hQuote, 16) + ",\"timestamp\":" +
-        std::to_string(t ? rest::apiMillis(lastTradeUs) : 0);
+        std::to_string(t ? lastTradeUs : 0);
 }
 
 }
 
-std::string renderTradesBatch(int marketId, const std::vector<TradeRow> &trades, std::int64_t timestampMs)
+std::string renderTradesBatch(int marketId, const std::vector<TradeRow> &trades, std::int64_t timestampUs)
 {
     std::string out = "{\"type\":\"TRADES_BATCH\"," + marketField(marketId) + ",\"trades\":[";
     for (std::size_t i = 0; i < trades.size(); ++i)
@@ -198,13 +198,13 @@ std::string renderTradesBatch(int marketId, const std::vector<TradeRow> &trades,
         out += (0 == i ? "" : ",") + std::string("{\"tradeId\":\"") + std::to_string(t.tradeId) + "\",\"journalSeq\":" +
             std::to_string(t.journalSeq) + ",\"price\":" +
             dec(t.price) + ",\"quantity\":" + dec(t.quantity) + ",\"tradeCount\":1,\"side\":\"" +
-            (t.takerIsBuy ? "BUY" : "SELL") + "\",\"timestamp\":" + std::to_string(rest::apiMillis(t.executedAtUs)) +
+            (t.takerIsBuy ? "BUY" : "SELL") + "\",\"timestamp\":" + std::to_string(t.executedAtUs) +
 #ifdef MD_NC_TAKER_IN_TRADE
             ",\"takerUserId\":\"" + std::to_string(t.takerUserId) + "\"" + // control build only (never published)
 #endif
             "}";
     }
-    return out + "],\"timestamp\":" + std::to_string(timestampMs) + "}";
+    return out + "],\"timestamp\":" + std::to_string(timestampUs) + "}";
 }
 
 std::string renderTickerStats(int marketId, const std::optional<Ticker> &ticker, std::int64_t lastTradeUs)
@@ -222,9 +222,9 @@ std::string renderTickerEntries(const std::vector<std::pair<Ticker, std::int64_t
     return out;
 }
 
-std::string renderTickers(const std::string &entries, std::int64_t timestampMs)
+std::string renderTickers(const std::string &entries, std::int64_t timestampUs)
 {
-    return "{\"type\":\"TICKERS\",\"tickers\":[" + entries + "],\"timestamp\":" + std::to_string(timestampMs) + "}";
+    return "{\"type\":\"TICKERS\",\"tickers\":[" + entries + "],\"timestamp\":" + std::to_string(timestampUs) + "}";
 }
 
 std::string renderCandle(const CandleRow &c)

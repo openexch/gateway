@@ -87,7 +87,7 @@ struct FakeCore
             ack.userId = x->userId;
             ack.holdAssetId = 2;
             ack.holdAmount = x->price / FP * x->quantity;
-            ack.acceptedAtUs = 1'800'000'000'000'999; // the API answers floor(us / 1000) ms
+            ack.acceptedAtUs = 1'800'000'000'000'999; // the API answers it as is (epoch microseconds)
             const auto found = createKeys.find(key);
             if (found != createKeys.end())
             {
@@ -569,9 +569,15 @@ TEST(routes_create_shape_refusals)
             KEY_A, "VALIDATION", "price" },
         { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1"})", KEY_A,
             "VALIDATION", "expiresAt" },
-        // epoch milliseconds whose microseconds do not fit an int64: refused, never wrapped
+        // epoch microseconds above an int64, zero, negative or not an integer: refused, never wrapped or rounded
         { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
-          R"("expiresAt":9223372036854776})", KEY_A, "VALIDATION", "expiresAt" },
+          R"("expiresAt":9223372036854775808})", KEY_A, "VALIDATION", "expiresAt" },
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":0})", KEY_A, "VALIDATION", "expiresAt" },
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":-1})", KEY_A, "VALIDATION", "expiresAt" },
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":1.9e15})", KEY_A, "VALIDATION", "expiresAt" },
         { R"({"marketId":"1","side":"HOLD","type":"LIMIT","timeInForce":"GTC","price":"1","quantity":"1"})", KEY_A,
             "VALIDATION", "side" },
         { R"({"marketId":1,"side":"BUY","type":"LIMIT","timeInForce":"GTC","price":"1","quantity":"1"})", KEY_A,
@@ -590,13 +596,15 @@ TEST(routes_create_shape_refusals)
     CHECK(rig.core.seen.empty()); // nothing reached the core
     HttpResult r = rig.call("POST", "/api/v2/orders", LIMIT_BUY, { { "Idempotency-Key", KEY_A } });
     CHECK_MSG(401 == r.status, what(r));
-    // a GTD order with its expiry and a clientOrderId travel as given
+    // a GTD order with its expiry (epoch microseconds, passed through unchanged) and a clientOrderId travel as given
     r = rig.call("POST", "/api/v2/orders", R"({"marketId":"1","side":"SELL","type":"LIMIT","timeInForce":"GTD","price":"1",)"
-        R"("quantity":"1","expiresAt":1900000000000,"clientOrderId":"0fa1b2c3-d4e5-4f60-8172-93a4b5c6d7e8"})", as(7, KEY_A));
+        R"("quantity":"1","expiresAt":1900000000000123,"clientOrderId":"0fa1b2c3-d4e5-4f60-8172-93a4b5c6d7e8"})", as(7, KEY_A));
     CHECK_MSG(201 == r.status, what(r));
+    // acceptedAt is the core's epoch microseconds as is, not rounded to milliseconds
+    CHECK_MSG(1'800'000'000'000'999 == body(r).at("acceptedAt").as_int64(), what(r));
     std::lock_guard<std::mutex> l(rig.core.mutex);
     const auto &c = std::get<wire::CreateOrder>(rig.core.seen.back());
-    CHECK(1'900'000'000'000'000 == c.expiresAtUs && 0x0fa1b2c3d4e54f60LL == c.clientOrderIdHigh && money::Side::SELL == c.side);
+    CHECK(1'900'000'000'000'123 == c.expiresAtUs && 0x0fa1b2c3d4e54f60LL == c.clientOrderIdHigh && money::Side::SELL == c.side);
 }
 
 // Every reject reason through POST /orders: the status, code, reason and keyFinal of the table, Retry-After where set.

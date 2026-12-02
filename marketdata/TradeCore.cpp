@@ -8,7 +8,6 @@ namespace openexchange { namespace gateway { namespace marketdata {
 namespace {
 
 constexpr std::int64_t MINUTE_US = 60 * MICROS_PER_SECOND;
-constexpr std::int64_t MICROS_PER_MILLI = 1000;
 
 Frame make(std::string text, FrameType type)
 {
@@ -17,9 +16,9 @@ Frame make(std::string text, FrameType type)
 
 }
 
-TradeCore::TradeCore(TradeCoreSettings settings, std::function<std::int64_t()> wallClockMs,
+TradeCore::TradeCore(TradeCoreSettings settings, std::function<std::int64_t()> wallClockUs,
     std::function<std::int64_t()> monoNs) :
-    m_settings(std::move(settings)), m_wallClockMs(std::move(wallClockMs)), m_monoNs(std::move(monoNs))
+    m_settings(std::move(settings)), m_wallClockUs(std::move(wallClockUs)), m_monoNs(std::move(monoNs))
 {
 }
 
@@ -107,7 +106,7 @@ bool TradeCore::takeStart() noexcept
 
 std::int64_t TradeCore::asOf() const
 {
-    return std::max(m_wallClockMs() * MICROS_PER_MILLI, m_maxTradeUs);
+    return std::max(m_wallClockUs(), m_maxTradeUs);
 }
 
 std::optional<Ticker> TradeCore::tickerOf(int marketId, std::int64_t asOfUs) const
@@ -173,8 +172,7 @@ std::vector<std::pair<int, Frame>> TradeCore::flushDue(std::int64_t nowNs)
     {
         return out;
     }
-    const std::int64_t wall = m_wallClockMs(); // the envelope's sending time (ms)
-    const std::int64_t wallUs = wall * MICROS_PER_MILLI;
+    const std::int64_t wallUs = m_wallClockUs(); // the envelope's sending time (epoch microseconds)
     std::map<int, std::vector<TradeRow>> byMarket;
     for (const TradeRow &t : m_buffer)
     {
@@ -219,7 +217,7 @@ std::vector<std::pair<int, Frame>> TradeCore::flushDue(std::int64_t nowNs)
             }
             touched.push_back(c.bucketStartUs);
         }
-        out.emplace_back(id, make(renderTradesBatch(id, trades, wall), FrameType::TRADES_BATCH));
+        out.emplace_back(id, make(renderTradesBatch(id, trades, wallUs), FrameType::TRADES_BATCH));
         out.emplace_back(id, make(renderTickerStats(id, tickerOf(id, at), m.lastTradeUs), FrameType::TICKER_STATS));
         std::sort(touched.begin(), touched.end());
         for (const std::int64_t bucket : touched)
@@ -244,8 +242,8 @@ std::optional<Frame> TradeCore::tickersDue(std::int64_t nowNs)
         return std::nullopt;
     }
     m_nextTickersNs = nowNs + m_settings.tickersIntervalMs * 1'000'000LL;
-    const std::int64_t wall = m_wallClockMs(); // the envelope's sending time (ms)
-    const std::int64_t at = std::max(wall * MICROS_PER_MILLI, m_maxTradeUs);
+    const std::int64_t wallUs = m_wallClockUs(); // the envelope's sending time (epoch microseconds)
+    const std::int64_t at = std::max(wallUs, m_maxTradeUs);
     for (auto &kv : m_markets)
     {
         prune(kv.second, at);
@@ -256,7 +254,7 @@ std::optional<Frame> TradeCore::tickersDue(std::int64_t nowNs)
         return std::nullopt;
     }
     m_lastTickers = std::move(entries);
-    return make(renderTickers(m_lastTickers, wall), FrameType::TICKERS);
+    return make(renderTickers(m_lastTickers, wallUs), FrameType::TICKERS);
 }
 
 Frame TradeCore::tickerStats(int marketId) const
@@ -268,7 +266,7 @@ Frame TradeCore::tickerStats(int marketId) const
 
 Frame TradeCore::tickers() const
 {
-    return make(renderTickers(tickerEntries(asOf()), m_wallClockMs()), FrameType::TICKERS);
+    return make(renderTickers(tickerEntries(asOf()), m_wallClockUs()), FrameType::TICKERS);
 }
 
 Frame TradeCore::tape(int marketId) const
@@ -279,7 +277,7 @@ Frame TradeCore::tape(int marketId) const
     {
         trades.assign(m->tape.begin(), m->tape.end());
     }
-    return make(renderTradesBatch(marketId, trades, m_wallClockMs()), FrameType::TRADES_BATCH);
+    return make(renderTradesBatch(marketId, trades, m_wallClockUs()), FrameType::TRADES_BATCH);
 }
 
 Frame TradeCore::candleHistory(int marketId) const

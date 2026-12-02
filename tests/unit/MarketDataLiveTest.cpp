@@ -287,7 +287,7 @@ TEST(md_live_ticker_window_and_scales)
     // stays in TICKERS; market 2 never traded: all zero and absent from TICKERS
     const std::string all = rig.trades.tickers().text->c_str();
     const std::string quiet1 = "\"marketId\":1,\"lastPrice\":\"20\",\"priceChange\":\"0\",\"priceChangePercent\":\"0\","
-        "\"high24h\":\"0\",\"low24h\":\"0\",\"volume24h\":\"0\",\"timestamp\":1699870440000";
+        "\"high24h\":\"0\",\"low24h\":\"0\",\"volume24h\":\"0\",\"timestamp\":1699870440000999";
     CHECK_MSG(std::string::npos != all.find("{" + quiet1 + "}"), "quiet market missing from TICKERS: " + all);
     CHECK(std::string::npos == all.find("\"marketId\":2,"));
     CHECK(std::string::npos != all.find("\"marketId\":3,"));
@@ -310,17 +310,17 @@ TEST(md_live_ticker_window_and_scales)
     auto c = rig.open(1);
     rig.cycle(1);
     const std::size_t before = c->frames.size();
-    rig.wallMs += 25 * 3'600'000LL;
+    rig.wallUs += 25 * 3'600'000'000LL;
     rig.cycle(1000);
     const std::string quiet3 = "{\"marketId\":3,\"lastPrice\":\"15000.5\",\"priceChange\":\"0\",\"priceChangePercent\":"
-        "\"0\",\"high24h\":\"0\",\"low24h\":\"0\",\"volume24h\":\"0\",\"timestamp\":1700000130000}";
+        "\"0\",\"high24h\":\"0\",\"low24h\":\"0\",\"volume24h\":\"0\",\"timestamp\":1700000130000999}";
     CHECK_MSG(c->frames.size() == before + 1 &&
             std::string::npos != c->frames.back().text.find("\"tickers\":[{" + quiet1 + "}," + quiet3 + "]"),
         "quiet markets in TICKERS: " + (c->frames.empty() ? std::string() : c->frames.back().text));
     rig.cycle(1000);
     CHECK(c->frames.size() == before + 1);
     // a live trade makes the market active again
-    rig.live(trade(105, 3, 1'501'000'000'000, 10'000'000, true, rig.wallMs));
+    rig.live(trade(105, 3, 1'501'000'000'000, 10'000'000, true, rig.wallUs / 1000));
     rig.cycle(25);
     CHECK(std::string::npos != rig.trades.tickerStats(3).text->find("\"volume24h\":\"1501\""));
 }

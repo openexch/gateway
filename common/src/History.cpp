@@ -448,8 +448,8 @@ bool orderJson(const Row &row, std::string &json, Key &key, std::string &problem
     {
         json += ",\"remaining\":" + money(*holdRemaining);
     }
-    json += "},\"createdAt\":" + std::to_string(rest::apiMillis(createdAt));
-    json += ",\"updatedAt\":" + std::to_string(rest::apiMillis(updatedAt));
+    json += "},\"createdAt\":" + std::to_string(createdAt);
+    json += ",\"updatedAt\":" + std::to_string(updatedAt);
     json += "}";
     key = Key{ updatedAt, orderId, 0 };
     return true;
@@ -482,7 +482,7 @@ bool fillJson(const Row &row, std::string &json, Key &key, std::string &problem)
     json += ",\"price\":" + money(price);
     json += ",\"quantity\":" + money(quantity);
     json += ",\"maker\":" + std::string("t" == maker ? "true" : "false");
-    json += ",\"executedAt\":" + std::to_string(rest::apiMillis(executedAt));
+    json += ",\"executedAt\":" + std::to_string(executedAt);
     json += "}";
     key = Key{ executedAt, tradeId, orderId };
     return true;
@@ -520,7 +520,7 @@ bool movementJson(const Row &row, const std::map<std::int32_t, std::string> &ass
     json += ",\"asset\":" + (code == assetCodes.end() ? std::string("null") : api::quote(code->second));
     json += ",\"delta\":" + (delta ? money(*delta) : std::string("null"));
     json += ",\"balanceAfter\":" + money(balanceAfter);
-    json += ",\"at\":" + (at ? std::to_string(rest::apiMillis(*at)) : std::string("null"));
+    json += ",\"at\":" + (at ? std::to_string(*at) : std::string("null"));
     json += ",\"tradeId\":" + (tradeId ? id(*tradeId) : std::string("null"));
     json += ",\"marketId\":" + (marketId ? id(*marketId) : std::string("null"));
     json += "}";
@@ -558,14 +558,14 @@ bool trailJson(const Row &row, std::string &json, Key &key, std::string &problem
     json += ",\"me\":" + (0 == meEpoch ? std::string("null")
                                          : "{\"epoch\":" + id(meEpoch) + ",\"egressSeq\":" + std::to_string(meEgressSeq) +
                                              ",\"journalSeq\":" + std::to_string(meJournalSeq) + ",\"at\":" +
-                                             std::to_string(rest::apiMillis(meAt)) + "}");
+                                             std::to_string(meAt) + "}");
     json += ",\"liquidity\":" + ("NONE" == liquidity ? std::string("null") : api::quote(liquidity));
     const bool trade = 0 != tradeId;
     json += ",\"tradeId\":" + (trade ? id(tradeId) : std::string("null"));
     json += ",\"lastPrice\":" + (trade ? money(lastPrice) : std::string("null"));
     json += ",\"lastQty\":" + (trade ? money(lastQty) : std::string("null"));
     json += ",\"holdRemaining\":" + money(holdRemaining);
-    json += ",\"at\":" + std::to_string(rest::apiMillis(at));
+    json += ",\"at\":" + std::to_string(at);
     json += "}";
     key = Key{ eventSeq, orderId, 0 };
     return true;

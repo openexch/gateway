@@ -219,7 +219,7 @@ class Journal:
     def trade(self, seq, epoch, trade_id, market=1, schema=4):
         price = 100_000_000 * (40_000 + (seq * 37) % 900)
         qty = 1_000_000 * (1 + (seq * 13) % 500)
-        ts = self.ts0 + seq * 7_000_000 + seq % 1000  # a sub-millisecond part the API floors away
+        ts = self.ts0 + seq * 7_000_000 + seq % 1000  # a sub-millisecond part the API keeps (epoch microseconds)
         buy = seq % 2 == 0
         if schema == 4:
             self.trades[seq] = (market, trade_id, price, qty, buy, ts)
@@ -788,8 +788,12 @@ def case_live(ctx):
                                                           f"{trade_ids(fresh)}")
         check(fresh[4]["candles"] == candles_json(j, 1, 60, 200), f"round {round_no}: the 1m history differs")
         last1 = j.trades[max(seq for seq, v in j.trades.items() if v[0] == 1)]
-        check(fresh[0]["marketId"] == 1 and fresh[0]["timestamp"] == last1[5] // 1000 and fresh[0]["lastPrice"] == money(last1[2]),
+        check(fresh[0]["marketId"] == 1 and fresh[0]["timestamp"] == last1[5] and fresh[0]["lastPrice"] == money(last1[2]),
               f"round {round_no}: TICKER_STATS {fresh[0]}")
+        # every trade's timestamp is the journal's clusterTimeUs as is: epoch microseconds, never rounded to ms
+        late = [t for t in fresh[3]["trades"] if t["timestamp"] != j.trades[t["journalSeq"]][5]]
+        check(not late and fresh[3]["trades"], f"round {round_no}: trade timestamps are not the journal's microseconds: "
+                                               f"{late}")
         # live trades: each once, none missing
         first_new = j.head + 1
         append_records(a, j, first_new, first_new + 59, EPOCH_A, market_of=market_of)

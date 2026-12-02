@@ -44,7 +44,7 @@
 // at most GATEWAY_HISTORY_MAX_AGE_MS when that is set (cause stale); the LAGGING rule of GET /orders/{orderId}; then
 // the rows, with asOf {ageMs, stale (ageMs above GATEWAY_HISTORY_STALE_MS), eventSeq (applied_event_seq)}.
 // Amounts are BIGINT integer units at the wire's scale 10^8, rendered as the REST decimal strings; enum columns hold
-// the core's names; times are BIGINT epoch microseconds (core cluster time), rendered in epoch milliseconds.
+// the core's names; times are BIGINT epoch microseconds (core cluster time), rendered as they are (the API's unit).
 //
 // Paging is keyset only: a page is the rows strictly below the cursor's key in the key order, LIMIT n + 1 to learn
 // whether another page exists. No offset, no total. Every row whose key does not change during a walk is returned

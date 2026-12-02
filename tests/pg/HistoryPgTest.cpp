@@ -233,10 +233,10 @@ void walk(const std::string &url, history::Kind kind)
             gwtest::fail(__FILE__, __LINE__, "nextCursor does not decode");
             break;
         }
-        // the equal-time edge of the row comparison: the cursor's own time (microseconds: the cursor's, the JSON keeps
-        // milliseconds), one id below (behind) and one above (ahead)
+        // the equal-time edge of the row comparison: the cursor's own time (epoch microseconds, the cursor's and the
+        // JSON's), one id below (behind) and one above (ahead)
         const history::Key last = key;
-        CHECK_MSG(keyOf(page.items.back(), kind).a == rest::apiMillis(last.a), "the cursor is not the last item's key");
+        CHECK_MSG(keyOf(page.items.back(), kind).a == last.a, "the cursor is not the last item's key");
         history::Key below = last;
         history::Key above = last;
         below.b -= 1;
@@ -534,7 +534,7 @@ TEST(history_routes_over_postgres)
         R"("marketId":"3","side":"SELL","type":"STOP_LIMIT","timeInForce":"GTD","price":"25","stopPrice":"26",)"
         R"("quantity":"2","filledQuantity":"0.5","remainingQuantity":"1.5","status":"EXPIRED",)"
         R"("reason":"INSUFFICIENT_FUNDS","meReason":12,"meOrderId":"777","hold":{"assetId":"1","amount":"2",)"
-        R"("remaining":"0"},"createdAt":1800000000001,"updatedAt":1800000000002,"asOf":{"ageMs":)";
+        R"("remaining":"0"},"createdAt":1800000000001001,"updatedAt":1800000000002999,"asOf":{"ageMs":)";
     CHECK_MSG(200 == r.status && 0 == r.body.rfind(row, 0) &&
         r.body.find(R"(,"stale":false,"eventSeq":)", row.size()) != std::string::npos, what(r));
     const HttpResult foreign = rig.get("/api/v2/orders/1001", a);
@@ -1257,7 +1257,7 @@ TEST(history_order_trail)
             items[2].at("me").as_object().at("egressSeq").as_int64() == 70000 &&
             !items[2].at("me").as_object().contains("logPosition") &&
             items[2].at("me").as_object().at("journalSeq").is_int64() &&
-            items[2].at("me").as_object().at("at").as_int64() == rest::apiMillis(T0 + seqOf(items[2])), json::serialize(items[2]));
+            items[2].at("me").as_object().at("at").as_int64() == T0 + seqOf(items[2]), json::serialize(items[2]));
         for (int k = 0; k < 5; ++k)
         {
             const json::object &f = items[3 + static_cast<std::size_t>(k)];
@@ -1265,7 +1265,7 @@ TEST(history_order_trail)
                 f.at("lastPrice").as_string() == "100" && f.at("coreLogPosition").as_int64() == 1300 + k &&
                 f.at("me").as_object().at("epoch").as_string() == "5" &&
                 f.at("me").as_object().at("egressSeq").as_int64() == 70100 + 10 * k &&
-                f.at("me").as_object().at("at").as_int64() == rest::apiMillis(T0 + seqOf(f)) &&
+                f.at("me").as_object().at("at").as_int64() == T0 + seqOf(f) &&
                 f.at("liquidity").as_string() == (0 == k % 2 ? "TAKER" : "MAKER"), json::serialize(f));
         }
         CHECK(items[7].at("status").as_string() == "FILLED");
