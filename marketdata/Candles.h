@@ -29,7 +29,7 @@ __extension__ typedef unsigned __int128 UInt128;
 
 inline constexpr std::array<std::int32_t, 6> CANDLE_INTERVALS_S = { 60, 300, 900, 3600, 14400, 86400 };
 // Every time here is epoch microseconds: the ME journal's clusterTimeUs (journal schema 2), the bucket starts and the
-// ticker's "as of". The frames render them as they are (candle times in seconds).
+// ticker's "as of". The frames render them as they are.
 inline constexpr std::int64_t MICROS_PER_SECOND = 1'000'000;
 inline constexpr std::int64_t TICKER_WINDOW_US = 86'400 * MICROS_PER_SECOND;
 

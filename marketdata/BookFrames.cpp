@@ -229,7 +229,7 @@ std::string renderTickers(const std::string &entries, std::int64_t timestampUs)
 
 std::string renderCandle(const CandleRow &c)
 {
-    return "{\"time\":" + std::to_string(c.bucketStartUs / MICROS_PER_SECOND) + ",\"open\":" + dec(c.open) + ",\"high\":" +
+    return "{\"time\":" + std::to_string(c.bucketStartUs) + ",\"open\":" + dec(c.open) + ",\"high\":" +
         dec(c.high) + ",\"low\":" + dec(c.low) + ",\"close\":" + dec(c.close) + ",\"volume\":" +
         dec128(c.volumeBase, 8) + ",\"tradeCount\":" + std::to_string(c.tradeCount) + "}";
 }

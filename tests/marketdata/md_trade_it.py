@@ -728,7 +728,7 @@ def expected_tape(journal, market, last):
 
 def candles_json(journal, market, interval, limit):
     rows = sorted((k[2], v) for k, v in expected_candles(journal.trades).items() if k[0] == market and k[1] == interval)
-    return [{"time": b // 1_000_000, "open": money(v[0]), "high": money(v[1]), "low": money(v[2]), "close": money(v[3]),
+    return [{"time": b, "open": money(v[0]), "high": money(v[1]), "low": money(v[2]), "close": money(v[3]),
              "volume": money(v[4]), "tradeCount": v[6]} for b, v in rows[-limit:]]
 
 

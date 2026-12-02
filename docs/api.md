@@ -19,11 +19,11 @@ on the admin bind lists every setting in force with its source. The values in th
   `"0.00000001"`. A JSON number is refused. Responses print money without trailing zeros (`"1"`, `"0.25"`).
 - **Ids** (`orderId`, `marketId`, `assetId`, `userId`, `tradeId`, `meOrderId`) are decimal strings of integers, with no
   sign and no leading zero.
-- **Times** (`acceptedAt`, `createdAt`, `updatedAt`, `executedAt`, `expiresAt`, `at`; the market data `timestamp`; the
+- **Times** (`acceptedAt`, `createdAt`, `updatedAt`, `executedAt`, `expiresAt`, `at`; the market data `timestamp` and candle `time`; the
   engine frame `atUs`) are JSON integers, epoch microseconds (about 1.8 x 10^15, below 2^53, so exact in a JavaScript
   number). A cluster time is the engine's own value, never rounded; a sent `expiresAt` reaches the core unchanged.
-  Durations and settings keep their own units: a name ending in `Ms` or `_MS` is milliseconds, a candle's `time` is
-  epoch seconds.
+  A sent time below 1000000000000000 (2001-09-09) is refused with 400 `VALIDATION` as a likely millisecond value.
+  Durations and settings keep their own units: a name ending in `Ms` or `_MS` is milliseconds.
 - **Sequence numbers and log positions** (`eventSeq`, `asOf.logPosition`) are JSON integers.
 - **Strict input.** A body field, query parameter or client frame key that the route does not name is refused with
   400 `VALIDATION`, naming it. An old client's `orderType` is never silently ignored.
@@ -419,7 +419,7 @@ Headers: credential, `Idempotency-Key` (required), `Content-Type: application/js
 | `stopPrice` | money | required on `STOP_LOSS` and `STOP_LIMIT`, refused otherwise |
 | `trailingDelta` | money | required on `TRAILING_STOP`, refused otherwise |
 | `displayQuantity` | money | required on `ICEBERG` and below `quantity`, refused otherwise |
-| `expiresAt` | integer, epoch µs | required with `GTD`, refused otherwise; above 0 and at most 9223372036854775807 |
+| `expiresAt` | integer, epoch µs | required with `GTD`, refused otherwise; from 1000000000000000 to 9223372036854775807 |
 | `clientOrderId` | UUID string | optional, not the nil UUID |
 
 The gateway checks shape only. Tick, lot, band, balance, risk and market existence are the core's decisions.
@@ -450,7 +450,7 @@ part of a STOP_LOSS or STOP_LIMIT order`, `trailingDelta is required and positiv
 `displayQuantity is only part of an ICEBERG order`, `displayQuantity must be below quantity`, `expiresAt is required
 with GTD`, `expiresAt is only part of a GTD order`; `invalid field` for `side` (`must be BUY or SELL`), `type`,
 `timeInForce`, `clientOrderId` (`must be a UUID other than the nil UUID`), `expiresAt` (`must be a positive integer
-(epoch microseconds)`); 400 `MISSING_IDEMPOTENCY_KEY`; 400 `VALIDATION` `invalid Idempotency-Key`.
+(epoch microseconds)`, or below 1000000000000000 `must be epoch microseconds; <value> looks like milliseconds`); 400 `MISSING_IDEMPOTENCY_KEY`; 400 `VALIDATION` `invalid Idempotency-Key`.
 
 #### GET /api/v2/orders?marketId=
 
@@ -1072,4 +1072,4 @@ Every `timestamp` of the market data frames is epoch microseconds: a trade's and
 entry of `TICKERS`) are the matching engine's journal time of the newest trade; `BOOK_SNAPSHOT` and `BOOK_DELTA` carry
 the matching engine's sending time of the book frame; the envelope `timestamp` of `TRADES_BATCH` and `TICKERS`, and
 `PONG`'s, is the time `oe-marketdata` sent the frame. A candle's `time` (`CANDLE_HISTORY`, `CANDLE_UPDATE`,
-`GET /api/candles`) is its bucket start in epoch seconds.
+`GET /api/candles`) is its bucket start in epoch microseconds.

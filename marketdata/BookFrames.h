@@ -34,14 +34,14 @@
 //   TICKERS        {"type","tickers":[the TICKER_STATS fields without "type"],"timestamp"}
 //   CANDLE_HISTORY {"type","marketId","interval","candles":[candle]}
 //   CANDLE_UPDATE  {"type","marketId","interval":"1m","candle":candle}
-//   candle         {"time"(seconds),"open","high","low","close","volume"(base),"tradeCount"}
+//   candle         {"time"(the bucket start, epoch microseconds),"open","high","low","close","volume"(base),"tradeCount"}
 //   GET /api/candles body {"marketId","interval","candles":[candle]}
 // Scales: a price, a quantity and a base volume are 10^-8 units (formatMoney); the quote volume (price x quantity) is
 // 10^-16 units and priceChangePercent 10^-8 percent; every one is cut to at most 8 fraction digits toward zero.
 // tradeId is a decimal string (the v2 API's rule for ids); journalSeq is the matching engine's journal sequence of the
 // trade record (a JSON integer, like every sequence); the trade's and the ticker's timestamp are the journal's (the ME journal's
-// clusterTimeUs), the envelope timestamp is the time of sending. Every timestamp is epoch microseconds; a candle's time is
-// its bucket start in epoch seconds.
+// clusterTimeUs), the envelope timestamp is the time of sending. Every time is epoch microseconds, a candle's time (its
+// bucket start) included.
 
 namespace openexchange { namespace gateway { namespace marketdata {
 

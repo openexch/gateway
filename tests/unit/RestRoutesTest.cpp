@@ -578,6 +578,11 @@ TEST(routes_create_shape_refusals)
           R"("expiresAt":-1})", KEY_A, "VALIDATION", "expiresAt" },
         { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
           R"("expiresAt":1.9e15})", KEY_A, "VALIDATION", "expiresAt" },
+        // a positive time below 10^15 (2001-09-09 in microseconds) is a millisecond value: refused by name
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":1700000000000})", KEY_A, "VALIDATION", "1700000000000 looks like milliseconds" },
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":999999999999999})", KEY_A, "VALIDATION", "must be epoch microseconds" },
         { R"({"marketId":"1","side":"HOLD","type":"LIMIT","timeInForce":"GTC","price":"1","quantity":"1"})", KEY_A,
             "VALIDATION", "side" },
         { R"({"marketId":1,"side":"BUY","type":"LIMIT","timeInForce":"GTC","price":"1","quantity":"1"})", KEY_A,
@@ -605,6 +610,18 @@ TEST(routes_create_shape_refusals)
     std::lock_guard<std::mutex> l(rig.core.mutex);
     const auto &c = std::get<wire::CreateOrder>(rig.core.seen.back());
     CHECK(1'900'000'000'000'123 == c.expiresAtUs && 0x0fa1b2c3d4e54f60LL == c.clientOrderIdHigh && money::Side::SELL == c.side);
+}
+
+// The least time the API accepts is 10^15 epoch microseconds (2001-09-09): exactly that is taken as is.
+TEST(routes_create_expires_at_floor)
+{
+    Rig rig;
+    rig.start();
+    const HttpResult r = rig.call("POST", "/api/v2/orders", R"({"marketId":"1","side":"SELL","type":"LIMIT",)"
+        R"("timeInForce":"GTD","price":"1","quantity":"1","expiresAt":1000000000000000})", as(7, KEY_A));
+    CHECK_MSG(201 == r.status, what(r));
+    std::lock_guard<std::mutex> l(rig.core.mutex);
+    CHECK(!rig.core.seen.empty() && 1'000'000'000'000'000 == std::get<wire::CreateOrder>(rig.core.seen.back()).expiresAtUs);
 }
 
 // Every reject reason through POST /orders: the status, code, reason and keyFinal of the table, Retry-After where set.
