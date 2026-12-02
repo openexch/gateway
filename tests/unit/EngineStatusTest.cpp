@@ -320,6 +320,24 @@ TEST(engine_snapshot_matched_and_diverged)
     CHECK(!en::snapshotAgreement(nodes, 6, diverged));
 }
 
+// A snapshot age the node reports that reaches before the epoch (up to INT64_MAX seconds) is no time: atUs stays null,
+// and the age is never multiplied into an overflow.
+TEST(engine_snapshot_age_beyond_the_epoch_is_no_time)
+{
+    const std::int64_t nowUs = 1'800'000'000'000'000;
+    for (const std::int64_t age : { INT64_MAX, INT64_MAX / 1'000'000 + 1, nowUs / 1'000'000 + 1 })
+    {
+        en::ClusterModel core(en::Flavor::CORE, three());
+        core.ingest({ answered(health("LEADER", 3, 9000, 9000), coreMetrics(0, 8192, age)), silent(), silent() }, nowUs);
+        CHECK_MSG(!node(core, 0).snapshot.atUs, "age " + std::to_string(age) + " read as a time");
+        CHECK(8192 == node(core, 0).snapshot.position.value_or(-9)); // the position is still shown
+    }
+    en::ClusterModel edge(en::Flavor::CORE, three());
+    edge.ingest({ answered(health("LEADER", 3, 9000, 9000), coreMetrics(0, 8192, nowUs / 1'000'000)), silent(), silent() },
+        nowUs);
+    CHECK(0 == node(edge, 0).snapshot.atUs.value_or(-9)); // exactly the epoch: still a time
+}
+
 TEST(engine_snapshot_hash_is_digits_only)
 {
     // an engine that cannot name its hash sends none, or a sentinel: neither may read as an equal hash

@@ -329,7 +329,8 @@ NodeView ClusterModel::readNode(const NodeEndpointSpec &spec, const NodeSample &
         v.nextJournalSeq = next && *next > 0 ? next : std::nullopt;
     }
     const std::optional<std::int64_t> age = metricInt(m, m_prefix + "snapshot_age_seconds");
-    if (age && *age >= 0)
+    // an age older than the epoch is no time (and would overflow age x 10^6): the snapshot's time stays null
+    if (age && *age >= 0 && *age <= nowUs / MICROS_PER_SECOND)
     {
         // the time is fixed when the snapshot is first seen (the age moves every second; the snapshot does not)
         const std::int64_t takenUs = nowUs - *age * MICROS_PER_SECOND;
