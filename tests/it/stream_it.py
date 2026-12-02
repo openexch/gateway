@@ -978,7 +978,11 @@ def run(args, cluster, procs):
         converged([live, live2], oracle, "gap: leader change: the hole is filled by replay")
         with bridge.lock:
             resent = sum(1 for line in bridge.lines if line.startswith("RESENT "))
-        print(f"gap: leader change: the test bridge offered {resent} frame(s) again in the new term", flush=True)
+        _, dump = session_it.probe(args, "money-dump")
+        check(dump is not None and dump.get("feedHalted") is False,
+              f"gap: leader change: the ME feed is not halted (the test bridge offered {resent} frame(s) again in the "
+              "new term; a trade lost in the failover would latch a GAP)",
+              json.dumps({k: dump.get(k) for k in ("feedHalted", "haltReason", "lastAppliedJournalSeq")}) if dump else "")
     else:
         print("SKIP gap: leader change rows: no leader was killed", flush=True)
 
