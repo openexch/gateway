@@ -103,7 +103,7 @@ Taken takeRecord(const std::uint8_t *frame, std::size_t length, std::uint16_t te
     out.price = t.price;
     out.quantity = t.quantity;
     out.takerIsBuy = 1 == t.takerIsBuyRaw;
-    out.executedAtMs = t.timestamp;
+    out.executedAtUs = t.clusterTimeUs;
     out.journalSeq = t.journalSeq;
 #ifndef MD_NC_NO_MARKET_CHECK
     if (expectedMarkets.end() == std::find(expectedMarkets.begin(), expectedMarkets.end(), t.marketId))

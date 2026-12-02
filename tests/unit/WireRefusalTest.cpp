@@ -194,12 +194,12 @@ TEST(wire_refuses_every_other_version_by_name)
 {
     for (const Golden &g : REPLIES)
     {
-        for (const std::uint16_t version : { 0, 5, 6, 7, 8, 9, 11, 0xFFFF })
+        for (const std::uint16_t version : { 0, 5, 6, 7, 8, 9, 10, 12, 0xFFFF })
         {
             std::vector<std::uint8_t> frame = *g.frame;
             putU16(frame, 6, version);
             expectRefused(std::string(g.name) + " version " + std::to_string(version), frame, Refusal::WRONG_VERSION,
-                "wrong_version (version " + std::to_string(version) + ", this build reads schema 2 version 10 only)");
+                "wrong_version (version " + std::to_string(version) + ", this build reads schema 2 version 11 only)");
         }
     }
 }
@@ -346,9 +346,9 @@ TEST(wire_an_ignored_template_is_still_checked)
         putU16(v9, 6, 9);
         expectRefused(name + " v9", v9, Refusal::WRONG_VERSION,
             "template " + std::to_string(getU16(*g.frame, 2)) + " " + name);
-        std::vector<std::uint8_t> v11 = *g.frame;
-        putU16(v11, 6, 11);
-        expectRefused(name + " v11", v11, Refusal::WRONG_VERSION);
+        std::vector<std::uint8_t> v12 = *g.frame;
+        putU16(v12, 6, 12);
+        expectRefused(name + " v12", v12, Refusal::WRONG_VERSION);
         std::vector<std::uint8_t> schema = *g.frame;
         putU16(schema, 4, 1);
         expectRefused(name + " schema 1", schema, Refusal::WRONG_SCHEMA);

@@ -88,8 +88,8 @@ public:
         e.holdAssetId = 0;
         e.holdAmount = quantity;
         e.holdRemaining = quantity;
-        e.createdAtMs = position;
-        e.updatedAtMs = position;
+        e.createdAtUs = position;
+        e.updatedAtUs = position;
         e.meReason = 255;
         open[e.orderId] = e;
         emit(e);
@@ -106,7 +106,7 @@ public:
         e.lastPrice = e.price;
         e.tradeId = ++nextTradeId;
         e.status = 0 == e.remainingQty ? money::OrderStatus::FILLED : money::OrderStatus::PARTIALLY_FILLED;
-        e.updatedAtMs = position;
+        e.updatedAtUs = position;
         fills[e.userId].push_back(e.tradeId);
         if (0 == e.remainingQty)
         {
@@ -131,7 +131,7 @@ public:
         e.filledQty = e.quantity;
         e.remainingQty = 0;
         e.status = money::OrderStatus::FILLED;
-        e.updatedAtMs = position;
+        e.updatedAtUs = position;
         open.erase(orderId);
         emit(e);
     }
@@ -141,7 +141,7 @@ public:
         wire::OrderEvent e = open.at(orderId);
         e.eventKind = money::EventKind::CANCELLED;
         e.status = money::OrderStatus::CANCELLED;
-        e.updatedAtMs = position;
+        e.updatedAtUs = position;
         open.erase(orderId);
         emit(e);
     }
@@ -336,8 +336,8 @@ public:
         s.remainingQty = e.remainingQty;
         s.holdAssetId = e.holdAssetId;
         s.holdAmount = e.holdAmount;
-        s.createdAtMs = e.createdAtMs;
-        s.updatedAtMs = e.updatedAtMs;
+        s.createdAtUs = e.createdAtUs;
+        s.updatedAtUs = e.updatedAtUs;
         return s;
     }
 

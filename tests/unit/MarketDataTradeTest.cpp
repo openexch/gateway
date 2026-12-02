@@ -20,12 +20,12 @@ void put64(std::vector<std::uint8_t> &b, std::size_t at, std::int64_t v)
     std::memcpy(b.data() + at, &v, 8);
 }
 
-// One journal record 1 (schema 4, version 1, block 109): the parties carry marker values.
+// One journal record 1 (schema 4, version 2, block 109): the parties carry marker values.
 std::vector<std::uint8_t> tradeBytes(std::int64_t seq, std::int64_t epoch, std::int64_t tradeId, std::int32_t market,
     std::int64_t price, std::int64_t qty, std::uint8_t takerIsBuy, std::int64_t ts)
 {
     std::vector<std::uint8_t> b(117, 0);
-    const std::uint16_t header[4] = { 109, 1, 4, 1 };
+    const std::uint16_t header[4] = { 109, 1, 4, 2 };
     std::memcpy(b.data(), header, 8);
     const std::size_t o = 8;
     put64(b, o + 0, seq);
@@ -63,7 +63,7 @@ std::vector<TradeRow> tradeSet(std::uint32_t seed, std::size_t n)
 {
     std::mt19937 rng(seed);
     std::vector<TradeRow> out;
-    std::int64_t ts = 1'790'000'000'000;
+    std::int64_t ts = 1'790'000'000'000'000; // epoch microseconds (ME journal clusterTimeUs)
     for (std::size_t i = 0; i < n; ++i)
     {
         TradeRow t;
@@ -72,12 +72,12 @@ std::vector<TradeRow> tradeSet(std::uint32_t seed, std::size_t n)
         t.price = 100'000'000LL * (40'000 + static_cast<std::int64_t>(rng() % 2000));
         t.quantity = 1'000'000LL * (1 + static_cast<std::int64_t>(rng() % 500));
         t.takerIsBuy = 0 == rng() % 2;
-        ts += static_cast<std::int64_t>(rng() % 40'000); // up to 40 s apart: buckets of every interval are shared
+        ts += static_cast<std::int64_t>(rng() % 40'000'000); // up to 40 s apart: buckets of every interval are shared
         if (0 == i % 17)
         {
-            ts -= 5000; // a timestamp that steps back: the bucket still comes from it
+            ts -= 5'000'000; // a timestamp that steps back: the bucket still comes from it
         }
-        t.executedAtMs = ts;
+        t.executedAtUs = ts;
         t.journalSeq = static_cast<std::int64_t>(i + 1);
         out.push_back(t);
     }
@@ -142,14 +142,14 @@ TEST(md_trade_take_record)
 {
     const std::vector<int> expected = { 1, 2, 3 };
     TradeRow t;
-    auto b = tradeBytes(12, 7, 555, 2, 4'000'000'000'000LL, 25'000'000, 1, 1'790'000'000'123LL);
+    auto b = tradeBytes(12, 7, 555, 2, 4'000'000'000'000LL, 25'000'000, 1, 1'790'000'000'123'456LL);
     CHECK(Taken::TRADE == takeRecord(b.data(), b.size(), 1, expected, t));
     CHECK(2 == t.marketId && 555 == t.tradeId && 4'000'000'000'000LL == t.price && 25'000'000 == t.quantity);
-    CHECK(t.takerIsBuy && 1'790'000'000'123LL == t.executedAtMs && 12 == t.journalSeq);
+    CHECK(t.takerIsBuy && 1'790'000'000'123'456LL == t.executedAtUs && 12 == t.journalSeq);
     // the parties are never read: no value of them is anywhere in the row
     for (const std::int64_t marker : { 900001, 900002, 900003, 900004, 900005, 900006 })
     {
-        CHECK(marker != t.tradeId && marker != t.price && marker != t.quantity && marker != t.executedAtMs);
+        CHECK(marker != t.tradeId && marker != t.price && marker != t.quantity && marker != t.executedAtUs);
     }
     auto seller = tradeBytes(13, 7, 556, 3, 1, 1, 0, 1);
     CHECK(Taken::TRADE == takeRecord(seller.data(), seller.size(), 1, expected, t) && !t.takerIsBuy);
@@ -258,7 +258,7 @@ TEST(md_candles_function_of_trade_set)
     CHECK_MSG(equal, "candle bucket depends on arrival time");
     // the 128-bit case
     const TradeRow &big = set.back();
-    const auto c = all.find(CandleKey{ big.marketId, 60, bucketStart(big.executedAtMs, 60) });
+    const auto c = all.find(CandleKey{ big.marketId, 60, bucketStart(big.executedAtUs, 60) });
     Int128 want = 0;
     parseDecimal("50000000000000000000000000", want);
     const bool exact = quoteOf(big.price, big.quantity) == want && (all.end() == c || c->second.volumeQuote >= want);
@@ -270,7 +270,7 @@ TEST(md_candles_function_of_trade_set)
         Int128 base = 0;
         for (const TradeRow &t : set)
         {
-            if (t.marketId == std::get<0>(key) && bucketStart(t.executedAtMs, std::get<1>(key)) == std::get<2>(key))
+            if (t.marketId == std::get<0>(key) && bucketStart(t.executedAtUs, std::get<1>(key)) == std::get<2>(key))
             {
                 count++;
                 base += t.quantity;
@@ -279,7 +279,7 @@ TEST(md_candles_function_of_trade_set)
         CHECK(count == row.tradeCount && base == row.volumeBase);
     }
     // the ticker at one fixed "as of" time from each
-    const std::int64_t asOf = set.back().executedAtMs + 30'000;
+    const std::int64_t asOf = set.back().executedAtUs + 30'000'000;
     for (int market = 1; market <= 3; ++market)
     {
         auto minutes = [&](const std::map<CandleKey, CandleRow> &rows) {
@@ -301,14 +301,16 @@ TEST(md_candles_function_of_trade_set)
 
 TEST(md_candles_bucket_and_merge)
 {
-    CHECK(1'790'000'040'000 == bucketStart(1'790'000'059'999, 60));
-    CHECK(1'789'948'800'000 == bucketStart(1'790'000'059'999, 86400));
-    CHECK(-60'000 == bucketStart(-1, 60));
-    TradeRow a{ 1, 10, 500, 2, true, 1'790'000'040'001, 1 };
-    TradeRow b{ 1, 11, 700, 3, false, 1'790'000'040'002, 2 };
-    TradeRow c{ 1, 12, 400, 5, true, 1'790'000'040'003, 3 };
+    // epoch microseconds: a bucket is intervalS x 10^6 wide
+    CHECK(1'790'000'040'000'000 == bucketStart(1'790'000'059'999'999, 60));
+    CHECK(1'790'000'100'000'000 == bucketStart(1'790'000'100'000'000, 60));
+    CHECK(1'789'948'800'000'000 == bucketStart(1'790'000'059'999'999, 86400));
+    CHECK(-60'000'000 == bucketStart(-1, 60));
+    TradeRow a{ 1, 10, 500, 2, true, 1'790'000'040'000'001, 1 };
+    TradeRow b{ 1, 11, 700, 3, false, 1'790'000'040'000'002, 2 };
+    TradeRow c{ 1, 12, 400, 5, true, 1'790'000'059'999'999, 3 };
     const auto rows = aggregate({ a, b, c });
-    const CandleRow &m = rows.at(CandleKey{ 1, 60, 1'790'000'040'000 });
+    const CandleRow &m = rows.at(CandleKey{ 1, 60, 1'790'000'040'000'000 });
     CHECK(500 == m.open && 700 == m.high && 400 == m.low && 400 == m.close && 10 == m.volumeBase);
     CHECK(500 * 2 + 700 * 3 + 400 * 5 == m.volumeQuote && 3 == m.tradeCount && 12 == m.lastTradeId);
     CHECK(6 * 1 == static_cast<int>(rows.size()));
@@ -322,13 +324,13 @@ TEST(md_candles_bucket_and_merge)
         }
     }
     CandleRow old = minutes[0];
-    old.bucketStartMs -= TICKER_WINDOW_MS + 60'000; // outside the window
+    old.bucketStartUs -= TICKER_WINDOW_US + 60'000'000; // outside the window
     old.open = 1;
     minutes.push_back(old);
-    const auto t = tickerOf(1, minutes, 1'790'000'100'000);
+    const auto t = tickerOf(1, minutes, 1'790'000'100'000'000);
     CHECK(t && 400 == t->lastPrice && 500 == t->openPrice && -100 == t->priceChange);
     CHECK(t && -2'000'000'000 == t->priceChangePctE8); // -20 %
-    CHECK(!tickerOf(2, minutes, 1'790'000'100'000));
+    CHECK(!tickerOf(2, minutes, 1'790'000'100'000'000));
     Int128 v = 0;
     CHECK(parseDecimal("-170141183460469231731687303715884105727", v) && "-170141183460469231731687303715884105727" == decimal(v));
     CHECK(!parseDecimal("12x", v) && !parseDecimal("", v));

@@ -10,12 +10,13 @@
 --   ids            BIGINT (market and asset ids INTEGER), rendered as decimal strings
 --   amounts        BIGINT integer units at the wire's fixed-point scale 10^8 (1.5 is 150000000); the gateway renders
 --                  them as the REST decimal strings ("1.5"). Never NUMERIC, never a float
---   times          BIGINT epoch milliseconds of core cluster time (*_ms), rendered as JSON integers
+--   times          BIGINT epoch microseconds of cluster time (*_us), rendered as JSON integers of epoch
+--                  milliseconds (floor)
 --   enums          TEXT holding the core's names (the money schema's)
 --   NULL           the REST null of that field; a column marked NOT NULL never holds one
 --
--- Paging is keyset only: orders newest first by (updated_at_ms, order_id) DESC, fills newest first by
--- (executed_at_ms, trade_id, order_id) DESC, an order's trail oldest first by event_seq. The indexes below serve every
+-- Paging is keyset only: orders newest first by (updated_at_us, order_id) DESC, fills newest first by
+-- (executed_at_us, trade_id, order_id) DESC, an order's trail oldest first by event_seq. The indexes below serve every
 -- filter the routes offer; a projection that provides views must give the planner equivalent indexes on the underlying
 -- tables.
 --
@@ -23,7 +24,7 @@
 -- not only terminal ones, so that GET /api/v2/orders/{orderId} can tell "no such order" from "not projected yet" (see
 -- applied_order_id below). A projection may remove an old terminal order whole (its row, its fills, its trail: history
 -- retention); a removed order then reads like an unknown one. An order updated while a client walks the pages takes a
--- newer updated_at_ms: if the walk has not reached it yet, it moves above the cursor and that walk never serves it (a
+-- newer updated_at_us: if the walk has not reached it yet, it moves above the cursor and that walk never serves it (a
 -- walk that starts over from the top does). Rows whose key does not change are served exactly once.
 --
 -- Trail: one row per journal record of an order (every record, from the first; event_seq is the core's eventSeq),
@@ -78,16 +79,16 @@ CREATE TABLE gateway_order_history_v1 (
     hold_asset_id       INTEGER     NOT NULL,
     hold_amount         BIGINT      NOT NULL,
     hold_remaining      BIGINT,                                 -- NULL: not known (the field is then left out)
-    created_at_ms       BIGINT      NOT NULL,
-    updated_at_ms       BIGINT      NOT NULL
+    created_at_us       BIGINT      NOT NULL,
+    updated_at_us       BIGINT      NOT NULL
 );
 
 CREATE INDEX gateway_order_history_v1_user_key
-    ON gateway_order_history_v1 (user_id, updated_at_ms DESC, order_id DESC);
+    ON gateway_order_history_v1 (user_id, updated_at_us DESC, order_id DESC);
 CREATE INDEX gateway_order_history_v1_user_market_key
-    ON gateway_order_history_v1 (user_id, market_id, updated_at_ms DESC, order_id DESC);
+    ON gateway_order_history_v1 (user_id, market_id, updated_at_us DESC, order_id DESC);
 CREATE INDEX gateway_order_history_v1_user_status_key
-    ON gateway_order_history_v1 (user_id, status, updated_at_ms DESC, order_id DESC);
+    ON gateway_order_history_v1 (user_id, status, updated_at_us DESC, order_id DESC);
 
 -- One row per order side of a trade: a self-trade has two rows of one user with one trade_id.
 CREATE TABLE gateway_fills_v1 (
@@ -99,16 +100,16 @@ CREATE TABLE gateway_fills_v1 (
     price               BIGINT      NOT NULL,
     quantity            BIGINT      NOT NULL,
     maker               BOOLEAN     NOT NULL,
-    executed_at_ms      BIGINT      NOT NULL,
+    executed_at_us      BIGINT      NOT NULL,
     PRIMARY KEY (trade_id, order_id)
 );
 
 CREATE INDEX gateway_fills_v1_user_key
-    ON gateway_fills_v1 (user_id, executed_at_ms DESC, trade_id DESC, order_id DESC);
+    ON gateway_fills_v1 (user_id, executed_at_us DESC, trade_id DESC, order_id DESC);
 CREATE INDEX gateway_fills_v1_user_market_key
-    ON gateway_fills_v1 (user_id, market_id, executed_at_ms DESC, trade_id DESC, order_id DESC);
+    ON gateway_fills_v1 (user_id, market_id, executed_at_us DESC, trade_id DESC, order_id DESC);
 CREATE INDEX gateway_fills_v1_user_order_key
-    ON gateway_fills_v1 (user_id, order_id, executed_at_ms DESC, trade_id DESC);
+    ON gateway_fills_v1 (user_id, order_id, executed_at_us DESC, trade_id DESC);
 
 CREATE TABLE gateway_history_heartbeat_v1 (
     singleton           BOOLEAN     NOT NULL PRIMARY KEY DEFAULT TRUE CHECK (singleton),
@@ -134,8 +135,8 @@ CREATE TABLE gateway_order_trail_v1 (
     last_price          BIGINT      NOT NULL,
     last_qty            BIGINT      NOT NULL,
     hold_remaining      BIGINT      NOT NULL,
-    at_ms               BIGINT      NOT NULL,                   -- the record's updatedAtMs (core cluster time)
-    me_timestamp_ms     BIGINT      NOT NULL                    -- the causing ME record's time (ME cluster time)
+    at_us               BIGINT      NOT NULL,                   -- the record's updatedAtUs (core cluster time)
+    me_timestamp_us     BIGINT      NOT NULL                    -- the causing ME record's time (ME cluster time)
 );
 
 CREATE INDEX gateway_order_trail_v1_order_key

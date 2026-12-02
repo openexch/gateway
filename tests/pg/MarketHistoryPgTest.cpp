@@ -15,7 +15,7 @@
 //   md_live_start_and_candles_route  the live path's start the writer reads with md_state (the recent tape and the 1m
 //                            candles of each market) equals the stored set; GET /api/candles answers the stored buckets,
 //                            and with the database frozen (twice) 503 HISTORY_UNAVAILABLE, never a series from memory
-//   md_trades_prune          market_trades_prune_v1 as a pruner-only login: the head of the tape older than the cutoff,
+//   md_trades_prune          market_trades_prune_v2 as a pruner-only login: the head of the tape older than the cutoff,
 //                            max_rows a call, never a newer trade, md_candles and md_state untouched, the writer goes on;
 //                            a database without the function gets it at the next start
 // The control builds (tests/CMakeLists.txt) switch one rule off each and must fail with the named text.
@@ -94,7 +94,7 @@ std::vector<PendingEntry> journal(std::uint32_t seed, std::size_t n)
 {
     std::mt19937 rng(seed);
     std::vector<PendingEntry> out;
-    std::int64_t ts = 1'790'000'000'000;
+    std::int64_t ts = 1'790'000'000'000'000; // epoch microseconds (ME journal clusterTimeUs)
     for (std::size_t i = 1; i <= n; ++i)
     {
         PendingEntry e;
@@ -102,7 +102,7 @@ std::vector<PendingEntry> journal(std::uint32_t seed, std::size_t n)
         e.hasTrade = 0 != i % 5;
         if (e.hasTrade)
         {
-            ts += static_cast<std::int64_t>(rng() % 30'000);
+            ts += static_cast<std::int64_t>(rng() % 30'000'000);
             e.trade = TradeRow{ 1 + static_cast<std::int32_t>(rng() % 3), 5000 + e.seq,
                 100'000'000LL * (40'000 + static_cast<std::int64_t>(rng() % 900)),
                 1'000'000LL * (1 + static_cast<std::int64_t>(rng() % 900)), 0 == rng() % 2, ts, e.seq };
@@ -134,7 +134,7 @@ std::vector<TradeRow> tradesOf(const std::vector<PendingEntry> &j)
 void checkTrades(const std::string &url, const std::vector<TradeRow> &want)
 {
     const std::string rows = gwtest::sql(url, "SELECT coalesce(string_agg(market_id || ':' || trade_id || ':' || price || "
-        "':' || quantity || ':' || taker_is_buy::int || ':' || executed_at_ms || ':' || journal_seq, ',' ORDER BY "
+        "':' || quantity || ':' || taker_is_buy::int || ':' || executed_at_us || ':' || journal_seq, ',' ORDER BY "
         "journal_seq), '') FROM md_trades");
     std::map<std::int64_t, int> seen;
     std::map<std::int64_t, std::string> stored;
@@ -156,7 +156,7 @@ void checkTrades(const std::string &url, const std::vector<TradeRow> &want)
         wanted.insert(t.tradeId);
         const std::string expect = std::to_string(t.marketId) + ":" + std::to_string(t.tradeId) + ":" +
             std::to_string(t.price) + ":" + std::to_string(t.quantity) + ":" + (t.takerIsBuy ? "1" : "0") + ":" +
-            std::to_string(t.executedAtMs) + ":" + std::to_string(t.journalSeq);
+            std::to_string(t.executedAtUs) + ":" + std::to_string(t.journalSeq);
         if (0 == seen.count(t.tradeId))
         {
             gwtest::fail(__FILE__, __LINE__, "missing trade " + std::to_string(t.tradeId));
@@ -177,9 +177,9 @@ void checkTrades(const std::string &url, const std::vector<TradeRow> &want)
 
 std::string candleDump(const std::string &url)
 {
-    return gwtest::sql(url, "SELECT coalesce(string_agg(concat_ws(':', market_id, interval_s, bucket_start_ms, open, high, "
+    return gwtest::sql(url, "SELECT coalesce(string_agg(concat_ws(':', market_id, interval_s, bucket_start_us, open, high, "
         "low, close, volume_base, volume_quote, trade_count, last_trade_id), ',' ORDER BY market_id, interval_s, "
-        "bucket_start_ms), '') FROM md_candles");
+        "bucket_start_us), '') FROM md_candles");
 }
 
 std::string expectedDump(const std::vector<TradeRow> &set)
@@ -188,7 +188,7 @@ std::string expectedDump(const std::vector<TradeRow> &set)
     for (const auto &[key, c] : aggregate(set))
     {
         out += (out.empty() ? "" : ",") + std::to_string(c.marketId) + ":" + std::to_string(c.intervalS) + ":" +
-            std::to_string(c.bucketStartMs) + ":" + std::to_string(c.open) + ":" + std::to_string(c.high) + ":" +
+            std::to_string(c.bucketStartUs) + ":" + std::to_string(c.open) + ":" + std::to_string(c.high) + ":" +
             std::to_string(c.low) + ":" + std::to_string(c.close) + ":" + decimal(c.volumeBase) + ":" +
             decimal(c.volumeQuote) + ":" + std::to_string(c.tradeCount) + ":" + std::to_string(c.lastTradeId);
     }
@@ -385,7 +385,7 @@ TEST(md_history_another_writer)
         b.toSeq = to;
         b.epoch = epoch;
         b.firstSeq = 1;
-        b.trades.push_back(TradeRow{ 1, tradeId, 1, 1, true, 1'790'000'000'000, to });
+        b.trades.push_back(TradeRow{ 1, tradeId, 1, 1, true, 1'790'000'000'000'000, to });
         b.entries = 1;
         return b;
     };
@@ -424,15 +424,15 @@ TEST(md_candles_batch_splits)
     // the 128-bit quote volume, exact
     const TradeRow &big = set.back();
     const std::string quote = gwtest::sql(a, "SELECT volume_quote::text FROM md_candles WHERE market_id = " +
-        std::to_string(big.marketId) + " AND interval_s = 60 AND bucket_start_ms = " +
-        std::to_string(bucketStart(big.executedAtMs, 60)));
+        std::to_string(big.marketId) + " AND interval_s = 60 AND bucket_start_us = " +
+        std::to_string(bucketStart(big.executedAtUs, 60)));
     Int128 stored = 0;
     parseDecimal(quote, stored);
     const bool exact = stored >= quoteOf(5'000'000'000'000LL, 10'000'000'000'000LL) &&
         decimal(quoteOf(5'000'000'000'000LL, 10'000'000'000'000LL)) == "50000000000000000000000000";
     CHECK_MSG(exact, "quote volume overflow: " + quote);
     // the tickers at one fixed "as of" time
-    const std::int64_t asOf = big.executedAtMs + 10'000;
+    const std::int64_t asOf = big.executedAtUs + 10'000'000;
     for (std::int32_t market = 1; market <= 3; ++market)
     {
         std::vector<std::optional<Ticker>> t;
@@ -446,7 +446,7 @@ TEST(md_candles_batch_splits)
             // a reader only: the lock is released when this connection closes
             CHECK_MSG(open(conn, url, st, v, detail), detail);
             std::vector<CandleRow> minutes;
-            CHECK_MSG(readCandlesSince(conn, T, market, 60, asOf - TICKER_WINDOW_MS, minutes, error), error);
+            CHECK_MSG(readCandlesSince(conn, T, market, 60, asOf - TICKER_WINDOW_US, minutes, error), error);
             t.push_back(tickerOf(market, minutes, asOf));
         }
         CHECK(t[0].has_value() && t[0] == t[1] && t[1] == t[2]);
@@ -462,7 +462,7 @@ TEST(md_candles_batch_splits)
     CHECK(readRecentTrades(conn, T, 2, 5, recent, error) && 5 == recent.size() && recent.back() == big);
     std::vector<CandleRow> last;
     CHECK(readCandles(conn, T, 2, 60, 3, last, error) && 3 == last.size() &&
-        last[0].bucketStartMs < last[2].bucketStartMs);
+        last[0].bucketStartUs < last[2].bucketStartUs);
 }
 
 TEST(md_writer_outage)
@@ -533,7 +533,8 @@ TEST(md_live_start_and_candles_route)
     const std::vector<PendingEntry> j = journal(31, 600);
     commitAll(url, j, 64, 0);
     const std::vector<TradeRow> set = tradesOf(j);
-    const std::int64_t clock = set.back().executedAtMs + 23 * 3'600'000LL + 1'800'000LL; // the window holds a part
+    // the writer's clock is epoch milliseconds; the seed's window is computed in microseconds from it
+    const std::int64_t clock = set.back().executedAtUs / 1000 + 23 * 3'600'000LL + 1'800'000LL; // the window holds a part
     TradeLedger ledger(16);
     HistoryWriterSettings s;
     s.pg = options(url);
@@ -572,7 +573,7 @@ TEST(md_live_start_and_candles_route)
             std::vector<CandleRow> want;
             for (std::size_t i = 0; i < minutes.size(); ++i)
             {
-                if (i + 10 >= minutes.size() || minutes[i].bucketStartMs >= clock - TICKER_WINDOW_MS - 60'000)
+                if (i + 10 >= minutes.size() || minutes[i].bucketStartUs >= clock * 1000 - TICKER_WINDOW_US - 60'000'000)
                 {
                     want.push_back(minutes[i]);
                 }
@@ -645,9 +646,9 @@ std::string prunerUrl(const std::string &url)
     return "postgresql://md_pruner:md-pruner" + url.substr(url.find('@'));
 }
 
-std::int64_t pruneTrades(const std::string &url, std::int64_t beforeMs, int maxRows)
+std::int64_t pruneTrades(const std::string &url, std::int64_t beforeUs, int maxRows)
 {
-    return std::stoll(gwtest::sql(url, "SELECT market_trades_prune_v1(" + std::to_string(beforeMs) + ", " +
+    return std::stoll(gwtest::sql(url, "SELECT market_trades_prune_v2(" + std::to_string(beforeUs) + ", " +
         std::to_string(maxRows) + ")"));
 }
 
@@ -679,7 +680,7 @@ TEST(md_trades_prune)
     const std::string state = gwtest::sql(url, "SELECT concat_ws(':', me_epoch, last_journal_seq, first_journal_seq) FROM "
         "md_state");
     const std::string pr = prunerUrl(url);
-    CHECK(0 == pruneTrades(pr, set.back().executedAtMs + 1, 1000));
+    CHECK(0 == pruneTrades(pr, set.back().executedAtUs + 1, 1000));
     checkTrades(url, set);
     CHECK_MSG(candles == candleDump(url), "md_candles changed in the delete");
     CHECK(state == gwtest::sql(url, "SELECT concat_ws(':', me_epoch, last_journal_seq, first_journal_seq) FROM md_state"));
@@ -755,12 +756,12 @@ TEST(md_trades_prune)
         "has_table_privilege('oe_history_pruner', 'md_trades', 'SELECT') OR has_table_privilege('oe_history_pruner', "
         "'md_candles', 'DELETE') OR has_table_privilege('oe_history_pruner', 'md_state', 'DELETE')"));
     CHECK("true:search_path=pg_catalog, public, pg_temp" == gwtest::sql(url, "SELECT prosecdef::text || ':' || "
-        "array_to_string(proconfig, ';') FROM pg_proc WHERE oid = 'market_trades_prune_v1(bigint,integer)'::regprocedure"));
+        "array_to_string(proconfig, ';') FROM pg_proc WHERE oid = 'market_trades_prune_v2(bigint,integer)'::regprocedure"));
     const std::string admin = gwtest::env("GW_TEST_PG_ADMIN_URL");
     gwtest::sql(admin, "DROP ROLE IF EXISTS md_outsider");
     gwtest::sql(admin, "CREATE ROLE md_outsider LOGIN PASSWORD 'md-pruner' NOSUPERUSER");
     PGconn *outsider = PQconnectdb(("postgresql://md_outsider:md-pruner" + url.substr(url.find('@'))).c_str());
-    PGresult *refused = PQexec(outsider, "SELECT market_trades_prune_v1(0, 10)");
+    PGresult *refused = PQexec(outsider, "SELECT market_trades_prune_v2(0, 10)");
     const std::string why = PQresultErrorMessage(refused);
     CHECK_MSG(PGRES_TUPLES_OK != PQresultStatus(refused) && std::string::npos != why.find("permission denied"), why);
     std::printf("  outsider refused: %s", why.c_str());
@@ -769,9 +770,9 @@ TEST(md_trades_prune)
     // a database written by a build without the function: the next start adds it, the rows untouched
     const std::string older_db = gwtest::freshDatabase("md_prune_older");
     gwtest::sql(older_db, std::string("BEGIN;\n") + marketHistorySchemaSql() + "\nCOMMIT;");
-    CHECK("" == gwtest::sql(older_db, "SELECT to_regprocedure('market_trades_prune_v1(bigint,integer)')::text"));
+    CHECK("" == gwtest::sql(older_db, "SELECT to_regprocedure('market_trades_prune_v2(bigint,integer)')::text"));
     commitAll(older_db, first, 16, 0); // its start applies the function
-    CHECK("market_trades_prune_v1(bigint,integer)" ==
-        gwtest::sql(older_db, "SELECT to_regprocedure('market_trades_prune_v1(bigint,integer)')::text"));
+    CHECK("market_trades_prune_v2(bigint,integer)" ==
+        gwtest::sql(older_db, "SELECT to_regprocedure('market_trades_prune_v2(bigint,integer)')::text"));
     checkTrades(older_db, set);
 }

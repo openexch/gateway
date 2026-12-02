@@ -10,7 +10,7 @@
 #include <vector>
 
 // Candles and the ticker of the market history, as pure functions of the trade set (no clock, no I/O):
-//   - a trade's bucket is floor(executed_at_ms / interval) * interval, from the journal's own timestamp, never from the
+//   - a trade's bucket is floor(executed_at_us / interval) * interval, from the journal's own timestamp, never from the
 //     time the trade arrived here;
 //   - the quote volume is price x quantity in 128 bits (the 64-bit product overflows at prices and sizes the exchange
 //     takes; the FixedPoint.multiply class of defect); volumes are exact integers, stored as NUMERIC;
@@ -28,7 +28,10 @@ __extension__ typedef __int128 Int128;          // -Wpedantic: a GCC/Clang exten
 __extension__ typedef unsigned __int128 UInt128;
 
 inline constexpr std::array<std::int32_t, 6> CANDLE_INTERVALS_S = { 60, 300, 900, 3600, 14400, 86400 };
-inline constexpr std::int64_t TICKER_WINDOW_MS = 86'400'000;
+// Every time here is epoch microseconds: the ME journal's clusterTimeUs (journal schema 2), the bucket starts and the
+// ticker's "as of". The frames render them in epoch milliseconds (candle times in seconds).
+inline constexpr std::int64_t MICROS_PER_SECOND = 1'000'000;
+inline constexpr std::int64_t TICKER_WINDOW_US = 86'400 * MICROS_PER_SECOND;
 
 // One trade as the market history stores it (journal record 1 without its parties).
 struct TradeRow
@@ -38,7 +41,7 @@ struct TradeRow
     std::int64_t price = 0;
     std::int64_t quantity = 0;
     bool takerIsBuy = false;
-    std::int64_t executedAtMs = 0;
+    std::int64_t executedAtUs = 0;
     std::int64_t journalSeq = 0;
 #ifdef MD_NC_TAKER_IN_TRADE
     std::int64_t takerUserId = 0; // control build only (never published): a party field carried to the public entry
@@ -50,7 +53,7 @@ struct CandleRow
 {
     std::int32_t marketId = 0;
     std::int32_t intervalS = 0;
-    std::int64_t bucketStartMs = 0;
+    std::int64_t bucketStartUs = 0;
     std::int64_t open = 0;
     std::int64_t high = 0;
     std::int64_t low = 0;
@@ -62,8 +65,8 @@ struct CandleRow
     bool operator==(const CandleRow &) const = default;
 };
 
-// floor(ms / (intervalS * 1000)) * intervalS * 1000
-std::int64_t bucketStart(std::int64_t ms, std::int32_t intervalS) noexcept;
+// floor(us / (intervalS * 10^6)) * intervalS * 10^6
+std::int64_t bucketStart(std::int64_t us, std::int32_t intervalS) noexcept;
 // price x quantity, exact
 Int128 quoteOf(std::int64_t price, std::int64_t quantity) noexcept;
 // The decimal text of an exact integer (NUMERIC parameters and test output).
@@ -75,12 +78,12 @@ bool parseDecimal(const std::string &text, Int128 &out) noexcept;
 void mergeCandle(CandleRow &into, const CandleRow &later) noexcept;
 
 // The candles one batch of trades (in journal order) touches, every interval, keyed by (market, interval, bucket),
-// each the batch's own aggregate (merged into the stored row by mergeCandle / the upsert). `arrivalMs` is ignored
+// each the batch's own aggregate (merged into the stored row by mergeCandle / the upsert). `arrivalUs` is ignored
 // (only the MD_NC_WALLCLOCK_BUCKET test build buckets by it).
 using CandleKey = std::tuple<std::int32_t, std::int32_t, std::int64_t>;
-std::map<CandleKey, CandleRow> aggregate(const std::vector<TradeRow> &trades, std::int64_t arrivalMs = 0);
+std::map<CandleKey, CandleRow> aggregate(const std::vector<TradeRow> &trades, std::int64_t arrivalUs = 0);
 
-// The ticker of one market at `asOfMs` from its 1m candles whose bucket starts in [asOfMs - 24 h, asOfMs] (any order;
+// The ticker of one market at `asOfUs` from its 1m candles whose bucket starts in [asOfUs - 24 h, asOfUs] (any order;
 // others are ignored). Empty when no such candle exists (a market with no price is absent from TICKERS).
 struct Ticker
 {
@@ -95,7 +98,7 @@ struct Ticker
     Int128 volume24hBase = 0;
     bool operator==(const Ticker &) const = default;
 };
-std::optional<Ticker> tickerOf(std::int32_t marketId, const std::vector<CandleRow> &candles1m, std::int64_t asOfMs);
+std::optional<Ticker> tickerOf(std::int32_t marketId, const std::vector<CandleRow> &candles1m, std::int64_t asOfUs);
 
 }}}
 

@@ -224,7 +224,7 @@ TEST(wire_golden_corpus_is_the_pinned_core)
             "; dependencies.lock pins " + GW_MONEY_SCHEMA_REF + " (tests/golden/regen.sh)");
     CHECK(GW_MONEY_SCHEMA_ID == MONEY_SCHEMA_ID);
     CHECK(GW_MONEY_SCHEMA_VERSION == MONEY_SCHEMA_VERSION);
-    CHECK(10 == MONEY_SCHEMA_VERSION);
+    CHECK(11 == MONEY_SCHEMA_VERSION);
 }
 
 namespace {
@@ -257,13 +257,14 @@ void commandCases()
     create.stopPrice = v(50, 0, 14);
     create.trailingDelta = v(50, 0, 15);
     create.displayQty = v(50, 0, 16);
-    create.expiresAtMs = v(50, 0, 17);
+    create.expiresAtUs = v(50, 0, 17);
     create.flags = 0;
     commandCase(tid::CREATE_ORDER, JAVA_CREATE_ORDER, [&](std::uint8_t *b, std::size_t n) { return encode(create, b, n); });
 
     CancelOrder cancel{ v(51, 0, 1), v(51, 0, 2), v(51, 0, 3), v(51, 0, 4), v(51, 0, 5), v(51, 0, 6), v(51, 0, 7) };
     commandCase(tid::CANCEL_ORDER, JAVA_CANCEL_ORDER, [&](std::uint8_t *b, std::size_t n) { return encode(cancel, b, n); });
-    AmendOrder amend{ v(52, 0, 1), v(52, 0, 2), v(52, 0, 3), v(52, 0, 4), v(52, 0, 5), v(52, 0, 6), v(52, 0, 7) };
+    AmendOrder amend{ v(52, 0, 1), v(52, 0, 2), v(52, 0, 3), v(52, 0, 4), v(52, 0, 5), v(52, 0, 6), v(52, 0, 7),
+        v(52, 0, 8), v(52, 0, 9) };
     commandCase(tid::AMEND_ORDER, JAVA_AMEND_ORDER, [&](std::uint8_t *b, std::size_t n) { return encode(amend, b, n); });
     RequestOrderSnapshot snapshot{ v(53, 0, 1), v(53, 0, 2), v(53, 0, 3) };
     commandCase(tid::REQUEST_ORDER_SNAPSHOT, JAVA_REQUEST_ORDER_SNAPSHOT,
@@ -315,7 +316,7 @@ void replyCases()
     replyCase(tid::ORDER_ACK, JAVA_ORDER_ACK, "OrderAck", [](const Recorder &r) {
         return r.orderAck == OrderAck{ v(100, 0, 1), v(100, 0, 2), v(100, 0, 3), v(100, 0, 4), v(100, 0, 5),
             i(100, 0, 6), money::OrderStatus::PENDING_NEW, true, i(100, 0, 9), v(100, 0, 10), v(100, 0, 11),
-            v(100, 0, 12) };
+            v(100, 0, 12), v(100, 0, 13), v(100, 0, 14), v(100, 0, 15) };
     });
     replyCase(tid::ORDER_REJECT, JAVA_ORDER_REJECT, "OrderReject", [](const Recorder &r) {
         return r.orderReject == OrderReject{ v(101, 0, 1), v(101, 0, 2), v(101, 0, 3), v(101, 0, 4), v(101, 0, 5),
@@ -533,12 +534,12 @@ TEST(wire_decodes_genesis_id_from_v9_frames)
 
 // v10 maxWireVersion: CoreConfigReport (118) field 12, uint16 at block offset 57 of 59, right after genesisId. The
 // golden carries the Java encoder's value there, and a value written there by hand (0, "no CoreConfig recorded", the
-// core's floor 10 and its highest valid ceiling 65534) is the value decoded, with genesisId and the groups untouched.
-TEST(wire_decodes_max_wire_version_from_v10_frames)
+// core's floor 11 and its highest valid ceiling 65534) is the value decoded, with genesisId and the groups untouched.
+TEST(wire_decodes_max_wire_version_from_v11_frames)
 {
     constexpr std::size_t HEADER = 8;
     CHECK(59 == getBlockLength(JAVA_CORE_CONFIG_REPORT));
-    CHECK(10 == getU16(JAVA_CORE_CONFIG_REPORT, 6));
+    CHECK(11 == getU16(JAVA_CORE_CONFIG_REPORT, 6));
     {
         Recorder r;
         CHECK(decodeOnce(JAVA_CORE_CONFIG_REPORT, r));
@@ -546,7 +547,7 @@ TEST(wire_decodes_max_wire_version_from_v10_frames)
             "CoreConfigReport maxWireVersion");
         CHECK(v(118, 0, 11) == r.configHead.genesisId);
     }
-    for (const std::uint16_t value : { std::uint16_t{ 0 }, std::uint16_t{ 10 }, std::uint16_t{ 65534 } })
+    for (const std::uint16_t value : { std::uint16_t{ 0 }, std::uint16_t{ 11 }, std::uint16_t{ 65534 } })
     {
         std::vector<std::uint8_t> report = JAVA_CORE_CONFIG_REPORT;
         putU16(report, HEADER + 57, value);

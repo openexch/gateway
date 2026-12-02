@@ -37,6 +37,13 @@ using ar::TimePoint;
 
 constexpr std::int64_t MS = 1'000'000LL;
 
+// The record decodeRecord reads is the frame the archive profile admits: one layout, the core order journal schema 5
+// version 2.
+static_assert(RECORD_LENGTH == ar::CORE_ORDER_FRAME_LENGTH);
+static_assert(RECORD_SCHEMA_ID == ar::CORE_ORDER_JOURNAL_SCHEMA_ID);
+static_assert(RECORD_SCHEMA_VERSION == ar::CORE_ORDER_JOURNAL_SCHEMA_VERSION);
+static_assert(RECORD_BLOCK_LENGTH == ar::CORE_ORDER_BLOCK_EVENT);
+
 std::int64_t monoNs()
 {
     return rt::Supervisor::monotonicNs();

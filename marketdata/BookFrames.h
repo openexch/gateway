@@ -39,23 +39,23 @@
 // Scales: a price, a quantity and a base volume are 10^-8 units (formatMoney); the quote volume (price x quantity) is
 // 10^-16 units and priceChangePercent 10^-8 percent; every one is cut to at most 8 fraction digits toward zero.
 // tradeId is a decimal string (the v2 API's rule for ids); journalSeq is the matching engine's journal sequence of the
-// trade record (a JSON integer, like every sequence); the trade's and the ticker's timestamp are the journal's (ms), the
-// envelope timestamp is the time of sending (ms).
+// trade record (a JSON integer, like every sequence); the trade's and the ticker's timestamp are the journal's (the ME journal's
+// clusterTimeUs, rendered in epoch milliseconds), the envelope timestamp is the time of sending (ms).
 
 namespace openexchange { namespace gateway { namespace marketdata {
 
-// The ME frame fields the ladder does not keep (the 22 / 25 root block): the ME's timestamp (ms) and the two side
-// versions.
+// The ME frame fields the ladder does not keep (the 22 / 25 root block): the ME's sentAtUs (order schema 13, epoch
+// microseconds; rendered as the frame's timestamp in epoch milliseconds) and the two side versions.
 struct BookStamps
 {
-    std::int64_t timestampMs = 0;
+    std::int64_t sentAtUs = 0;
     std::int64_t bidVersion = 0;
     std::int64_t askVersion = 0;
 };
 
 // `ladder` null or not OK: no level is listed (the levels of a ladder that cannot prove its state are never sent).
 std::string renderBookSnapshot(int marketId, const cluster_tools::domain::forwarder::BookLadder *ladder,
-    std::int64_t bookVersion, std::int64_t timestampMs, bool stale);
+    std::int64_t bookVersion, std::int64_t sentAtUs, bool stale);
 std::string renderBookDelta(int marketId, const cluster_tools::domain::forwarder::BookFrame &frame,
     const BookStamps &stamps);
 std::string renderSubscribed(int marketId);
@@ -68,9 +68,9 @@ std::string renderError(const std::string &code, const std::string &message,
 std::string formatScaled(Int128 units, int scaleDigits);
 
 std::string renderTradesBatch(int marketId, const std::vector<TradeRow> &trades, std::int64_t timestampMs);
-// `ticker` empty: a market that never traded (every value 0, timestamp 0). `lastTradeMs`: the newest
+// `ticker` empty: a market that never traded (every value 0, timestamp 0). `lastTradeUs`: the newest
 // trade's journal timestamp.
-std::string renderTickerStats(int marketId, const std::optional<Ticker> &ticker, std::int64_t lastTradeMs);
+std::string renderTickerStats(int marketId, const std::optional<Ticker> &ticker, std::int64_t lastTradeUs);
 // The entries of TICKERS (the TICKER_STATS fields without "type"), one per market with a price, by market id.
 std::string renderTickerEntries(const std::vector<std::pair<Ticker, std::int64_t>> &tickers);
 std::string renderTickers(const std::string &entries, std::int64_t timestampMs);

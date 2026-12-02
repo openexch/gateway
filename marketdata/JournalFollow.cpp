@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <thread>
 
+#include "cluster_tools/adapters/sbe/ForwarderCodec.h"
 #include "cluster_tools/adapters/sbe/JournalTradeCodec.h"
 #include "cluster_tools/archive/aeron/ChainFollower.h"
 #include "cluster_tools/client/aeron/FatalErrors.h"
@@ -112,7 +113,8 @@ public:
         int work = collect();
         if (m_egressSchemaRefusals && 0 != m_egressSchemaRefusals() && !m_halts.has(MdHalt::SOURCE_SCHEMA))
         {
-            setHalt(MdHalt::SOURCE_SCHEMA, "the ME egress carries an order schema other than version 12: never decoded "
+            setHalt(MdHalt::SOURCE_SCHEMA, "the ME egress carries an order schema other than version " +
+                std::to_string(cluster_tools::sbe_adapter::forwarder_codec::MATCH_VERSION) + ": never decoded "
                 "by guess");
         }
         if (!m_started)
@@ -206,7 +208,7 @@ public:
                 PendingEntry e;
                 e.seq = ar::readLe64(frame.bytes + ar::FRAME_OFFSET_JOURNAL_SEQ);
                 e.hasTrade = true;
-                e.trade = TradeRow{ t.marketId, t.tradeId, t.price, t.quantity, 1 == t.takerIsBuyRaw, t.timestamp, e.seq };
+                e.trade = TradeRow{ t.marketId, t.tradeId, t.price, t.quantity, 1 == t.takerIsBuyRaw, t.clusterTimeUs, e.seq };
                 e.source = frame.sourceIndex;
                 e.readAtNs = rt::Supervisor::monotonicNs();
                 if (e.seq == m_next && m_ledger.push(e))
@@ -218,7 +220,7 @@ public:
 #endif
             m_view.refusals++;
             m_leave = LeaveRequest{ frame.sourceIndex, Mark::SCHEMA, std::string("frame refused by the journal gate: ") +
-                ar::refusalLabel(frame.reason) + " (the ME journal is schema 4 version 1 only; never decoded by guess)" };
+                ar::refusalLabel(frame.reason) + " (the ME journal is schema 4 version 2 only; never decoded by guess)" };
         }
         catch (...)
         {

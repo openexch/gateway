@@ -87,7 +87,7 @@ struct FakeCore
             ack.userId = x->userId;
             ack.holdAssetId = 2;
             ack.holdAmount = x->price / FP * x->quantity;
-            ack.acceptedAtMs = 1'800'000'000'000;
+            ack.acceptedAtUs = 1'800'000'000'000'999; // the API answers floor(us / 1000) ms
             const auto found = createKeys.find(key);
             if (found != createKeys.end())
             {
@@ -569,6 +569,9 @@ TEST(routes_create_shape_refusals)
             KEY_A, "VALIDATION", "price" },
         { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1"})", KEY_A,
             "VALIDATION", "expiresAt" },
+        // epoch milliseconds whose microseconds do not fit an int64: refused, never wrapped
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":9223372036854776})", KEY_A, "VALIDATION", "expiresAt" },
         { R"({"marketId":"1","side":"HOLD","type":"LIMIT","timeInForce":"GTC","price":"1","quantity":"1"})", KEY_A,
             "VALIDATION", "side" },
         { R"({"marketId":1,"side":"BUY","type":"LIMIT","timeInForce":"GTC","price":"1","quantity":"1"})", KEY_A,
@@ -593,7 +596,7 @@ TEST(routes_create_shape_refusals)
     CHECK_MSG(201 == r.status, what(r));
     std::lock_guard<std::mutex> l(rig.core.mutex);
     const auto &c = std::get<wire::CreateOrder>(rig.core.seen.back());
-    CHECK(1'900'000'000'000 == c.expiresAtMs && 0x0fa1b2c3d4e54f60LL == c.clientOrderIdHigh && money::Side::SELL == c.side);
+    CHECK(1'900'000'000'000'000 == c.expiresAtUs && 0x0fa1b2c3d4e54f60LL == c.clientOrderIdHigh && money::Side::SELL == c.side);
 }
 
 // Every reject reason through POST /orders: the status, code, reason and keyFinal of the table, Retry-After where set.

@@ -203,7 +203,7 @@ public:
         a.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
             .correlationId(correlationId).requestIdHigh(rh).requestIdLow(rl).orderId(orderId).userId(1001).marketId(1)
             .status(money::OrderStatus::PENDING_NEW).duplicate(duplicate ? money::BoolFlag::TRUE : money::BoolFlag::FALSE)
-            .holdAssetId(0).holdAmount(100).acceptedAtMs(1).eventSeq(orderId);
+            .holdAssetId(0).holdAmount(100).acceptedAtUs(1).eventSeq(orderId);
         b.resize(money::MessageHeader::encodedLength() + a.encodedLength());
         return b;
     }
@@ -215,7 +215,7 @@ public:
         money::OrderReject r;
         r.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
             .correlationId(correlationId).requestIdHigh(rh).requestIdLow(rl).userId(1001).orderId(0).marketId(1)
-            .refTemplateId(refTemplateId).reason(reason).meReason(255).detail(0).rejectedAtMs(1);
+            .refTemplateId(refTemplateId).reason(reason).meReason(255).detail(0).rejectedAtUs(1);
         b.resize(money::MessageHeader::encodedLength() + r.encodedLength());
         return b;
     }
@@ -266,7 +266,7 @@ public:
         money::AdmissionState a;
         a.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
             .marketId(marketId).gateState(state).gateReason(money::GateReason::ADMIN).circuitBreaker(money::BoolFlag::FALSE)
-            .atMs(1).logPosition(position);
+            .atUs(1).logPosition(position);
         a.gateReasons().clear().admin(money::GateState::SUSPENDED == state);
         b.resize(money::MessageHeader::encodedLength() + a.encodedLength());
         return b;

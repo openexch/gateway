@@ -65,7 +65,7 @@ const char *updateName(std::uint8_t raw)
 }
 
 std::string renderBookSnapshot(int marketId, const fwd::BookLadder *ladder, std::int64_t bookVersion,
-    std::int64_t timestampMs, bool stale)
+    std::int64_t sentAtUs, bool stale)
 {
     const bool levels = nullptr != ladder && fwd::LadderState::OK == ladder->state();
     std::string out = "{\"type\":\"BOOK_SNAPSHOT\"," + marketField(marketId) + ",\"bids\":[";
@@ -80,7 +80,7 @@ std::string renderBookSnapshot(int marketId, const fwd::BookLadder *ladder, std:
         out += 0 == i ? "" : ",";
         level(out, ladder->ask(i).price, ladder->ask(i).quantity, ladder->ask(i).orderCount);
     }
-    out += "]" + bookVersionField(bookVersion) + ",\"timestamp\":" + std::to_string(timestampMs);
+    out += "]" + bookVersionField(bookVersion) + ",\"timestamp\":" + std::to_string(rest::apiMillis(sentAtUs));
     if (stale)
     {
         out += ",\"stale\":true";
@@ -106,7 +106,7 @@ std::string renderBookDelta(int marketId, const fwd::BookFrame &f, const BookSta
     }
     out += "],\"bidVersion\":" + std::to_string(stamps.bidVersion) + ",\"askVersion\":" +
         std::to_string(stamps.askVersion) + bookVersionField(f.bookVersion) + ",\"fromVersion\":" +
-        std::to_string(f.fromVersion) + ",\"timestamp\":" + std::to_string(stamps.timestampMs) + "}";
+        std::to_string(f.fromVersion) + ",\"timestamp\":" + std::to_string(rest::apiMillis(stamps.sentAtUs)) + "}";
     return out;
 }
 
@@ -177,14 +177,14 @@ std::string dec128(Int128 units, int scaleDigits)
 #endif
 }
 
-std::string tickerFields(int marketId, const std::optional<Ticker> &t, std::int64_t lastTradeMs)
+std::string tickerFields(int marketId, const std::optional<Ticker> &t, std::int64_t lastTradeUs)
 {
     const Ticker z{};
     const Ticker &v = t ? *t : z;
     return marketField(marketId) + ",\"lastPrice\":" + dec(v.lastPrice) + ",\"priceChange\":" + dec(v.priceChange) +
         ",\"priceChangePercent\":" + dec(v.priceChangePctE8) + ",\"high24h\":" + dec(v.high24h) + ",\"low24h\":" +
         dec(v.low24h) + ",\"volume24h\":" + dec128(v.volume24hQuote, 16) + ",\"timestamp\":" +
-        std::to_string(t ? lastTradeMs : 0);
+        std::to_string(t ? rest::apiMillis(lastTradeUs) : 0);
 }
 
 }
@@ -198,7 +198,7 @@ std::string renderTradesBatch(int marketId, const std::vector<TradeRow> &trades,
         out += (0 == i ? "" : ",") + std::string("{\"tradeId\":\"") + std::to_string(t.tradeId) + "\",\"journalSeq\":" +
             std::to_string(t.journalSeq) + ",\"price\":" +
             dec(t.price) + ",\"quantity\":" + dec(t.quantity) + ",\"tradeCount\":1,\"side\":\"" +
-            (t.takerIsBuy ? "BUY" : "SELL") + "\",\"timestamp\":" + std::to_string(t.executedAtMs) +
+            (t.takerIsBuy ? "BUY" : "SELL") + "\",\"timestamp\":" + std::to_string(rest::apiMillis(t.executedAtUs)) +
 #ifdef MD_NC_TAKER_IN_TRADE
             ",\"takerUserId\":\"" + std::to_string(t.takerUserId) + "\"" + // control build only (never published)
 #endif
@@ -207,9 +207,9 @@ std::string renderTradesBatch(int marketId, const std::vector<TradeRow> &trades,
     return out + "],\"timestamp\":" + std::to_string(timestampMs) + "}";
 }
 
-std::string renderTickerStats(int marketId, const std::optional<Ticker> &ticker, std::int64_t lastTradeMs)
+std::string renderTickerStats(int marketId, const std::optional<Ticker> &ticker, std::int64_t lastTradeUs)
 {
-    return "{\"type\":\"TICKER_STATS\"," + tickerFields(marketId, ticker, lastTradeMs) + "}";
+    return "{\"type\":\"TICKER_STATS\"," + tickerFields(marketId, ticker, lastTradeUs) + "}";
 }
 
 std::string renderTickerEntries(const std::vector<std::pair<Ticker, std::int64_t>> &tickers)
@@ -229,7 +229,7 @@ std::string renderTickers(const std::string &entries, std::int64_t timestampMs)
 
 std::string renderCandle(const CandleRow &c)
 {
-    return "{\"time\":" + std::to_string(c.bucketStartMs / 1000) + ",\"open\":" + dec(c.open) + ",\"high\":" +
+    return "{\"time\":" + std::to_string(c.bucketStartUs / MICROS_PER_SECOND) + ",\"open\":" + dec(c.open) + ",\"high\":" +
         dec(c.high) + ",\"low\":" + dec(c.low) + ",\"close\":" + dec(c.close) + ",\"volume\":" +
         dec128(c.volumeBase, 8) + ",\"tradeCount\":" + std::to_string(c.tradeCount) + "}";
 }

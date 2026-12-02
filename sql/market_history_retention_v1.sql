@@ -6,15 +6,15 @@
 -- md_trades, md_candles or md_state. The function's body never changes under this name: a different delete gets a new
 -- name (market_trades_prune_v2).
 --
--- market_trades_prune_v1(before_ms, max_rows) deletes at most max_rows trades, market by market, from the head of
--- each market's tape in journal order: the trades older than before_ms (executed_at_ms, the journal's own time) that
+-- market_trades_prune_v2(before_us, max_rows) deletes at most max_rows trades, market by market, from the head of
+-- each market's tape in journal order: the trades older than before_us (executed_at_us, the journal's own time) that
 -- come before the market's first trade at or after it, and never one of the newest 1000 trades of the market, however
 -- old. 1000 is MARKET_TAPE_KEEP_PER_MARKET (marketdata/MarketHistory.h): oe-marketdata refuses an MD_RECENT_TRADES above
 -- it, so the tape its cold start reads (readRecentTrades, the newest MD_RECENT_TRADES of a market) is always whole, also
 -- for a market that has had no trade inside the window. Each market's rows are read through md_trades_market_seq, at
 -- most max_rows in all. With the journal's time non-decreasing along journal_seq that is every trade older than
--- before_ms but the kept ones; were a trade ever stamped earlier than one before it, it would stay until the one before
--- it is old enough too, never the other way round: no trade at or after before_ms is deleted. It returns the trades
+-- before_us but the kept ones; were a trade ever stamped earlier than one before it, it would stay until the one before
+-- it is old enough too, never the other way round: no trade at or after before_us is deleted. It returns the trades
 -- deleted; zero means nothing older is left. md_candles and md_state are never touched: a candle is written, not
 -- derived from md_trades, and the cursor md_state.last_journal_seq does not depend on the rows below it.
 --
@@ -24,7 +24,7 @@
 -- CREATEROLE; otherwise create it first (CREATE ROLE oe_history_pruner NOLOGIN), or the start is refused, naming the
 -- role.
 
-CREATE OR REPLACE FUNCTION market_trades_prune_v1(before_ms BIGINT, max_rows INTEGER)
+CREATE OR REPLACE FUNCTION market_trades_prune_v2(before_us BIGINT, max_rows INTEGER)
     RETURNS BIGINT
     LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
@@ -51,11 +51,11 @@ BEGIN
          ORDER BY t.journal_seq DESC OFFSET keep_per_market - 1 LIMIT 1;
         CONTINUE WHEN floor_seq IS NULL;
         WITH head AS (
-            SELECT t.journal_seq, t.executed_at_ms FROM md_trades t
+            SELECT t.journal_seq, t.executed_at_us FROM md_trades t
              WHERE t.market_id = market AND t.journal_seq < floor_seq
              ORDER BY t.journal_seq LIMIT left_rows
         ), stop AS (
-            SELECT min(h.journal_seq) AS journal_seq FROM head h WHERE h.executed_at_ms >= before_ms
+            SELECT min(h.journal_seq) AS journal_seq FROM head h WHERE h.executed_at_us >= before_us
         ), gone AS (
             DELETE FROM md_trades t
              WHERE t.journal_seq IN (SELECT h.journal_seq FROM head h, stop s
@@ -71,7 +71,7 @@ END
 $$;
 DO $$
 BEGIN
-    EXECUTE format('ALTER FUNCTION market_trades_prune_v1(BIGINT, INTEGER) SET search_path = pg_catalog, %I, pg_temp',
+    EXECUTE format('ALTER FUNCTION market_trades_prune_v2(BIGINT, INTEGER) SET search_path = pg_catalog, %I, pg_temp',
         current_schema());
 END
 $$;
@@ -87,5 +87,5 @@ BEGIN
     END IF;
 END
 $$;
-REVOKE ALL ON FUNCTION market_trades_prune_v1(BIGINT, INTEGER) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION market_trades_prune_v1(BIGINT, INTEGER) TO oe_history_pruner;
+REVOKE ALL ON FUNCTION market_trades_prune_v2(BIGINT, INTEGER) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION market_trades_prune_v2(BIGINT, INTEGER) TO oe_history_pruner;

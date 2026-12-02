@@ -13,7 +13,7 @@
 // rebuild command. Nothing here decides money: the projection is history only.
 //
 // Schema: the steps sql/history_projection_v1.sql (the base) and sql/history_projection_v2.sql (retention: the
-// indexes, oe_projection_pruned and gateway_history_prune_v1, applied on top of version 1), each embedded at configure
+// indexes, oe_projection_pruned and gateway_history_prune_v2, applied on top of version 1), each embedded at configure
 // time with its own sha256. migrate() reads oe_projection_schema (one row per recorded step: version, name, sha256),
 // then applies the steps the database does not record yet, in order, in one transaction under a transaction-scoped
 // advisory lock (N copies may start at once), and records each one: an empty database gets every step (APPLIED), a

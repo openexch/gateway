@@ -12,6 +12,7 @@
 #include "com_openexchange_core_infrastructure_generated/EventKind.h"
 #include "com_openexchange_core_infrastructure_generated/GateReason.h"
 #include "com_openexchange_core_infrastructure_generated/GateState.h"
+#include "com_openexchange_core_infrastructure_generated/Liquidity.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
 #include "com_openexchange_core_infrastructure_generated/OrderStatus.h"
 #include "com_openexchange_core_infrastructure_generated/OrderType.h"
@@ -31,7 +32,7 @@
 // Decode: Decoder::decode() checks the frame before any field is read, and refuses it, counted by reason, when
 //   - it is shorter than its header, its block or a group it declares (truncated),
 //   - its header names another schema id (wrong_schema) or any version other than the exact one this build speaks
-//     (wrong_version: a v9 or a v11 frame is refused by name, never read with v10 offsets),
+//     (wrong_version: a v10 or a v12 frame is refused by name, never read with v11 offsets),
 //   - its template is neither one the gateway reads nor one it ignores (unknown_template),
 //   - its block length or a group's entry block length differs from the schema's (wrong_block_length,
 //     wrong_group_block_length: the version is exact, so the lengths are too),
@@ -150,8 +151,8 @@ struct CreateOrder
     std::int64_t stopPrice = 0;
     std::int64_t trailingDelta = 0;
     std::int64_t displayQty = 0;
-    std::int64_t expiresAtMs = 0;
-    std::uint32_t flags = 0; // OrderFlags: every bit reserved in v10, the core refuses a nonzero value
+    std::int64_t expiresAtUs = 0; // GTD deadline, epoch microseconds of the core cluster time; 0 unless GTD
+    std::uint32_t flags = 0; // OrderFlags: every bit reserved, the core refuses a nonzero value
     bool operator==(const CreateOrder &) const = default;
 };
 
@@ -176,6 +177,10 @@ struct AmendOrder
     std::int64_t requestIdLow = 0;
     std::int64_t newPrice = 0;
     std::int64_t newQuantity = 0;
+    // v11: the clientOrderId the order takes when the replace succeeds; 0/0 keeps the order's own id (the REST amend
+    // never names one)
+    std::int64_t newClientOrderIdHigh = 0;
+    std::int64_t newClientOrderIdLow = 0;
     bool operator==(const AmendOrder &) const = default;
 };
 
@@ -237,7 +242,7 @@ struct AdmissionState
     money::GateState::Value gateState = money::GateState::OPEN;
     money::GateReason::Value gateReason = money::GateReason::ADMIN;
     bool circuitBreaker = false;
-    std::int64_t atMs = 0;
+    std::int64_t atUs = 0; // epoch microseconds of the core cluster time
     std::int64_t logPosition = 0;
     std::uint32_t gateReasons = 0; // GateReasons bits
     bool operator==(const AdmissionState &) const = default;
@@ -264,8 +269,11 @@ struct OrderAck
     bool duplicate = false;
     std::int32_t holdAssetId = 0;
     std::int64_t holdAmount = 0;
-    std::int64_t acceptedAtMs = 0;
+    std::int64_t acceptedAtUs = 0; // epoch microseconds of the core cluster time
     std::int64_t eventSeq = 0;
+    std::int64_t filledQty = 0;    // v11: the live record's cumulative quantities after the apply, 0 when it is gone
+    std::int64_t remainingQty = 0;
+    std::int64_t cumQuoteQty = 0;
     bool operator==(const OrderAck &) const = default;
 };
 
@@ -281,7 +289,7 @@ struct OrderReject
     money::CoreRejectReason::Value reason = money::CoreRejectReason::NONE;
     std::uint8_t meReason = 0;
     std::int64_t detail = 0;
-    std::int64_t rejectedAtMs = 0;
+    std::int64_t rejectedAtUs = 0; // epoch microseconds of the core cluster time
     bool operator==(const OrderReject &) const = default;
 };
 
@@ -313,9 +321,13 @@ struct OrderEvent
     std::int64_t holdRemaining = 0;
     std::int64_t clientOrderIdHigh = 0;
     std::int64_t clientOrderIdLow = 0;
-    std::int64_t createdAtMs = 0;
-    std::int64_t updatedAtMs = 0;
+    std::int64_t createdAtUs = 0; // epoch microseconds of the core cluster time
+    std::int64_t updatedAtUs = 0;
     std::uint8_t meReason = 0; // 255 = not ME-sourced
+    money::Liquidity::Value liquidity = money::Liquidity::NONE; // v11: TAKER or MAKER on a fill with tradeId above 0
+    std::int64_t cumQuoteQty = 0; // v11: sum of price x filled quantity; INT64_MAX = saturated (unknown)
+    std::int64_t replaceClientOrderIdHigh = 0; // v11: the other clientOrderId of a replace window, 0/0 when none
+    std::int64_t replaceClientOrderIdLow = 0;
     bool operator==(const OrderEvent &) const = default;
 };
 
@@ -335,7 +347,7 @@ struct OrderSnapshotEntry
     std::int64_t remainingQty = 0;
     std::int64_t stopPrice = 0;
     std::int64_t displayQty = 0;
-    std::int64_t expiresAtMs = 0;
+    std::int64_t expiresAtUs = 0; // epoch microseconds of the core cluster time, 0 unless GTD
     std::int32_t holdAssetId = 0;
     std::int64_t holdAmount = 0;
     std::int64_t clientOrderIdHigh = 0;
@@ -345,8 +357,9 @@ struct OrderSnapshotEntry
     std::int64_t hiddenQty = 0;
     std::int32_t sliceSeq = 0;
     std::int64_t budget = 0;
-    std::int64_t createdAtMs = 0;
-    std::int64_t updatedAtMs = 0;
+    std::int64_t createdAtUs = 0; // epoch microseconds of the core cluster time
+    std::int64_t updatedAtUs = 0;
+    std::int64_t cumQuoteQty = 0; // v11: as OrderEvent.cumQuoteQty
     bool operator==(const OrderSnapshotEntry &) const = default;
 };
 
@@ -556,7 +569,7 @@ struct RefusalRecord
 };
 
 // One line naming the reason and what the frame carried, e.g.
-// "money frame refused: wrong_version (version 9, this build reads schema 2 version 10 only), template 110 AdminAck,
+// "money frame refused: wrong_version (version 10, this build reads schema 2 version 11 only), template 110 AdminAck,
 // 24 bytes".
 std::string describe(const RefusalRecord &record);
 

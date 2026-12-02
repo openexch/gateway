@@ -33,7 +33,7 @@ CREATE TABLE md_trades (
     price           BIGINT  NOT NULL,
     quantity        BIGINT  NOT NULL,
     taker_is_buy    BOOLEAN NOT NULL,
-    executed_at_ms  BIGINT  NOT NULL,                           -- the journal's timestamp (epoch milliseconds)
+    executed_at_us  BIGINT  NOT NULL,                           -- the ME journal's clusterTimeUs (epoch microseconds)
     journal_seq     BIGINT  NOT NULL UNIQUE CHECK (journal_seq >= 1),
     PRIMARY KEY (market_id, trade_id)
 );
@@ -44,7 +44,7 @@ CREATE INDEX md_trades_market_seq ON md_trades (market_id, journal_seq);
 CREATE TABLE md_candles (
     market_id        INTEGER NOT NULL CHECK (market_id > 0),
     interval_s       INTEGER NOT NULL CHECK (interval_s IN (60, 300, 900, 3600, 14400, 86400)),
-    bucket_start_ms  BIGINT  NOT NULL,                          -- floor(executed_at_ms / interval) * interval
+    bucket_start_us  BIGINT  NOT NULL,                          -- floor(executed_at_us / interval) * interval
     open             BIGINT  NOT NULL,                          -- the first trade of the bucket in journal order
     high             BIGINT  NOT NULL,
     low              BIGINT  NOT NULL,
@@ -53,6 +53,6 @@ CREATE TABLE md_candles (
     volume_quote     NUMERIC NOT NULL CHECK (volume_quote = trunc(volume_quote)), -- sum of price x quantity
     trade_count      BIGINT  NOT NULL CHECK (trade_count > 0),
     last_trade_id    BIGINT  NOT NULL,
-    PRIMARY KEY (market_id, interval_s, bucket_start_ms),
-    CHECK (bucket_start_ms % (interval_s::BIGINT * 1000) = 0)
+    PRIMARY KEY (market_id, interval_s, bucket_start_us),
+    CHECK (bucket_start_us % (interval_s::BIGINT * 1000000) = 0)
 );

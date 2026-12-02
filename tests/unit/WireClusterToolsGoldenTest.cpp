@@ -64,7 +64,7 @@ TEST(wire_cluster_tools_golden_admission_state)
     if (decodeOne("AdmissionState (cluster-tools)", ct_golden::JAVA_ADMISSION_STATE_V7, a))
     {
         CHECK_MSG((a.admission == AdmissionState{ 0, money::GateState::SUSPENDED, money::GateReason::BRIDGE_HALT, false,
-                      1'700'000'000'777LL, 0x4142434445464748LL, (1u << 2) | (1u << 4) }),
+                      1'700'000'000'777'000LL, 0x4142434445464748LL, (1u << 2) | (1u << 4) }),
             "golden mismatch AdmissionState (cluster-tools)");
     }
 }
@@ -79,10 +79,10 @@ TEST(wire_cluster_tools_golden_order_rejects)
     };
     const Case cases[] = {
         { "OrderReject (cluster-tools 65 INVALID)", &ct_golden::JAVA_ORDER_REJECT_65_INVALID,
-            OrderReject{ 0x6501, 0, 0, 0, 0, 0, 65, money::CoreRejectReason::INVALID, 255, -1, 1'700'000'000'888LL } },
+            OrderReject{ 0x6501, 0, 0, 0, 0, 0, 65, money::CoreRejectReason::INVALID, 255, -1, 1'700'000'000'888'000LL } },
         { "OrderReject (cluster-tools 65 UNREGISTERED)", &ct_golden::JAVA_ORDER_REJECT_65_UNREGISTERED,
             OrderReject{ 0x6502, 0, 0, 0, 0, 0, 65, money::CoreRejectReason::UNREGISTERED_SESSION, 255, -1,
-                1'700'000'000'888LL } },
+                1'700'000'000'888'000LL } },
         { "OrderReject (cluster-tools 61 UNREGISTERED)", &ct_golden::JAVA_ORDER_REJECT_61_UNREGISTERED,
             OrderReject{ 0x0102030405060708LL, 0, 0, 0, 0, 0, 61, money::CoreRejectReason::UNREGISTERED_SESSION, 255,
                 0, 0x1112131415161718LL } },

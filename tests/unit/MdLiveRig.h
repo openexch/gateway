@@ -43,6 +43,8 @@ public:
     std::vector<Seen> frames;
 };
 
+// `ts` in epoch milliseconds (the frames' unit); the trade carries it in microseconds, plus 999 us the frames floor
+// away (the ME journal's clusterTimeUs is microseconds).
 inline TradeRow trade(std::int64_t id, std::int32_t market, std::int64_t price, std::int64_t qty, bool buy,
     std::int64_t ts)
 {
@@ -52,7 +54,7 @@ inline TradeRow trade(std::int64_t id, std::int32_t market, std::int64_t price, 
     t.price = price;
     t.quantity = qty;
     t.takerIsBuy = buy;
-    t.executedAtMs = ts;
+    t.executedAtUs = ts * 1000 + 999;
     t.journalSeq = id * 2;
     return t;
 }

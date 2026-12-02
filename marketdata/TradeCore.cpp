@@ -7,7 +7,8 @@ namespace openexchange { namespace gateway { namespace marketdata {
 
 namespace {
 
-constexpr std::int64_t MINUTE_MS = 60'000;
+constexpr std::int64_t MINUTE_US = 60 * MICROS_PER_SECOND;
+constexpr std::int64_t MICROS_PER_MILLI = 1000;
 
 Frame make(std::string text, FrameType type)
 {
@@ -39,7 +40,7 @@ void TradeCore::onTradePathStart(MarketSeed seed)
     m_markets.clear();
     m_buffer.clear();
     m_firstBufferedNs = -1;
-    m_maxTradeMs = 0;
+    m_maxTradeUs = 0;
     for (const int id : m_settings.expectedMarkets)
     {
         m_markets[id] = Market{};
@@ -54,21 +55,21 @@ void TradeCore::onTradePathStart(MarketSeed seed)
         for (const TradeRow &t : s.tape)
         {
             m->tape.push_back(t);
-            m->lastTradeMs = std::max(m->lastTradeMs, t.executedAtMs);
+            m->lastTradeUs = std::max(m->lastTradeUs, t.executedAtUs);
         }
         while (m->tape.size() > m_settings.recentTrades)
         {
             m->tape.pop_front();
         }
         std::sort(s.candles1m.begin(), s.candles1m.end(),
-            [](const CandleRow &a, const CandleRow &b) { return a.bucketStartMs < b.bucketStartMs; });
+            [](const CandleRow &a, const CandleRow &b) { return a.bucketStartUs < b.bucketStartUs; });
         for (const CandleRow &c : s.candles1m)
         {
             m->candles.push_back(c);
             // a bucket starts at or before its trades: the newest bucket bounds the newest trade from below
-            m->lastTradeMs = std::max(m->lastTradeMs, c.bucketStartMs);
+            m->lastTradeUs = std::max(m->lastTradeUs, c.bucketStartUs);
         }
-        m_maxTradeMs = std::max(m_maxTradeMs, m->lastTradeMs);
+        m_maxTradeUs = std::max(m_maxTradeUs, m->lastTradeUs);
     }
     const std::int64_t at = asOf();
     for (auto &kv : m_markets)
@@ -106,10 +107,10 @@ bool TradeCore::takeStart() noexcept
 
 std::int64_t TradeCore::asOf() const
 {
-    return std::max(m_wallClockMs(), m_maxTradeMs);
+    return std::max(m_wallClockMs() * MICROS_PER_MILLI, m_maxTradeUs);
 }
 
-std::optional<Ticker> TradeCore::tickerOf(int marketId, std::int64_t asOfMs) const
+std::optional<Ticker> TradeCore::tickerOf(int marketId, std::int64_t asOfUs) const
 {
     const Market *m = market(marketId);
     if (nullptr == m)
@@ -119,7 +120,7 @@ std::optional<Ticker> TradeCore::tickerOf(int marketId, std::int64_t asOfMs) con
     if (!m->candles.empty())
     {
         const std::vector<CandleRow> candles(m->candles.begin(), m->candles.end());
-        if (std::optional<Ticker> t = marketdata::tickerOf(marketId, candles, asOfMs))
+        if (std::optional<Ticker> t = marketdata::tickerOf(marketId, candles, asOfUs))
         {
             return t;
         }
@@ -143,23 +144,23 @@ std::optional<Ticker> TradeCore::tickerOf(int marketId, std::int64_t asOfMs) con
     return quiet;
 }
 
-std::string TradeCore::tickerEntries(std::int64_t asOfMs) const
+std::string TradeCore::tickerEntries(std::int64_t asOfUs) const
 {
     std::vector<std::pair<Ticker, std::int64_t>> list;
     for (const auto &kv : m_markets)
     {
-        if (const std::optional<Ticker> t = tickerOf(kv.first, asOfMs))
+        if (const std::optional<Ticker> t = tickerOf(kv.first, asOfUs))
         {
-            list.emplace_back(*t, kv.second.lastTradeMs);
+            list.emplace_back(*t, kv.second.lastTradeUs);
         }
     }
     return renderTickerEntries(list);
 }
 
-void TradeCore::prune(Market &m, std::int64_t asOfMs)
+void TradeCore::prune(Market &m, std::int64_t asOfUs)
 {
-    const std::int64_t reach = asOfMs - TICKER_WINDOW_MS - MINUTE_MS;
-    while (m.candles.size() > m_settings.candleHistory && m.candles.front().bucketStartMs < reach)
+    const std::int64_t reach = asOfUs - TICKER_WINDOW_US - MINUTE_US;
+    while (m.candles.size() > m_settings.candleHistory && m.candles.front().bucketStartUs < reach)
     {
         m.candles.pop_front();
     }
@@ -172,16 +173,17 @@ std::vector<std::pair<int, Frame>> TradeCore::flushDue(std::int64_t nowNs)
     {
         return out;
     }
-    const std::int64_t wall = m_wallClockMs();
+    const std::int64_t wall = m_wallClockMs(); // the envelope's sending time (ms)
+    const std::int64_t wallUs = wall * MICROS_PER_MILLI;
     std::map<int, std::vector<TradeRow>> byMarket;
     for (const TradeRow &t : m_buffer)
     {
         byMarket[t.marketId].push_back(t);
-        m_maxTradeMs = std::max(m_maxTradeMs, t.executedAtMs);
+        m_maxTradeUs = std::max(m_maxTradeUs, t.executedAtUs);
     }
     m_buffer.clear();
     m_firstBufferedNs = -1;
-    const std::int64_t at = std::max(wall, m_maxTradeMs);
+    const std::int64_t at = std::max(wallUs, m_maxTradeUs);
     for (auto &kv : byMarket)
     {
         const int id = kv.first;
@@ -190,7 +192,7 @@ std::vector<std::pair<int, Frame>> TradeCore::flushDue(std::int64_t nowNs)
         for (const TradeRow &t : trades)
         {
             m.tape.push_back(t);
-            m.lastTradeMs = std::max(m.lastTradeMs, t.executedAtMs);
+            m.lastTradeUs = std::max(m.lastTradeUs, t.executedAtUs);
         }
         while (m.tape.size() > m_settings.recentTrades)
         {
@@ -198,16 +200,16 @@ std::vector<std::pair<int, Frame>> TradeCore::flushDue(std::int64_t nowNs)
         }
         // the batch's 1m aggregates merged into the memory buckets by the rule the store uses
         std::vector<std::int64_t> touched;
-        for (const auto &ckv : aggregate(trades, wall))
+        for (const auto &ckv : aggregate(trades, wallUs))
         {
             const CandleRow &c = ckv.second;
             if (60 != c.intervalS)
             {
                 continue;
             }
-            const auto pos = std::lower_bound(m.candles.begin(), m.candles.end(), c.bucketStartMs,
-                [](const CandleRow &a, std::int64_t b) { return a.bucketStartMs < b; });
-            if (m.candles.end() != pos && pos->bucketStartMs == c.bucketStartMs)
+            const auto pos = std::lower_bound(m.candles.begin(), m.candles.end(), c.bucketStartUs,
+                [](const CandleRow &a, std::int64_t b) { return a.bucketStartUs < b; });
+            if (m.candles.end() != pos && pos->bucketStartUs == c.bucketStartUs)
             {
                 mergeCandle(*pos, c);
             }
@@ -215,15 +217,15 @@ std::vector<std::pair<int, Frame>> TradeCore::flushDue(std::int64_t nowNs)
             {
                 m.candles.insert(pos, c);
             }
-            touched.push_back(c.bucketStartMs);
+            touched.push_back(c.bucketStartUs);
         }
         out.emplace_back(id, make(renderTradesBatch(id, trades, wall), FrameType::TRADES_BATCH));
-        out.emplace_back(id, make(renderTickerStats(id, tickerOf(id, at), m.lastTradeMs), FrameType::TICKER_STATS));
+        out.emplace_back(id, make(renderTickerStats(id, tickerOf(id, at), m.lastTradeUs), FrameType::TICKER_STATS));
         std::sort(touched.begin(), touched.end());
         for (const std::int64_t bucket : touched)
         {
             const auto pos = std::lower_bound(m.candles.begin(), m.candles.end(), bucket,
-                [](const CandleRow &a, std::int64_t b) { return a.bucketStartMs < b; });
+                [](const CandleRow &a, std::int64_t b) { return a.bucketStartUs < b; });
             out.emplace_back(id, make(renderCandleUpdate(id, *pos), FrameType::CANDLE_UPDATE));
         }
         prune(m, at);
@@ -242,8 +244,8 @@ std::optional<Frame> TradeCore::tickersDue(std::int64_t nowNs)
         return std::nullopt;
     }
     m_nextTickersNs = nowNs + m_settings.tickersIntervalMs * 1'000'000LL;
-    const std::int64_t wall = m_wallClockMs();
-    const std::int64_t at = std::max(wall, m_maxTradeMs);
+    const std::int64_t wall = m_wallClockMs(); // the envelope's sending time (ms)
+    const std::int64_t at = std::max(wall * MICROS_PER_MILLI, m_maxTradeUs);
     for (auto &kv : m_markets)
     {
         prune(kv.second, at);
@@ -260,7 +262,7 @@ std::optional<Frame> TradeCore::tickersDue(std::int64_t nowNs)
 Frame TradeCore::tickerStats(int marketId) const
 {
     const Market *m = market(marketId);
-    return make(renderTickerStats(marketId, tickerOf(marketId, asOf()), nullptr == m ? 0 : m->lastTradeMs),
+    return make(renderTickerStats(marketId, tickerOf(marketId, asOf()), nullptr == m ? 0 : m->lastTradeUs),
         FrameType::TICKER_STATS);
 }
 

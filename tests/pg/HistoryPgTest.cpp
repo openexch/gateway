@@ -13,7 +13,7 @@
 //     trail (own order, another user's, unknown, lagging, five fills, an order filled inside a 64-trade batch; control:
 //     GW_NC_TRAIL_NO_OWNER must fail with "trail of another user's order"), and the reader role can SELECT exactly the
 //     four read relations and nothing else;
-//   - balance movements over the money read contract (sql/money_read_contract_v1.sql): the caller's rows only, newest
+//   - balance movements over the money read contract (sql/money_read_contract_v2.sql): the caller's rows only, newest
 //     first, each once across pages, the asset filter, a row without an asset refused, an absent relation (control:
 //     GW_NC_MOVEMENTS_NO_OWNER must fail with "movement of another user").
 #include <atomic>
@@ -37,6 +37,7 @@
 #include "gateway/common/Password.h"
 #include "gateway/common/PgHistoryStore.h"
 #include "gateway/common/PgUserStore.h"
+#include "gateway/common/Rest.h"
 #include "GatewayApi.h"
 
 using namespace openexchange::gateway;
@@ -48,7 +49,7 @@ namespace json = boost::json;
 
 namespace {
 
-constexpr std::int64_t T0 = 1'800'000'000'000; // the seeded rows' times start here
+constexpr std::int64_t T0 = 1'800'000'000'000'000; // the seeded rows' times start here (epoch microseconds)
 constexpr std::int64_t SEEDED = 400;            // orders (and fills) of the walking user
 constexpr std::int64_t GENESIS = 7;             // the core genesis of the seeded heartbeat and of the rig's model core
 const HistoryExpect EXPECT{ GENESIS, 0 };       // what a read of the store is checked against
@@ -78,35 +79,35 @@ std::string historyDatabase(const std::string &name, bool heartbeat = true)
     return url;
 }
 
-// Orders from, from + step, ... (count of them) of `user`; updated_at_ms = `time` (an SQL expression of g, the order id).
+// Orders from, from + step, ... (count of them) of `user`; updated_at_us = `time` (an SQL expression of g, the order id).
 std::string insertOrders(std::int64_t user, std::int64_t from, std::int64_t count, const std::string &time,
     std::int64_t step = 1)
 {
     return "INSERT INTO gateway_order_history_v1 (order_id, user_id, market_id, side, type, time_in_force, price, "
-        "quantity, filled_quantity, remaining_quantity, status, hold_asset_id, hold_amount, created_at_ms, updated_at_ms) "
+        "quantity, filled_quantity, remaining_quantity, status, hold_asset_id, hold_amount, created_at_us, updated_at_us) "
         "SELECT g, " + std::to_string(user) + ", 1 + g % 2, 'BUY', 'LIMIT', 'GTC', 10000000000, 100000000, 100000000, "
         "0, 'FILLED', 2, 10000000000, " + time + ", " + time + " FROM generate_series(" + std::to_string(from) + ", " +
         std::to_string(from + (count - 1) * step) + ", " + std::to_string(step) + ") g";
 }
 
-// Fills: row g is trade g / 2 (two rows of one trade: a self-trade), order g; executed_at_ms = `time`.
+// Fills: row g is trade g / 2 (two rows of one trade: a self-trade), order g; executed_at_us = `time`.
 std::string insertFills(std::int64_t user, std::int64_t from, std::int64_t count, const std::string &time,
     std::int64_t step = 1)
 {
     return "INSERT INTO gateway_fills_v1 (trade_id, order_id, user_id, market_id, side, price, quantity, maker, "
-        "executed_at_ms) SELECT g / 2 + 1, g, " + std::to_string(user) + ", 1, CASE WHEN g % 2 = 0 THEN 'BUY' ELSE "
+        "executed_at_us) SELECT g / 2 + 1, g, " + std::to_string(user) + ", 1, CASE WHEN g % 2 = 0 THEN 'BUY' ELSE "
         "'SELL' END, 10000000000, 50000000, g % 2 = 0, " + time + " FROM generate_series(" + std::to_string(from) + ", " +
         std::to_string(from + (count - 1) * step) + ", " + std::to_string(step) + ") g";
 }
 
-// One row of `user` at an exact key, unless that key is taken; true when it was inserted. Orders: (a = updated_at_ms,
-// b = order_id); fills: (a = executed_at_ms, b = trade_id, c = order_id).
+// One row of `user` at an exact key, unless that key is taken; true when it was inserted. Orders: (a = updated_at_us,
+// b = order_id); fills: (a = executed_at_us, b = trade_id, c = order_id).
 bool insertAt(const std::string &url, history::Kind kind, std::int64_t user, const history::Key &k)
 {
     const std::string inserted = history::Kind::ORDERS == kind
         ? sql(url, insertOrders(user, k.b, 1, std::to_string(k.a)) + " ON CONFLICT DO NOTHING RETURNING order_id")
         : sql(url, "INSERT INTO gateway_fills_v1 (trade_id, order_id, user_id, market_id, side, price, quantity, maker, "
-              "executed_at_ms) VALUES (" + std::to_string(k.b) + ", " + std::to_string(k.c) + ", " + std::to_string(user) +
+              "executed_at_us) VALUES (" + std::to_string(k.b) + ", " + std::to_string(k.c) + ", " + std::to_string(user) +
               ", 1, 'BUY', 10000000000, 50000000, false, " + std::to_string(k.a) + ") ON CONFLICT DO NOTHING RETURNING "
               "trade_id");
     return !inserted.empty();
@@ -172,7 +173,7 @@ void walk(const std::string &url, history::Kind kind)
             into.insert(orders ? std::to_string(g) : std::to_string(g / 2 + 1) + ":" + std::to_string(g));
         }
     };
-    // ties on purpose: three orders share each updated_at_ms, four fills each executed_at_ms (the rest of the key
+    // ties on purpose: three orders share each updated_at_us, four fills each executed_at_us (the rest of the key
     // breaks them)
     sql(url, insert(7, 1, SEEDED, orders ? std::to_string(T0) + " + g / 12" : std::to_string(T0) + " + g / 4", step));
     idsOf(1, SEEDED, seeded, step);
@@ -226,8 +227,16 @@ void walk(const std::string &url, history::Kind kind)
         sql(url, insert(7, behindId, 1, std::to_string(T0 - 10'000'000) + " - g", 1));
         idsOf(behindId, 1, behind);
         behindId += 2; // fills: one row per id pair, so ids never share a trade
-        // the equal-time edge of the row comparison: the cursor's own time, one id below (behind) and one above (ahead)
-        const history::Key last = keyOf(page.items.back(), kind);
+        history::Key key;
+        if (history::CursorError::NONE != history::decodeCursor(*page.nextCursor, kind, request.filter, key))
+        {
+            gwtest::fail(__FILE__, __LINE__, "nextCursor does not decode");
+            break;
+        }
+        // the equal-time edge of the row comparison: the cursor's own time (microseconds: the cursor's, the JSON keeps
+        // milliseconds), one id below (behind) and one above (ahead)
+        const history::Key last = key;
+        CHECK_MSG(keyOf(page.items.back(), kind).a == rest::apiMillis(last.a), "the cursor is not the last item's key");
         history::Key below = last;
         history::Key above = last;
         below.b -= 1;
@@ -239,12 +248,6 @@ void walk(const std::string &url, history::Kind kind)
         if (insertAt(url, kind, 7, above))
         {
             edgeAhead.insert(idOfKey(above));
-        }
-        history::Key key;
-        if (history::CursorError::NONE != history::decodeCursor(*page.nextCursor, kind, request.filter, key))
-        {
-            gwtest::fail(__FILE__, __LINE__, "nextCursor does not decode");
-            break;
         }
         request.after = key;
     }
@@ -470,7 +473,7 @@ TEST(history_routes_over_postgres)
     sql(url, insertFills(bob, 1001, 30, std::to_string(T0) + " + g"));
     sql(url, "INSERT INTO gateway_order_history_v1 VALUES (9001, " + std::to_string(alice) + ", "
         "'11111111-2222-4333-8444-555555555555', 3, 'SELL', 'STOP_LIMIT', 'GTD', 2500000000, 2600000000, 200000000, "
-        "50000000, 150000000, 'EXPIRED', 'INSUFFICIENT_FUNDS', 12, 777, 1, 200000000, 0, 1800000000001, 1800000000002)");
+        "50000000, 150000000, 'EXPIRED', 'INSUFFICIENT_FUNDS', 12, 777, 1, 200000000, 0, 1800000000001001, 1800000000002999)");
     const auto a = rig.bearer("alice", "secret-alice");
 
     // every page through HTTP: alice's rows once each, never bob's
@@ -1054,7 +1057,7 @@ TEST(history_read_order_under_concurrent_apply)
             const std::string from = std::to_string(n + 1);
             const std::string to = std::to_string(n + 5);
             PGresult *r = PQexec(c, ("BEGIN; INSERT INTO gateway_fills_v1 (trade_id, order_id, user_id, market_id, side, "
-                "price, quantity, maker, executed_at_ms) SELECT g, g, " + std::to_string(user) + ", 1, 'BUY', 1, 1, false, "
+                "price, quantity, maker, executed_at_us) SELECT g, g, " + std::to_string(user) + ", 1, 'BUY', 1, 1, false, "
                 "g FROM generate_series(" + from + ", " + to + ") g; SELECT pg_sleep(0.002); UPDATE "
                 "gateway_history_heartbeat_v1 SET applied_event_seq = " + to + ", beat_at = clock_timestamp(); COMMIT")
                 .c_str());
@@ -1143,7 +1146,7 @@ std::string event(std::int64_t seq, std::int64_t order, std::int64_t user, const
         status + "', " + std::to_string(logPosition) + ", '" + liquidity + "', " + std::to_string(meEpoch) + ", " +
         std::to_string(meSeq) + ", " + std::to_string(meLog) + ", " + std::to_string(0 == meEpoch ? 0 : T0 + seq) + ", " +
         std::to_string(trade) + ", " + std::to_string(0 == trade ? 0 : 10000000000) + ", " + std::to_string(qty) +
-        ", 500000000, " + std::to_string(T0 + seq) + ", decode(repeat('00', 216), 'hex'))";
+        ", 500000000, " + std::to_string(T0 + seq) + ", decode(repeat('00', 240), 'hex'))";
 }
 
 std::string insertEvents(const std::vector<std::string> &rows)
@@ -1155,8 +1158,8 @@ std::string insertEvents(const std::vector<std::string> &rows)
     }
     // stored in random order: the trail's order must come from event_seq, not from the heap
     return "INSERT INTO oe_order_events (journal_seq, order_id, user_id, event, status, core_log_position, liquidity, "
-        "me_epoch, me_journal_seq, me_log_position, me_timestamp_ms, trade_id, last_price, last_qty, hold_remaining, "
-        "at_ms, payload) SELECT * FROM (VALUES " + values + ") v ORDER BY random()";
+        "me_epoch, me_journal_seq, me_log_position, me_timestamp_us, trade_id, last_price, last_qty, hold_remaining, "
+        "at_us, payload) SELECT * FROM (VALUES " + values + ") v ORDER BY random()";
 }
 
 // Every page of a trail through HTTP (limit per page); the items in order, false when a page is not 200.
@@ -1254,7 +1257,7 @@ TEST(history_order_trail)
             items[2].at("me").as_object().at("egressSeq").as_int64() == 70000 &&
             !items[2].at("me").as_object().contains("logPosition") &&
             items[2].at("me").as_object().at("journalSeq").is_int64() &&
-            items[2].at("me").as_object().at("at").as_int64() == T0 + seqOf(items[2]), json::serialize(items[2]));
+            items[2].at("me").as_object().at("at").as_int64() == rest::apiMillis(T0 + seqOf(items[2])), json::serialize(items[2]));
         for (int k = 0; k < 5; ++k)
         {
             const json::object &f = items[3 + static_cast<std::size_t>(k)];
@@ -1262,7 +1265,7 @@ TEST(history_order_trail)
                 f.at("lastPrice").as_string() == "100" && f.at("coreLogPosition").as_int64() == 1300 + k &&
                 f.at("me").as_object().at("epoch").as_string() == "5" &&
                 f.at("me").as_object().at("egressSeq").as_int64() == 70100 + 10 * k &&
-                f.at("me").as_object().at("at").as_int64() == T0 + seqOf(f) &&
+                f.at("me").as_object().at("at").as_int64() == rest::apiMillis(T0 + seqOf(f)) &&
                 f.at("liquidity").as_string() == (0 == k % 2 ? "TAKER" : "MAKER"), json::serialize(f));
         }
         CHECK(items[7].at("status").as_string() == "FILLED");
@@ -1401,7 +1404,7 @@ TEST(history_reader_grant)
     PQfinish(c);
 }
 
-// ---- balance movements, over the money read contract (sql/money_read_contract_v1.sql)
+// ---- balance movements, over the money read contract (sql/money_read_contract_v2.sql)
 
 namespace {
 
@@ -1476,13 +1479,13 @@ TEST(money_movements_over_postgres)
     sql(url, moneyContractDdl());
     // user 7: journal seqs 1..60, two legs each (asset 0 and 1, the second leg's leg_no 1 or, on every third seq, 0
     // and 3 as a settle's buyer and seller legs); user 8 interleaved at seqs 1000.. with legs of the same seqs too
-    sql(url, "INSERT INTO gateway_balance_movements_v1 SELECT 7, g, 0, g * 64, 'deposit', 0, 100, g * 100, "
+    sql(url, "INSERT INTO gateway_balance_movements_v2 SELECT 7, g, 0, g * 64, 'deposit', 0, 100, g * 100, "
         "1800000000000 + g, NULL, NULL FROM generate_series(1, 60) g");
-    sql(url, "INSERT INTO gateway_balance_movements_v1 SELECT 7, g, CASE WHEN g % 3 = 0 THEN 3 ELSE 1 END, g * 64, "
+    sql(url, "INSERT INTO gateway_balance_movements_v2 SELECT 7, g, CASE WHEN g % 3 = 0 THEN 3 ELSE 1 END, g * 64, "
         "'settle', 1, -5, g * 7, 1800000000000 + g, g, 1 FROM generate_series(1, 60) g");
-    sql(url, "INSERT INTO gateway_balance_movements_v1 SELECT 8, g, 2, g * 64, 'settle', 0, 9, 9, 1800000000000 + g, "
+    sql(url, "INSERT INTO gateway_balance_movements_v2 SELECT 8, g, 2, g * 64, 'settle', 0, 9, 9, 1800000000000 + g, "
         "g, 1 FROM generate_series(1, 60) g");
-    sql(url, "INSERT INTO gateway_balance_movements_v1 SELECT 8, 1000 + g, 0, 0, 'withdrawal', 0, -1, 1, "
+    sql(url, "INSERT INTO gateway_balance_movements_v2 SELECT 8, 1000 + g, 0, 0, 'withdrawal', 0, -1, 1, "
         "1800000000000 + g, NULL, NULL FROM generate_series(1, 30) g");
     PgHistoryStore store(moneySettings(url));
 
@@ -1513,7 +1516,7 @@ TEST(money_movements_over_postgres)
     }
 
     // one row of the page without an asset: the page is refused, never rendered with a guess
-    sql(url, "INSERT INTO gateway_balance_movements_v1 VALUES (7, 61, 0, 1, 'settle', NULL, NULL, 5, 1, 1, 99)");
+    sql(url, "INSERT INTO gateway_balance_movements_v2 VALUES (7, 61, 0, 1, 'settle', NULL, NULL, 5, 1, 1, 99)");
     history::PageRequest request;
     request.kind = history::Kind::MOVEMENTS;
     request.userId = 7;

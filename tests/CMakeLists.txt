@@ -95,7 +95,7 @@ set_tests_properties(wire_nc_swapped_decode_field PROPERTIES PASS_REGULAR_EXPRES
     "golden mismatch OrderEvent: decoded values")
 
 # Control for the version gate: the decoder built without its exact-version check (GW_NC_NO_VERSION_GATE, test-only)
-# must fail the version row: a v9 frame read with v10 offsets.
+# must fail the version row: a v10 frame read with v11 offsets.
 add_executable(gw_wire_nc_no_version_gate unit/TestMain.cpp unit/WireRefusalTest.cpp
     "${PROJECT_SOURCE_DIR}/common/src/Wire.cpp"
     "${PROJECT_SOURCE_DIR}/common/src/OrderEntryWire.cpp")
@@ -385,7 +385,7 @@ target_compile_options(gw_pg_tests PRIVATE ${GW_WARNINGS})
 # history stores, pool exhaustion while login answers, and the causes of 503 HISTORY_UNAVAILABLE.
 set(GW_HISTORY_CONTRACT_DEFINITION GW_HISTORY_CONTRACT_SQL="${PROJECT_SOURCE_DIR}/sql/history_read_contract_v1.sql"
     GW_HISTORY_PROJECTION_SQL="${PROJECT_SOURCE_DIR}/sql/history_projection_v1.sql"
-    GW_MONEY_CONTRACT_SQL="${PROJECT_SOURCE_DIR}/sql/money_read_contract_v1.sql")
+    GW_MONEY_CONTRACT_SQL="${PROJECT_SOURCE_DIR}/sql/money_read_contract_v2.sql")
 add_executable(gw_pg_history_tests unit/TestMain.cpp pg/HistoryPgTest.cpp)
 target_include_directories(gw_pg_history_tests PRIVATE unit pg)
 target_compile_definitions(gw_pg_history_tests PRIVATE ${GW_HISTORY_CONTRACT_DEFINITION})

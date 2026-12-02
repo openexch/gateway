@@ -188,7 +188,7 @@ TEST(projector_settings_refusals)
     env["HISTORY_PROJECTOR_BATCH_MS"] = "0";
     const auto parsed = parseProjectorSettings(MapEnvironment(env), probe());
     CHECK(has(parsed.errors, "HISTORY_PROJECTOR_LOCAL_HOST 127.0.0.1 is loopback"));
-    CHECK(has(parsed.errors, "HISTORY_PROJECTOR_JOURNAL_MTU must be a multiple of 32 in [248, 65504]"));
+    CHECK(has(parsed.errors, "HISTORY_PROJECTOR_JOURNAL_MTU must be a multiple of 32 in [272, 65504]"));
     CHECK(has(parsed.errors, "holds a BRIDGE key; the projector's head probe needs GATEWAY"));
     CHECK(has(parsed.errors, "HISTORY_PROJECTOR_HEAD_FRESH_MS (1000) must be above HISTORY_PROJECTOR_HEAD_PROBE_MS"));
     CHECK(has(parsed.errors, "HISTORY_PROJECTOR_LEASE_MS (10000) must be above HISTORY_PROJECTOR_LEASE_POLL_MS (10000)"));

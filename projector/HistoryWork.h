@@ -17,9 +17,9 @@
 
 // HistoryWork - the writer's batches (the FencedWork of pj-pg): what pj-duty queued, written in one transaction per
 // batch, records in sequence order, ended by the fence (ProjectionStore.h) that also moves the cursor:
-//   1. the event row with its 216 payload bytes;
+//   1. the event row with its 240 payload bytes;
 //   2. the order from the record's full state, guarded by last_event_seq < the record's sequence;
-//   3. for a FILL with tradeId > 0 and lastQty > 0, the fills row (maker = liquidity MAKER, executed_at_ms = updatedAtMs);
+//   3. for a FILL with tradeId > 0 and lastQty > 0, the fills row (maker = liquidity MAKER, executed_at_us = updatedAtUs);
 //   4. the source memo rows of the sources the batch read from, the replay rows started or ended, the halt, then the
 //      fence: applied_seq, applied_log_position, applied_order_id (the greatest order id seen), the epoch of an empty
 //      database. Zero rows at the fence rolls everything back;
@@ -28,8 +28,8 @@
 // batch when that sequence was applied by it): equal is a counted skip, different a payload conflict (the line carries
 // the sequence, the source and both SHA-256 values; nothing of it is written). A record whose sequence has no stored
 // row is a pruned skip when the retention delete removed its order (sql/history_projection_v2.sql): its sequence is at
-// or below oe_projection_pruned.up_to_seq, its own time (updatedAtMs) is below oe_projection_pruned.max_before_ms (the
-// greatest cutoff a delete ran with: every record of a deleted order is at or below that order's updated_at_ms, the
+// or below oe_projection_pruned.up_to_seq, its own time (updatedAtUs) is below oe_projection_pruned.max_before_us (the
+// greatest cutoff a delete ran with: every record of a deleted order is at or below that order's updated_at_us, the
 // core's log time never decreasing along the journal) and the order it names has no row. It counts as verified, not as equal, and
 // nothing of it is written; any other missing row is a payload conflict ("none stored").
 // A batch ends at HISTORY_PROJECTOR_BATCH_EVENTS records or HISTORY_PROJECTOR_BATCH_MS, whichever comes first; the
@@ -55,12 +55,12 @@ bool insertReplay(PgConn &conn, std::int64_t timeoutMs, const ReplayRow &row, st
 bool deleteReplay(PgConn &conn, std::int64_t timeoutMs, const ReplayRow &row, std::string &error);
 bool storedPayloads(PgConn &conn, std::int64_t timeoutMs, const std::vector<std::int64_t> &seqs,
     std::map<std::int64_t, std::string> &out, std::string &error);
-// A compared record with no stored row: its sequence, the order it names and its own time (updatedAtMs).
+// A compared record with no stored row: its sequence, the order it names and its own time (updatedAtUs).
 struct UnstoredCompare
 {
     std::int64_t seq = 0;
     std::int64_t orderId = 0;
-    std::int64_t atMs = 0;
+    std::int64_t atUs = 0;
 };
 // Of the records with no stored row: the sequences the retention delete removed (see above).
 bool prunedSequences(PgConn &conn, std::int64_t timeoutMs, const std::vector<UnstoredCompare> &seqs,

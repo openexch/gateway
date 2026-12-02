@@ -23,7 +23,7 @@ Filter filterOf(std::int32_t marketId, std::string status = "", std::int64_t ord
 Row orderRow()
 {
     return { "900", std::nullopt, "1", "BUY", "MARKET", "IOC", std::nullopt, std::nullopt, "150000000", "150000000", "0",
-        "FILLED", std::nullopt, std::nullopt, "55", "2", "10000000000", "0", "1800000000000", "1800000000500" };
+        "FILLED", std::nullopt, std::nullopt, "55", "2", "10000000000", "0", "1800000000000123", "1800000000500999" }; // microseconds
 }
 
 }
@@ -107,8 +107,8 @@ TEST(history_statements_carry_values_as_parameters_only)
     }
     CHECK(s.params.size() == 6);
     CHECK_MSG(s.sql.find("FROM gateway_order_history_v1 WHERE user_id = $1::bigint") != std::string::npos, s.sql);
-    CHECK_MSG(s.sql.find("(updated_at_ms, order_id) < ($4::bigint, $5::bigint)") != std::string::npos, s.sql);
-    CHECK_MSG(s.sql.find("ORDER BY updated_at_ms DESC, order_id DESC LIMIT $6::bigint") != std::string::npos, s.sql);
+    CHECK_MSG(s.sql.find("(updated_at_us, order_id) < ($4::bigint, $5::bigint)") != std::string::npos, s.sql);
+    CHECK_MSG(s.sql.find("ORDER BY updated_at_us DESC, order_id DESC LIMIT $6::bigint") != std::string::npos, s.sql);
     CHECK_MSG(s.sql.find("OFFSET") == std::string::npos, s.sql);
     CHECK(s.params[5] == "32"); // limit + 1: one row more tells whether a next page exists
 
@@ -120,7 +120,7 @@ TEST(history_statements_carry_values_as_parameters_only)
     fr.limit = 2;
     s = pageStatement(fr);
     CHECK_MSG(s.sql.find("FROM gateway_fills_v1 WHERE user_id = $1::bigint AND order_id = $2::bigint AND "
-        "(executed_at_ms, trade_id, order_id) < ($3::bigint, $4::bigint, $5::bigint) ORDER BY executed_at_ms DESC, "
+        "(executed_at_us, trade_id, order_id) < ($3::bigint, $4::bigint, $5::bigint) ORDER BY executed_at_us DESC, "
         "trade_id DESC, order_id DESC LIMIT $6::bigint") != std::string::npos, s.sql);
     CHECK(s.params == std::vector<std::string>({ "7", "555", "10", "20", "30", "3" }));
 
@@ -169,7 +169,7 @@ TEST(history_row_json)
         R"("remainingQuantity":"0","status":"FILLED","reason":null,"meReason":null,"meOrderId":"55",)"
         R"("hold":{"assetId":"2","amount":"100","remaining":"0"},"createdAt":1800000000000,"updatedAt":1800000000500})",
         json);
-    CHECK(1'800'000'000'500 == key.a && 900 == key.b);
+    CHECK(1'800'000'000'500'999 == key.a && 900 == key.b); // the keyset stays in microseconds
     Row r = orderRow();
     r[1] = "11111111-2222-4333-8444-555555555555";
     r[6] = "10000000000";
@@ -193,23 +193,23 @@ TEST(history_row_json)
     problem.clear();
     r = orderRow();
     r[19] = "12.5";
-    CHECK_MSG(!orderJson(r, json, key, problem) && problem == "column updated_at_ms is not an integer (row order_id 900)",
+    CHECK_MSG(!orderJson(r, json, key, problem) && problem == "column updated_at_us is not an integer (row order_id 900)",
         problem);
     problem.clear();
     r = orderRow();
     r.pop_back();
-    CHECK_MSG(!orderJson(r, json, key, problem) && problem == "column updated_at_ms is missing (row order_id 900)", problem);
+    CHECK_MSG(!orderJson(r, json, key, problem) && problem == "column updated_at_us is missing (row order_id 900)", problem);
     problem.clear();
     r = orderRow();
     r[0] = std::nullopt;
     CHECK_MSG(!orderJson(r, json, key, problem) && problem == "column order_id is NULL (row order_id NULL)", problem);
     problem.clear();
 
-    const Row fill = { "77", "900", "1", "SELL", "10000000000", "50000000", "t", "1800000000600" };
+    const Row fill = { "77", "900", "1", "SELL", "10000000000", "50000000", "t", "1800000000600456" };
     CHECK_MSG(fillJson(fill, json, key, problem), problem);
     CHECK_MSG(json == R"({"tradeId":"77","orderId":"900","marketId":"1","side":"SELL","price":"100","quantity":"0.5",)"
         R"("maker":true,"executedAt":1800000000600})", json);
-    CHECK(1'800'000'000'600 == key.a && 77 == key.b && 900 == key.c);
+    CHECK(1'800'000'000'600'456 == key.a && 77 == key.b && 900 == key.c);
     Row bad = fill;
     bad[6] = "maybe";
     CHECK_MSG(!fillJson(bad, json, key, problem) &&
@@ -228,8 +228,8 @@ TEST(history_movements_statement_cursor_and_item)
     r.after = Key{ 123456789, 0, 0 };
     r.limit = 31;
     Statement s = pageStatement(r);
-    CHECK_MSG(s.sql == "SELECT journal_seq, leg_no, log_position, kind, asset_id, delta, balance_after, at_ms, trade_id, "
-        "market_id FROM gateway_balance_movements_v1 WHERE user_id = $1::bigint AND asset_id = $2::integer AND "
+    CHECK_MSG(s.sql == "SELECT journal_seq, leg_no, log_position, kind, asset_id, delta, balance_after, at_us, trade_id, "
+        "market_id FROM gateway_balance_movements_v2 WHERE user_id = $1::bigint AND asset_id = $2::integer AND "
         "(journal_seq, leg_no) < ($3::bigint, $4::integer) ORDER BY journal_seq DESC, leg_no DESC LIMIT $5::bigint", s.sql);
     CHECK(s.params == std::vector<std::string>({ "987654321", "0", "123456789", "0", "32" }));
     PageRequest any;
@@ -263,7 +263,7 @@ TEST(history_movements_statement_cursor_and_item)
     std::string json;
     std::string problem;
     Key key;
-    const Row settle = { "4", "1", "400", "settle", "0", "-20000000000", "80000000000", "1200", "77", "1" };
+    const Row settle = { "4", "1", "400", "settle", "0", "-20000000000", "80000000000", "1200999", "77", "1" };
     CHECK_MSG(movementJson(settle, codes, json, key, problem), problem);
     CHECK_MSG(json == R"({"journalSeq":4,"legNo":1,"logPosition":400,"kind":"settle","assetId":"0","asset":"USD",)"
         R"("delta":"-200","balanceAfter":"800","at":1200,"tradeId":"77","marketId":"1"})", json);

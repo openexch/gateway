@@ -208,7 +208,7 @@ private:
 };
 
 // The 22 / 25 root fields the library's BookFrame does not carry, read at their schema offsets from a frame the codec
-// accepted (order schema v12: marketId 0, timestamp 4, bidVersion 12, askVersion 20, bookVersion 28).
+// accepted (order schema v13: marketId 0, sentAtUs 4, bidVersion 12, askVersion 20, bookVersion 28).
 BookStamps readBookStamps(const std::uint8_t *payload, std::size_t length) noexcept;
 
 }}}

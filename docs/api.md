@@ -20,7 +20,9 @@ on the admin bind lists every setting in force with its source. The values in th
 - **Ids** (`orderId`, `marketId`, `assetId`, `userId`, `tradeId`, `meOrderId`) are decimal strings of integers, with no
   sign and no leading zero.
 - **Times** (`acceptedAt`, `createdAt`, `updatedAt`, `executedAt`, `expiresAt`) are JSON integers, epoch milliseconds of
-  the core's cluster time.
+  the core's cluster time. The engines keep their cluster time in epoch microseconds; the gateway answers
+  floor(microseconds / 1000), and a sent `expiresAt` (milliseconds, at most 9223372036854775) reaches the core times
+  1000.
 - **Sequence numbers and log positions** (`eventSeq`, `asOf.logPosition`) are JSON integers.
 - **Strict input.** A body field, query parameter or client frame key that the route does not name is refused with
   400 `VALIDATION`, naming it. An old client's `orderType` is never silently ignored.

@@ -59,7 +59,7 @@ BookStamps readBookStamps(const std::uint8_t *payload, std::size_t length) noexc
         return s;
     }
     const std::uint8_t *block = payload + codec::MESSAGE_HEADER_LENGTH;
-    s.timestampMs = readI64(block + 4);
+    s.sentAtUs = readI64(block + 4);
     s.bidVersion = readI64(block + 12);
     s.askVersion = readI64(block + 20);
     return s;
@@ -242,7 +242,7 @@ void BookCore::onBookFrame(const fwd::BookFrame &f, const std::uint8_t *payload,
             m.status.lastBookFrameNs = nowNs;
             m.stamps = readBookStamps(payload, length);
             emit(id, make(renderBookSnapshot(id, &m_stitcher.ladder(id), m_stitcher.ladder(id).version(),
-                m.stamps.timestampMs, false), FrameType::BOOK_SNAPSHOT));
+                m.stamps.sentAtUs, false), FrameType::BOOK_SNAPSHOT));
             m.sent = Sent::FRESH;
             return;
         case fwd::LadderOutcome::DELTA_APPLIED:
@@ -279,7 +279,7 @@ Frame BookCore::snapshotFrame(int id, std::int64_t nowNs, Sent *kind) const
     {
         *kind = fresh ? Sent::FRESH : levels ? Sent::STALE_LEVELS : Sent::STALE_EMPTY;
     }
-    return make(renderBookSnapshot(id, levels ? &l : nullptr, l.version(), m.stamps.timestampMs, !fresh),
+    return make(renderBookSnapshot(id, levels ? &l : nullptr, l.version(), m.stamps.sentAtUs, !fresh),
         FrameType::BOOK_SNAPSHOT);
 }
 
@@ -288,7 +288,7 @@ void BookCore::emitStale(int id, std::int64_t nowNs)
     Market &m = market(id);
     const fwd::BookLadder &l = m_stitcher.ladder(id);
     const bool levels = fwd::LadderState::OK == l.state();
-    emit(id, make(renderBookSnapshot(id, levels ? &l : nullptr, l.version(), m.stamps.timestampMs, true),
+    emit(id, make(renderBookSnapshot(id, levels ? &l : nullptr, l.version(), m.stamps.sentAtUs, true),
         FrameType::BOOK_SNAPSHOT));
     m.sent = levels ? Sent::STALE_LEVELS : Sent::STALE_EMPTY;
     (void)nowNs;

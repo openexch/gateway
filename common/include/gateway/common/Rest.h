@@ -30,6 +30,24 @@ namespace money = wire::money;
 
 inline constexpr std::int64_t SCALE = 100'000'000; // 10^8: the money scale on the wire
 
+// Times. The engines carry every cluster time in epoch microseconds (money schema 11, the order journal 2, the ME
+// journal 2); the API keeps epoch milliseconds (docs/api.md). The edge converts, and nothing else does: apiMillis is
+// floor(us / 1000) for the JSON a client reads, and microsOfApiMillis is the inverse for a time a client sends (GTD
+// expiresAt), nullopt when ms is not above 0 or ms x 1000 does not fit an int64.
+inline constexpr std::int64_t MICROS_PER_MILLI = 1000;
+inline constexpr std::int64_t apiMillis(std::int64_t us) noexcept
+{
+    return us >= 0 ? us / MICROS_PER_MILLI : -((-(us + 1)) / MICROS_PER_MILLI) - 1;
+}
+inline constexpr std::optional<std::int64_t> microsOfApiMillis(std::int64_t ms) noexcept
+{
+    if (ms <= 0 || ms > INT64_MAX / MICROS_PER_MILLI)
+    {
+        return std::nullopt;
+    }
+    return ms * MICROS_PER_MILLI;
+}
+
 std::optional<std::int64_t> parseMoney(std::string_view text);
 std::string formatMoney(std::int64_t units);
 
