@@ -303,6 +303,46 @@ TEST(session_504_and_the_late_reply)
     CHECK(0 == rig.session.timeoutStreak());
 }
 
+// ---- snapshot attribution
+
+// RequestOrderSnapshot A (user 1) times out; B (user 2) is offered; A's late 106 frames arrive while B is in flight,
+// then B's. Every 106 and its End belong to the request their correlation id names: A's are dropped and counted, B's
+// reply holds user 2's order only (one user's open orders never reach another user's snapshot).
+TEST(session_late_snapshot_batch_never_reaches_another_query)
+{
+    gs::SessionSettings settings = sessionSettings();
+    settings.requestTimeoutMs = 400;
+    Rig rig(settings);
+    rig.connect();
+    const std::uint64_t lateBefore = rig.session.counters().lateReplies;
+    rig.muted = true;
+    const gs::SubmitResult a = rig.session.submit(gs::Command{ wire::RequestOrderSnapshot{ 0, 1, 0 } });
+    CHECK(a.accepted);
+    rig.cycle(450);
+    CHECK(nullptr != rig.outcomeOf(a.ticket) && gs::OutcomeKind::OUTCOME_UNKNOWN == rig.outcomeOf(a.ticket)->kind);
+    const gs::SubmitResult b = rig.session.submit(gs::Command{ wire::RequestOrderSnapshot{ 0, 2, 0 } });
+    CHECK(b.accepted);
+    rig.cycle(2); // B is offered; its reply is held behind A's
+    rig.releaseHeld();
+    rig.muted = false;
+    rig.cycle(10);
+    const gs::Outcome *o = rig.outcomeOf(b.ticket);
+    CHECK(nullptr != o && gs::OutcomeKind::REPLY == o->kind);
+    const auto *page = nullptr == o ? nullptr : std::get_if<gs::SnapshotReply>(&o->reply);
+    CHECK(nullptr != page);
+    if (nullptr != page)
+    {
+        CHECK_MSG(1 == page->entries.size(), "B's snapshot holds " + std::to_string(page->entries.size()) + " rows");
+        for (const wire::OrderSnapshotEntry &e : page->entries)
+        {
+            CHECK_MSG(2 == e.userId && 7002 == e.orderId,
+                "user " + std::to_string(e.userId) + "'s order " + std::to_string(e.orderId) + " in user 2's snapshot");
+        }
+    }
+    CHECK_MSG(rig.session.counters().lateReplies - lateBefore == 2,
+        "late frames counted: " + std::to_string(rig.session.counters().lateReplies - lateBefore)); // A's 106 and End
+}
+
 // ---- query budget
 
 TEST(session_query_budget)

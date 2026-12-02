@@ -50,8 +50,10 @@
 //
 // Queries (53, 54, 55, 56) take a token of the session's query bucket (queryRateCount per queryRatePeriodMs, burst
 // queryBurst) before their offer and wait for one in submission order; commands never wait behind a query.
-// RequestOrderSnapshot replies (106) carry no correlation id, so one 53 is in flight at a time and its frames are taken
-// only from the leadership term it was offered in.
+// RequestOrderSnapshot replies (106, money schema 11) carry the request's correlation id, like the OrderSnapshotEnd: every
+// batch and its entries go to the request that id names, and only from the leadership term it was offered in; a batch
+// for an id the table no longer holds (a query that timed out) is dropped and counted as a late reply, never added to
+// another query. One 53 is in flight at a time (pacing: a user's pages are asked one after the other).
 //
 // Config. After every registration, and after every ConfigApplied newer than the report held, the session reads
 // CoreConfigReport (56, through the query bucket) into its ConfigCache; AdmissionState frames move the gate states in
@@ -557,7 +559,7 @@ private:
             {
                 if (wire::tid::REQUEST_ORDER_SNAPSHOT == e.templateId && 0 != m_snapshotSeq)
                 {
-                    ++it; // one 53 in flight at a time: its frames carry no correlation id
+                    ++it; // one 53 in flight at a time (pacing; its frames are matched by correlation id)
                     continue;
                 }
                 if (queriesWait)
@@ -907,16 +909,17 @@ private:
         complete(it, OutcomeKind::REPLY, Reply{ reject }, m_client.nanoTime());
     }
 
-    void onOrderSnapshotBatch(std::uint16_t) override
+    void onOrderSnapshotBatch(std::int64_t correlationId, std::uint16_t) override
     {
-        m_snapshotFrameOk = false;
-        if (0 == m_snapshotSeq || nullptr == m_message)
+        m_snapshotFrameSeq = 0;
+        auto found = m_byCorrelation.find(correlationId);
+        auto it = found == m_byCorrelation.end() ? m_entries.end() : m_entries.find(found->second);
+        if (it == m_entries.end() || wire::tid::REQUEST_ORDER_SNAPSHOT != it->second.templateId)
         {
-            m_counters.lateReplies++;
+            m_counters.lateReplies++; // no query of ours holds this id (it timed out): never another query's rows
             return;
         }
-        auto it = m_entries.find(m_snapshotSeq);
-        if (it == m_entries.end() || m_message->leadershipTermId != it->second.offeredTerm)
+        if (nullptr != m_message && m_message->leadershipTermId != it->second.offeredTerm)
         {
             m_counters.staleTermFrames++; // rule S: a frame of another term is not this request's
             return;
@@ -925,17 +928,20 @@ private:
         {
             it->second.partial = SnapshotReply{};
         }
-        m_snapshotFrameOk = true;
+        m_snapshotFrameSeq = it->first;
     }
 
     void onOrderSnapshotEntry(const wire::OrderSnapshotEntry &entry) override
     {
-        if (!m_snapshotFrameOk)
+        if (0 == m_snapshotFrameSeq)
         {
             return;
         }
-        auto it = m_entries.find(m_snapshotSeq);
-        std::get<SnapshotReply>(it->second.partial).entries.push_back(entry);
+        auto it = m_entries.find(m_snapshotFrameSeq);
+        if (it != m_entries.end() && std::holds_alternative<SnapshotReply>(it->second.partial))
+        {
+            std::get<SnapshotReply>(it->second.partial).entries.push_back(entry);
+        }
     }
 
     void onOrderSnapshotEnd(const wire::OrderSnapshotEnd &end) override
@@ -1112,8 +1118,8 @@ private:
     std::unordered_map<std::int64_t, std::uint64_t> m_byCorrelation;
     std::uint64_t m_nextTicket = 0;
     std::int64_t m_nextCorrelationId;
-    std::uint64_t m_snapshotSeq = 0;   // the RequestOrderSnapshot in flight, 0 = none
-    bool m_snapshotFrameOk = false;
+    std::uint64_t m_snapshotSeq = 0;   // the RequestOrderSnapshot in flight (pacing), 0 = none
+    std::uint64_t m_snapshotFrameSeq = 0; // the request the 106 being decoded belongs to, 0 = none (dropped)
     std::uint64_t m_configReadTicket = 0;
     bool m_configRereadWanted = false;
 

@@ -88,7 +88,7 @@ struct CallCounter : ReplyHandler
     void onOrderEventsPage(std::int64_t, std::uint16_t) override { calls++; }
     void onPageEvent(std::int64_t, const OrderEvent &) override { calls++; }
     void onOrderEventsEnd(const OrderEventsEnd &) override { calls++; }
-    void onOrderSnapshotBatch(std::uint16_t) override { calls++; }
+    void onOrderSnapshotBatch(std::int64_t, std::uint16_t) override { calls++; }
     void onOrderSnapshotEntry(const OrderSnapshotEntry &) override { calls++; }
     void onOrderSnapshotEnd(const OrderSnapshotEnd &) override { calls++; }
     void onUserBalances(const UserBalancesHead &) override { calls++; }

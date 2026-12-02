@@ -358,6 +358,9 @@ public:
             std::to_string(m_stats.backfills.load()));
         line("counter", "stale_balance_lines_total", "Balance lines discarded because a balance read was in flight.",
             std::to_string(m_stats.staleBalanceLines.load()));
+        line("counter", "foreign_snapshot_rows_total",
+            "Snapshot rows of another user dropped from a user's snapshot (a misattributed reply; expected 0).",
+            std::to_string(m_stats.foreignSnapshotRows.load()));
         line("counter", "query_failures_total", "Stream queries that ended without a reply (asked again).",
             std::to_string(m_stats.queryFailures.load()));
         const st::EngineStats &e = m_engineStats;

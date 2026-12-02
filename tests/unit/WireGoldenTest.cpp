@@ -86,6 +86,7 @@ struct Recorder : ReplyHandler
     std::vector<std::pair<std::int64_t, OrderEvent>> pageEvents;
     OrderEventsEnd eventsEnd;
     std::uint16_t snapshotCount = 0xFFFF;
+    std::int64_t snapshotCorrelation = 0;
     std::vector<OrderSnapshotEntry> snapshot;
     OrderSnapshotEnd snapshotEnd;
     UserBalancesHead balancesHead;
@@ -119,7 +120,12 @@ struct Recorder : ReplyHandler
         pageEvents.emplace_back(c, m);
     }
     void onOrderEventsEnd(const OrderEventsEnd &m) override { calls.push_back("OrderEventsEnd"); eventsEnd = m; }
-    void onOrderSnapshotBatch(std::uint16_t n) override { calls.push_back("OrderSnapshotBatch"); snapshotCount = n; }
+    void onOrderSnapshotBatch(std::int64_t c, std::uint16_t n) override
+    {
+        calls.push_back("OrderSnapshotBatch");
+        snapshotCorrelation = c;
+        snapshotCount = n;
+    }
     void onOrderSnapshotEntry(const OrderSnapshotEntry &m) override
     {
         calls.push_back("OrderSnapshotEntry");
@@ -353,7 +359,7 @@ void replyCases()
     });
     replyCase(tid::ORDER_SNAPSHOT_BATCH, JAVA_ORDER_SNAPSHOT_BATCH,
         "OrderSnapshotBatch,OrderSnapshotEntry,OrderSnapshotEntry", [](const Recorder &r) {
-            bool ok = 2 == r.snapshotCount && 2 == r.snapshot.size();
+            bool ok = 2 == r.snapshotCount && 2 == r.snapshot.size() && v(106, 0, 1) == r.snapshotCorrelation;
             for (int e = 0; ok && e < 2; ++e)
             {
                 ok = r.snapshot[e] == expectedSnapshotEntry(e);

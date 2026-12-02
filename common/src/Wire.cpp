@@ -380,7 +380,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
         {
             money::OrderSnapshotBatch d(buffer, offset, length, block, version);
             money::OrderSnapshotBatch::Orders &orders = d.orders();
-            h.onOrderSnapshotBatch(static_cast<std::uint16_t>(orders.count()));
+            h.onOrderSnapshotBatch(d.correlationId(), static_cast<std::uint16_t>(orders.count()));
             while (orders.hasNext())
             {
                 money::OrderSnapshotBatch::Orders &o = orders.next();

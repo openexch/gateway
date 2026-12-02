@@ -36,6 +36,7 @@
 #include "com_openexchange_core_infrastructure_generated/OrderAck.h"
 #include "com_openexchange_core_infrastructure_generated/OrderFault.h"
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
+#include "com_openexchange_core_infrastructure_generated/OrderSnapshotBatch.h"
 #include "com_openexchange_core_infrastructure_generated/OrderSnapshotEnd.h"
 #include "com_openexchange_core_infrastructure_generated/RegisterSession.h"
 #include "com_openexchange_core_infrastructure_generated/RequestCoreConfig.h"
@@ -257,6 +258,31 @@ public:
             .correlationId(correlationId).userId(userId).known(money::BoolFlag::TRUE).asOfLogPosition(logPosition);
         u.balancesCount(1).next().assetId(0).available(1000).locked(0);
         b.resize(money::MessageHeader::encodedLength() + u.encodedLength());
+        return b;
+    }
+
+    // one OrderSnapshotBatch (106) with one open order of `userId`, for the RequestOrderSnapshot `correlationId`
+    std::vector<std::uint8_t> snapshotBatch(std::int64_t correlationId, std::int64_t userId, std::int64_t orderId)
+    {
+        std::vector<std::uint8_t> b(512, 0);
+        money::OrderSnapshotBatch m;
+        m.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).correlationId(correlationId);
+        m.ordersCount(1).next().orderId(orderId).userId(userId).marketId(1).status(money::OrderStatus::NEW)
+            .side(money::Side::BUY).orderType(money::OrderType::LIMIT).timeInForce(money::TimeInForce::GTC).price(100)
+            .quantity(10).filledQty(0).remainingQty(10).stopPrice(0).displayQty(0).expiresAtUs(0).holdAssetId(0)
+            .holdAmount(1000).clientOrderIdHigh(0).clientOrderIdLow(0).meOrderId(0).trailingArm(0).hiddenQty(0)
+            .sliceSeq(0).budget(0).createdAtUs(1).updatedAtUs(1).cumQuoteQty(0);
+        b.resize(money::MessageHeader::encodedLength() + m.encodedLength());
+        return b;
+    }
+
+    std::vector<std::uint8_t> snapshotEnd(std::int64_t correlationId, std::int32_t entryCount)
+    {
+        std::vector<std::uint8_t> b(64, 0);
+        money::OrderSnapshotEnd m;
+        m.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
+            .correlationId(correlationId).entryCount(entryCount).nextOrderId(0).asOfLogPosition(logPosition);
+        b.resize(money::MessageHeader::encodedLength() + m.encodedLength());
         return b;
     }
 
@@ -493,6 +519,18 @@ private:
             if (answerQueries)
             {
                 push(configReport(decodeAs<money::RequestCoreConfig>(o.bytes).correlationId()), replyDelay());
+            }
+            return;
+        }
+        if (53 == t)
+        {
+            // one open order of the asking user (order id 7000 + userId) per snapshot
+            queryTimesNs.push_back(fake.now);
+            auto q = decodeAs<money::RequestOrderSnapshot>(o.bytes);
+            if (answerQueries)
+            {
+                push(snapshotBatch(q.correlationId(), q.userId(), 7000 + q.userId()), replyDelay());
+                push(snapshotEnd(q.correlationId(), 1), replyDelay());
             }
             return;
         }

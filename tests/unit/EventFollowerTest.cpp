@@ -107,7 +107,8 @@ public:
         pageTickets.erase(it);
         const auto *page = std::get_if<gs::SnapshotReply>(&o.reply);
         CHECK(nullptr != page);
-        if (nullptr != page && !stitch.addPage(*page))
+        std::uint64_t foreign = 0;
+        if (nullptr != page && !stitch.addPage(*page, stitchUser, foreign))
         {
             askPage();
         }

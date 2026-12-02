@@ -57,6 +57,7 @@ struct FakeCore
     std::map<std::pair<std::int64_t, std::int32_t>, std::int64_t> available;
     std::vector<session::Command> seen;
     int pageSize = 2;
+    std::int64_t foreignRowUser = 0; // non-zero: every snapshot page also carries an order of this user (a defect)
     std::atomic<int> applied{ 0 };
     std::function<std::optional<session::Outcome>(const session::Command &)> hook;
 
@@ -163,6 +164,21 @@ struct FakeCore
                 e.holdAmount = 5;
                 page.entries.push_back(e);
                 last = id;
+            }
+            if (0 != foreignRowUser)
+            {
+                wire::OrderSnapshotEntry f;
+                f.orderId = 999'999;
+                f.userId = foreignRowUser;
+                f.marketId = 1;
+                f.status = money::OrderStatus::NEW;
+                f.side = money::Side::BUY;
+                f.orderType = money::OrderType::LIMIT;
+                f.timeInForce = money::TimeInForce::GTC;
+                f.price = FP;
+                f.quantity = FP;
+                f.remainingQty = FP;
+                page.entries.push_back(f);
             }
             page.end.entryCount = static_cast<std::int32_t>(page.entries.size());
             page.end.nextOrderId = more ? last : 0;
@@ -825,6 +841,18 @@ TEST(routes_open_orders_pages_and_read_cache)
     CHECK_MSG(400 == r.status, what(r));
     r = rig.call("GET", "/api/v2/orders?userId=8", "", as(7));
     CHECK_MSG(400 == r.status && r.body.find("userId") != std::string::npos, what(r));
+}
+
+// A snapshot page that carries another user's order (a misattributed core reply) never shows it to the caller.
+TEST(routes_open_orders_drop_foreign_rows)
+{
+    Rig rig;
+    rig.core.foreignRowUser = 8; // set before the server threads start
+    rig.start();
+    CHECK(201 == rig.call("POST", "/api/v2/orders", LIMIT_BUY, as(7, KEY_A)).status);
+    const HttpResult r = rig.call("GET", "/api/v2/orders", "", as(7));
+    CHECK_MSG(200 == r.status && 1 == body(r).at("orders").as_array().size(), what(r));
+    CHECK_MSG(r.body.find("999999") == std::string::npos, what(r));
 }
 
 TEST(routes_bulk_cancel)

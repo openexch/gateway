@@ -510,7 +510,7 @@ public:
     virtual void onOrderEventsPage(std::int64_t /*correlationId*/, std::uint16_t /*eventCount*/) {} // 115
     virtual void onPageEvent(std::int64_t /*correlationId*/, const OrderEvent &) {} // each entry of 115
     virtual void onOrderEventsEnd(const OrderEventsEnd &) {}
-    virtual void onOrderSnapshotBatch(std::uint16_t /*entryCount*/) {}        // 106, before its entries
+    virtual void onOrderSnapshotBatch(std::int64_t /*correlationId*/, std::uint16_t /*entryCount*/) {} // 106, before its entries
     virtual void onOrderSnapshotEntry(const OrderSnapshotEntry &) {}
     virtual void onOrderSnapshotEnd(const OrderSnapshotEnd &) {}
     virtual void onUserBalances(const UserBalancesHead &) {}

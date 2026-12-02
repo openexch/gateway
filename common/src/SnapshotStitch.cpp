@@ -28,10 +28,15 @@ void SnapshotStitch::reset()
     m_pagesDone = false;
 }
 
-bool SnapshotStitch::addPage(const session::SnapshotReply &r)
+bool SnapshotStitch::addPage(const session::SnapshotReply &r, std::int64_t userId, std::uint64_t &foreignRows)
 {
     for (const wire::OrderSnapshotEntry &e : r.entries)
     {
+        if (e.userId != userId)
+        {
+            foreignRows++; // the core scopes the query to the user: a foreign row is a defect, never shown
+            continue;
+        }
         m_pages[e.orderId] = StitchRow{ e };
     }
 #ifdef GW_NC_SINGLE_PAGE_ASOF

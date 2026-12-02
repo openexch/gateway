@@ -834,3 +834,32 @@ TEST(stream_frame_times_are_microseconds)
     CHECK_MSG(fillUs > createUs && fillUs == updated && fillUs == executed,
         std::to_string(updated) + " " + std::to_string(executed));
 }
+
+// Defense in depth: a snapshot page that carries another user's order (a misattributed core reply) never puts that
+// order in this user's snapshot frame or open-order cache; the row is dropped and counted.
+TEST(stream_snapshot_drops_foreign_rows)
+{
+    Rig rig;
+    rig.start();
+    const std::int64_t user = 92;
+    rig.fake.create(user, 10 * SCALE);
+    rig.fake.foreignRowUser = 93;
+    const std::size_t c = rig.connect(user, ch::ORDERS);
+    rig.step(6);
+    bool sawSnapshot = false;
+    for (const std::string &text : rig.clients[c].out->frames)
+    {
+        const json::object f = json::parse(text).as_object();
+        if ("snapshot" == f.at("type").as_string() && "orders" == f.at("channel").as_string())
+        {
+            sawSnapshot = true;
+            for (const json::value &v : f.at("orders").as_array())
+            {
+                CHECK_MSG("999999" != v.at("orderId").as_string(), "another user's order in the snapshot: " + text);
+            }
+            CHECK_MSG(1 == f.at("orders").as_array().size(), text);
+        }
+    }
+    CHECK(sawSnapshot);
+    CHECK_MSG(rig.stats().foreignSnapshotRows.load() > 0, "the foreign row was not counted");
+}

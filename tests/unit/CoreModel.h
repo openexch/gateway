@@ -196,6 +196,22 @@ public:
                 r.entries.push_back(entryOf(e));
                 last = id;
             }
+            if (0 != foreignRowUser)
+            {
+                // a misattributed reply (a defect upstream of the stream): a row of another user in this page
+                wire::OrderSnapshotEntry f;
+                f.orderId = 999'999;
+                f.userId = foreignRowUser;
+                f.marketId = 1;
+                f.status = money::OrderStatus::NEW;
+                f.side = money::Side::BUY;
+                f.orderType = money::OrderType::LIMIT;
+                f.timeInForce = money::TimeInForce::GTC;
+                f.price = 100 * SCALE;
+                f.quantity = SCALE;
+                f.remainingQty = SCALE;
+                r.entries.push_back(f);
+            }
             r.end.entryCount = static_cast<std::int32_t>(r.entries.size());
             r.end.nextOrderId = more ? last : 0;
             r.end.asOfLogPosition = position;
@@ -346,6 +362,7 @@ public:
     std::int64_t seq = 0;
     std::int64_t ringCapacity = 1 << 20;
     int pageSize = 3;
+    std::int64_t foreignRowUser = 0; // non-zero: every snapshot page also carries an order of this user
     bool dropLive = false;
     bool dropBalances = false;
     std::vector<wire::OrderEvent> events;
