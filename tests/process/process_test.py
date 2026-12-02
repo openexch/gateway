@@ -479,7 +479,19 @@ def case_duty_stall(ctx, role):
     proc = ctx.start([binary], env, f"duty-stall-{role}.log")
     check(wait_for_line(proc, "Aeron client connected", 20), f"did not start:\n{text_of(proc)}")
     port = admin_port(env)
-    check(http(port, "/health")[0] == 200, "/health before the stall")
+    # "Aeron client connected" comes before the process is healthy: wait for /health 200 (bounded) before the stall
+    last = None
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and proc.poll() is None:
+        try:
+            last = http(port, "/health")
+            if last[0] == 200:
+                break
+        except (urllib.error.URLError, ConnectionError, OSError) as e:
+            last = (None, str(e))
+        time.sleep(0.05)
+    check(last is not None and last[0] == 200,
+          f"/health before the stall: not 200 within 10 s (last {last}, exit {proc.poll()}):\n{text_of(proc)}")
     time.sleep(0.3)
     stalled_at = time.monotonic()
     proc.send_signal(signal.SIGUSR2)
