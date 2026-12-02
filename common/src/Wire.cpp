@@ -57,7 +57,7 @@ static_assert(MONEY_SCHEMA_VERSION == GW_MONEY_SCHEMA_VERSION,
 
 namespace {
 
-// GateReasons: one choice per GateReason value, bits 0..8 in money schema v10.
+// GateReasons: one choice per GateReason value, bits 0..8 in money schema v11.
 constexpr std::uint32_t GATE_REASONS_BITS = (1u << 9) - 1;
 
 struct Layout
@@ -70,7 +70,7 @@ struct Layout
     const char *groupName[2];
 };
 
-// The templates this build decodes, with the lengths of money schema v10 (from the exported codecs).
+// The templates this build decodes, with the lengths of money schema v11 (from the exported codecs).
 const Layout DECODED[] = {
     { tid::BALANCE_UPDATE, "BalanceUpdate", money::BalanceUpdate::sbeBlockLength(), 0, {}, {} },
     { tid::WITHDRAW_REJECT, "WithdrawReject", money::WithdrawReject::sbeBlockLength(), 0, {}, {} },
@@ -223,9 +223,13 @@ OrderEvent eventOf(D &d)
     e.holdRemaining = d.holdRemaining();
     e.clientOrderIdHigh = d.clientOrderIdHigh();
     e.clientOrderIdLow = d.clientOrderIdLow();
-    e.createdAtMs = d.createdAtMs();
-    e.updatedAtMs = d.updatedAtMs();
+    e.createdAtUs = d.createdAtUs();
+    e.updatedAtUs = d.updatedAtUs();
     e.meReason = d.meReason();
+    e.liquidity = enumOf<money::Liquidity>(d.liquidityRaw(), "liquidity");
+    e.cumQuoteQty = d.cumQuoteQty();
+    e.replaceClientOrderIdHigh = d.replaceClientOrderIdHigh();
+    e.replaceClientOrderIdLow = d.replaceClientOrderIdLow();
     return e;
 }
 
@@ -273,7 +277,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.gateState = enumOf<money::GateState>(d.gateStateRaw(), "gateState");
             m.gateReason = enumOf<money::GateReason>(d.gateReasonRaw(), "gateReason");
             m.circuitBreaker = flagOf(d.circuitBreakerRaw(), "circuitBreaker");
-            m.atMs = d.atMs();
+            m.atUs = d.atUs();
             m.logPosition = d.logPosition();
             m.gateReasons = gateReasonsOf(d.gateReasons().rawValue(), "gateReasons");
             h.onAdmissionState(m);
@@ -304,8 +308,11 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.duplicate = flagOf(d.duplicateRaw(), "duplicate");
             m.holdAssetId = d.holdAssetId();
             m.holdAmount = d.holdAmount();
-            m.acceptedAtMs = d.acceptedAtMs();
+            m.acceptedAtUs = d.acceptedAtUs();
             m.eventSeq = d.eventSeq();
+            m.filledQty = d.filledQty();
+            m.remainingQty = d.remainingQty();
+            m.cumQuoteQty = d.cumQuoteQty();
             h.onOrderAck(m);
             return;
         }
@@ -323,7 +330,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.reason = enumOf<money::CoreRejectReason>(d.reasonRaw(), "reason");
             m.meReason = d.meReason();
             m.detail = d.detail();
-            m.rejectedAtMs = d.rejectedAtMs();
+            m.rejectedAtUs = d.rejectedAtUs();
             h.onOrderReject(m);
             return;
         }
@@ -373,7 +380,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
         {
             money::OrderSnapshotBatch d(buffer, offset, length, block, version);
             money::OrderSnapshotBatch::Orders &orders = d.orders();
-            h.onOrderSnapshotBatch(static_cast<std::uint16_t>(orders.count()));
+            h.onOrderSnapshotBatch(d.correlationId(), static_cast<std::uint16_t>(orders.count()));
             while (orders.hasNext())
             {
                 money::OrderSnapshotBatch::Orders &o = orders.next();
@@ -391,7 +398,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
                 m.remainingQty = o.remainingQty();
                 m.stopPrice = o.stopPrice();
                 m.displayQty = o.displayQty();
-                m.expiresAtMs = o.expiresAtMs();
+                m.expiresAtUs = o.expiresAtUs();
                 m.holdAssetId = o.holdAssetId();
                 m.holdAmount = o.holdAmount();
                 m.clientOrderIdHigh = o.clientOrderIdHigh();
@@ -401,8 +408,9 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
                 m.hiddenQty = o.hiddenQty();
                 m.sliceSeq = o.sliceSeq();
                 m.budget = o.budget();
-                m.createdAtMs = o.createdAtMs();
-                m.updatedAtMs = o.updatedAtMs();
+                m.createdAtUs = o.createdAtUs();
+                m.updatedAtUs = o.updatedAtUs();
+                m.cumQuoteQty = o.cumQuoteQty();
                 h.onOrderSnapshotEntry(m);
             }
             return;

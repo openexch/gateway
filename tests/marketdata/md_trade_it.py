@@ -50,7 +50,7 @@ import urllib.request
 SECRET = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 EPOCH_A = 7
 EPOCH_B = 8
-TS0 = 1_790_000_000_000
+TS0 = 1_790_000_000_000_000  # epoch microseconds: the ME journal's clusterTimeUs (journal schema 2)
 INTERVALS = (60, 300, 900, 3600, 14400, 86400)
 
 
@@ -189,10 +189,10 @@ class Ws:
         self.sock.close()
 
 
-# ---- journal records (schema 4, version 1): record 1 Trade (block 109) and record 2 Terminal (block 62)
+# ---- journal records (schema 4, version 2): record 1 Trade (block 109) and record 2 Terminal (block 62)
 
 def trade_frame(seq, epoch, trade_id, market, price, qty, taker_is_buy, ts, schema=4):
-    head = struct.pack("<HHHH", 109, 1, schema, 1)
+    head = struct.pack("<HHHH", 109, 1, schema, 2)
     block = struct.pack("<qqqqi", seq, epoch, 64 * seq, trade_id, market)
     block += struct.pack("<qqqq", 900001, 900002, 900003, 900004)  # the parties: marker values, never read
     block += struct.pack("<qqBq", price, qty, 1 if taker_is_buy else 0, ts)
@@ -202,7 +202,7 @@ def trade_frame(seq, epoch, trade_id, market, price, qty, taker_is_buy, ts, sche
 
 
 def terminal_frame(seq, epoch):
-    head = struct.pack("<HHHH", 62, 2, 4, 1)
+    head = struct.pack("<HHHH", 62, 2, 4, 2)
     block = struct.pack("<qqqqqiBqqB", seq, epoch, 64 * seq, 900007, 900008, 1, 3, TS0, 900009, 0)
     block += b"\x00" * (62 - len(block))
     return head + block[:62]
@@ -219,7 +219,7 @@ class Journal:
     def trade(self, seq, epoch, trade_id, market=1, schema=4):
         price = 100_000_000 * (40_000 + (seq * 37) % 900)
         qty = 1_000_000 * (1 + (seq * 13) % 500)
-        ts = self.ts0 + seq * 7_000
+        ts = self.ts0 + seq * 7_000_000 + seq % 1000  # a sub-millisecond part the API keeps (epoch microseconds)
         buy = seq % 2 == 0
         if schema == 4:
             self.trades[seq] = (market, trade_id, price, qty, buy, ts)
@@ -232,7 +232,7 @@ def expected_candles(trades):
     for seq in sorted(trades):
         market, trade_id, price, qty, _, ts = trades[seq]
         for interval in INTERVALS:
-            width = interval * 1000
+            width = interval * 1_000_000
             key = (market, interval, ts // width * width)
             if key not in out:
                 out[key] = [price, price, price, price, 0, 0, 0, 0]
@@ -473,7 +473,7 @@ class Ctx:
 
     def stored(self):
         """md_trades as {trade_id: (market, price, qty, buy, ts, seq)}, failing on a trade id stored twice."""
-        rows = self.pg.md("SELECT market_id, trade_id, price, quantity, taker_is_buy::int, executed_at_ms, journal_seq "
+        rows = self.pg.md("SELECT market_id, trade_id, price, quantity, taker_is_buy::int, executed_at_us, journal_seq "
                           "FROM md_trades ORDER BY journal_seq")
         out = {}
         for line in filter(None, rows.splitlines()):
@@ -493,7 +493,7 @@ class Ctx:
         for tid in sorted(stored):
             if tid not in want:
                 raise Failure(f"duplicate trade {tid} (not in the journal's trade set)")
-        rows = self.pg.md("SELECT market_id, interval_s, bucket_start_ms, open, high, low, close, volume_base, "
+        rows = self.pg.md("SELECT market_id, interval_s, bucket_start_us, open, high, low, close, volume_base, "
                           "volume_quote, trade_count, last_trade_id FROM md_candles")
         got = {}
         for line in filter(None, rows.splitlines()):
@@ -728,14 +728,14 @@ def expected_tape(journal, market, last):
 
 def candles_json(journal, market, interval, limit):
     rows = sorted((k[2], v) for k, v in expected_candles(journal.trades).items() if k[0] == market and k[1] == interval)
-    return [{"time": b // 1000, "open": money(v[0]), "high": money(v[1]), "low": money(v[2]), "close": money(v[3]),
+    return [{"time": b, "open": money(v[0]), "high": money(v[1]), "low": money(v[2]), "close": money(v[3]),
              "volume": money(v[4]), "tradeCount": v[6]} for b, v in rows[-limit:]]
 
 
 def case_live(ctx):
     a = ctx.archive("a")
     # trades of the last hours, so the 24 h ticker (as of the wall clock) holds them
-    j = Journal(ts0=(int(time.time() * 1000) - 3 * 3_600_000) // 60_000 * 60_000)
+    j = Journal(ts0=(int(time.time() * 1000) - 3 * 3_600_000) // 60_000 * 60_000 * 1000)
     market_of = lambda seq: 1 + seq % 3  # noqa: E731
     append_records(a, j, 1, 120, EPOCH_A, market_of=market_of)
     origin = "https://ui.example.test"
@@ -790,6 +790,10 @@ def case_live(ctx):
         last1 = j.trades[max(seq for seq, v in j.trades.items() if v[0] == 1)]
         check(fresh[0]["marketId"] == 1 and fresh[0]["timestamp"] == last1[5] and fresh[0]["lastPrice"] == money(last1[2]),
               f"round {round_no}: TICKER_STATS {fresh[0]}")
+        # every trade's timestamp is the journal's clusterTimeUs as is: epoch microseconds, never rounded to ms
+        late = [t for t in fresh[3]["trades"] if t["timestamp"] != j.trades[t["journalSeq"]][5]]
+        check(not late and fresh[3]["trades"], f"round {round_no}: trade timestamps are not the journal's microseconds: "
+                                               f"{late}")
         # live trades: each once, none missing
         first_new = j.head + 1
         append_records(a, j, first_new, first_new + 59, EPOCH_A, market_of=market_of)

@@ -434,8 +434,8 @@ SEED = """
 UPDATE oe_projection_state SET epoch = 5, applied_seq = 2, applied_log_position = 640, applied_order_id = 10,
     head_seq = 2, beat_at = clock_timestamp(), halt_reason = 'GAP', halt_detail = 'test';
 INSERT INTO oe_order_events VALUES
-    (1, 10, 7, 'ACCEPTED', 'NEW', 320, 'NONE', 0, 0, 0, 0, 0, 0, 0, 100, 1000, decode(repeat('00', 216), 'hex')),
-    (2, 10, 7, 'FILL', 'FILLED', 640, 'TAKER', 1, 5, 99, 1001, 3, 100, 1, 0, 1001, decode(repeat('01', 216), 'hex'));
+    (1, 10, 7, 'ACCEPTED', 'NEW', 320, 'NONE', 0, 0, 0, 0, 0, 0, 0, 100, 1000, decode(repeat('00', 240), 'hex')),
+    (2, 10, 7, 'FILL', 'FILLED', 640, 'TAKER', 1, 5, 99, 1001, 3, 100, 1, 0, 1001, decode(repeat('01', 240), 'hex'));
 INSERT INTO oe_orders VALUES (10, 7, NULL, 1, 'BUY', 'LIMIT', 'GTC', 100, NULL, 1, 1, 0, 'FILLED', NULL, NULL, 77, 2,
     100, 0, 1000, 1001, 2, 640);
 INSERT INTO oe_fills VALUES (3, 10, 7, 1, 'BUY', 100, 1, false, 1001, 2, 640, 1, 5, 99, 1001);

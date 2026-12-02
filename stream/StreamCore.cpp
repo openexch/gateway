@@ -454,7 +454,13 @@ void StreamCore::startStitch(User &u)
 
 void StreamCore::onSnapshotPage(User &u, const session::SnapshotReply &r)
 {
-    if (!u.stitch.addPage(r))
+    std::uint64_t foreign = 0;
+    const bool last = u.stitch.addPage(r, u.id, foreign);
+    if (0 != foreign)
+    {
+        m_stats.foreignSnapshotRows.fetch_add(foreign, std::memory_order_relaxed);
+    }
+    if (!last)
     {
         queueWork(Work{ WorkKind::SNAPSHOT_PAGE, u.id, u.stitchGen }, true); // the user's next page before other users
         return;

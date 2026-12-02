@@ -13,10 +13,10 @@
 // PostgreSQL one). The gateway only reads these relations; the history projection creates and writes them.
 //
 // Read contract v1 (the DDL file is the reference):
-//   gateway_order_history_v1  the Order columns plus user_id; key (updated_at_ms, order_id), newest first
-//   gateway_fills_v1          the Fill columns plus user_id; key (executed_at_ms, trade_id, order_id), newest first
+//   gateway_order_history_v1  the Order columns plus user_id; key (updated_at_us, order_id), newest first
+//   gateway_fills_v1          the Fill columns plus user_id; key (executed_at_us, trade_id, order_id), newest first
 //   gateway_order_trail_v1    one row per journal record of an order (order_id, user_id, event_seq, event, status, the
-//                             core and matching-engine positions, the trade, hold_remaining, at_ms); key event_seq,
+//                             core and matching-engine positions, the trade, hold_remaining, at_us); key event_seq,
 //                             oldest first. Ordered by event_seq and by nothing else: a log position is not unique (the
 //                             FILL records of one trade batch share one)
 //   gateway_history_heartbeat_v1 (beat_at timestamptz, applied_order_id bigint, applied_event_seq bigint, epoch
@@ -30,10 +30,10 @@
 //                             exist and not be projected yet: GET /orders/{orderId} answers 503 (LAGGING), never 404
 //
 // Balance movements (GET /api/v2/balances/movements) are read from another database, the core money database, through
-// one relation of its own (the core projector's migration V002; sql/money_read_contract_v1.sql is the gateway's
+// one relation of its own (the core projector's migration V002; sql/money_read_contract_v2.sql is the gateway's
 // reference copy):
-//   gateway_balance_movements_v1  one row per balance-after leg of the money journal (user_id, journal_seq, leg_no,
-//                             log_position, kind, asset_id, delta, balance_after, at_ms, trade_id, market_id); key
+//   gateway_balance_movements_v2  one row per balance-after leg of the money journal (user_id, journal_seq, leg_no,
+//                             log_position, kind, asset_id, delta, balance_after, at_us, trade_id, market_id); key
 //                             (journal_seq, leg_no), newest first. Display only: nothing replays settlement from it
 // That database has no heartbeat relation, so a movements page carries no asOf and none of the heartbeat checks below
 // apply to it; the owner filter (user_id = the principal) is in its statement as in every other.
@@ -44,11 +44,11 @@
 // at most GATEWAY_HISTORY_MAX_AGE_MS when that is set (cause stale); the LAGGING rule of GET /orders/{orderId}; then
 // the rows, with asOf {ageMs, stale (ageMs above GATEWAY_HISTORY_STALE_MS), eventSeq (applied_event_seq)}.
 // Amounts are BIGINT integer units at the wire's scale 10^8, rendered as the REST decimal strings; enum columns hold
-// the core's names; times are BIGINT epoch milliseconds (core cluster time).
+// the core's names; times are BIGINT epoch microseconds (core cluster time), rendered as they are (the API's unit).
 //
 // Paging is keyset only: a page is the rows strictly below the cursor's key in the key order, LIMIT n + 1 to learn
 // whether another page exists. No offset, no total. Every row whose key does not change during a walk is returned
-// exactly once, whatever is inserted meanwhile. An order updated during a walk takes a newer key (updated_at_ms): one
+// exactly once, whatever is inserted meanwhile. An order updated during a walk takes a newer key (updated_at_us): one
 // the walk has already served is not served again, and one it has not reached yet moves above the cursor and is not
 // served by that walk at all (skipped, not met again); a walk that starts over from the top serves it. This follows
 // from the contract's key and is the documented behaviour of the orders route.
@@ -90,7 +90,7 @@ struct Filter
     std::int32_t assetId = -1;  // -1: any (movements; asset ids start at 0)
 };
 
-// orders: a = updated_at_ms, b = order_id; fills: a = executed_at_ms, b = trade_id, c = order_id; trail: a = event_seq,
+// orders: a = updated_at_us, b = order_id; fills: a = executed_at_us, b = trade_id, c = order_id; trail: a = event_seq,
 // b = order_id; movements: a = journal_seq, b = leg_no
 struct Key
 {
@@ -149,7 +149,7 @@ bool orderJson(const Row &row, std::string &json, Key &key, std::string &problem
 bool fillJson(const Row &row, std::string &json, Key &key, std::string &problem);
 // One trail row: eventSeq, event, status, coreLogPosition, me {epoch, egressSeq, journalSeq, at} (null when the record
 // has no matching-engine cause, me_epoch 0; egressSeq is the ME egress sequence the journal stores as me_log_position,
-// at its me_timestamp_ms), liquidity (null for NONE), tradeId, lastPrice, lastQty (all three null
+// at its me_timestamp_us), liquidity (null for NONE), tradeId, lastPrice, lastQty (all three null
 // when trade_id is 0), holdRemaining, at.
 bool trailJson(const Row &row, std::string &json, Key &key, std::string &problem);
 // One balance movement: journalSeq, legNo, logPosition, kind, assetId, asset (the code from `assetCodes`, null when the

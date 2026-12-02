@@ -797,3 +797,69 @@ TEST(stream_anonymous_slow_client_bound)
     CHECK_MSG(8 == rig.clients[user].orderFrames && 8 == rig.clients[user].count("election"),
         "the signed-in client got every frame: " + std::to_string(rig.clients[user].orderFrames) + " order frames");
 }
+
+// The time unit on the stream: an order frame's createdAt and updatedAt and a fill frame's executedAt are the core's
+// epoch microseconds as is (a value with a sub-millisecond part arrives whole, never rounded to milliseconds).
+TEST(stream_frame_times_are_microseconds)
+{
+    Rig rig;
+    rig.fake.timeBaseUs = 1'800'000'000'000'007;
+    rig.start();
+    const std::int64_t user = 91;
+    const std::size_t c = rig.connect(user, ch::ORDERS | ch::FILLS);
+    rig.step(4);
+    const std::int64_t o = rig.fake.create(user, 10 * SCALE);
+    rig.step(2);
+    rig.fake.fill(o, 4 * SCALE);
+    rig.step(2);
+    std::int64_t created = -1;
+    std::int64_t updated = -1;
+    std::int64_t executed = -1;
+    for (const std::string &text : rig.clients[c].out->frames)
+    {
+        const json::object f = json::parse(text).as_object();
+        if ("order" == f.at("type").as_string() && "FILL" == f.at("event").as_string())
+        {
+            created = f.at("order").at("createdAt").as_int64();
+            updated = f.at("order").at("updatedAt").as_int64();
+        }
+        else if ("fill" == f.at("type").as_string())
+        {
+            executed = f.at("fill").at("executedAt").as_int64();
+        }
+    }
+    const std::int64_t fillUs = rig.fake.open.at(o).updatedAtUs;
+    const std::int64_t createUs = rig.fake.open.at(o).createdAtUs;
+    CHECK_MSG(createUs > 1'800'000'000'000'007 && createUs == created, std::to_string(created));
+    CHECK_MSG(fillUs > createUs && fillUs == updated && fillUs == executed,
+        std::to_string(updated) + " " + std::to_string(executed));
+}
+
+// Defense in depth: a snapshot page that carries another user's order (a misattributed core reply) never puts that
+// order in this user's snapshot frame or open-order cache; the row is dropped and counted.
+TEST(stream_snapshot_drops_foreign_rows)
+{
+    Rig rig;
+    rig.start();
+    const std::int64_t user = 92;
+    rig.fake.create(user, 10 * SCALE);
+    rig.fake.foreignRowUser = 93;
+    const std::size_t c = rig.connect(user, ch::ORDERS);
+    rig.step(6);
+    bool sawSnapshot = false;
+    for (const std::string &text : rig.clients[c].out->frames)
+    {
+        const json::object f = json::parse(text).as_object();
+        if ("snapshot" == f.at("type").as_string() && "orders" == f.at("channel").as_string())
+        {
+            sawSnapshot = true;
+            for (const json::value &v : f.at("orders").as_array())
+            {
+                CHECK_MSG("999999" != v.at("orderId").as_string(), "another user's order in the snapshot: " + text);
+            }
+            CHECK_MSG(1 == f.at("orders").as_array().size(), text);
+        }
+    }
+    CHECK(sawSnapshot);
+    CHECK_MSG(rig.stats().foreignSnapshotRows.load() > 0, "the foreign row was not counted");
+}

@@ -4,11 +4,11 @@
 
 namespace openexchange { namespace gateway { namespace marketdata {
 
-std::int64_t bucketStart(std::int64_t ms, std::int32_t intervalS) noexcept
+std::int64_t bucketStart(std::int64_t us, std::int32_t intervalS) noexcept
 {
-    const std::int64_t width = static_cast<std::int64_t>(intervalS) * 1000;
-    std::int64_t q = ms / width;
-    if (ms % width != 0 && ms < 0)
+    const std::int64_t width = static_cast<std::int64_t>(intervalS) * MICROS_PER_SECOND;
+    std::int64_t q = us / width;
+    if (us % width != 0 && us < 0)
     {
         --q; // floor, not toward zero
     }
@@ -92,29 +92,29 @@ void mergeCandle(CandleRow &into, const CandleRow &later) noexcept
     into.lastTradeId = later.lastTradeId;
 }
 
-std::map<CandleKey, CandleRow> aggregate(const std::vector<TradeRow> &trades, std::int64_t arrivalMs)
+std::map<CandleKey, CandleRow> aggregate(const std::vector<TradeRow> &trades, std::int64_t arrivalUs)
 {
-    (void)arrivalMs;
+    (void)arrivalUs;
     std::map<CandleKey, CandleRow> out;
     for (const TradeRow &t : trades)
     {
 #ifdef MD_NC_WALLCLOCK_BUCKET
-        const std::int64_t at = arrivalMs; // test build only: the bucket of the time the trade arrived
+        const std::int64_t at = arrivalUs; // test build only: the bucket of the time the trade arrived
 #else
-        const std::int64_t at = t.executedAtMs;
+        const std::int64_t at = t.executedAtUs;
 #endif
         for (const std::int32_t interval : CANDLE_INTERVALS_S)
         {
             CandleRow one;
             one.marketId = t.marketId;
             one.intervalS = interval;
-            one.bucketStartMs = bucketStart(at, interval);
+            one.bucketStartUs = bucketStart(at, interval);
             one.open = one.high = one.low = one.close = t.price;
             one.volumeBase = t.quantity;
             one.volumeQuote = quoteOf(t.price, t.quantity);
             one.tradeCount = 1;
             one.lastTradeId = t.tradeId;
-            const CandleKey key{ one.marketId, one.intervalS, one.bucketStartMs };
+            const CandleKey key{ one.marketId, one.intervalS, one.bucketStartUs };
             const auto it = out.find(key);
             if (out.end() == it)
             {
@@ -129,7 +129,7 @@ std::map<CandleKey, CandleRow> aggregate(const std::vector<TradeRow> &trades, st
     return out;
 }
 
-std::optional<Ticker> tickerOf(std::int32_t marketId, const std::vector<CandleRow> &candles1m, std::int64_t asOfMs)
+std::optional<Ticker> tickerOf(std::int32_t marketId, const std::vector<CandleRow> &candles1m, std::int64_t asOfUs)
 {
     const CandleRow *oldest = nullptr;
     const CandleRow *newest = nullptr;
@@ -137,8 +137,8 @@ std::optional<Ticker> tickerOf(std::int32_t marketId, const std::vector<CandleRo
     t.marketId = marketId;
     for (const CandleRow &c : candles1m)
     {
-        if (c.marketId != marketId || 60 != c.intervalS || c.bucketStartMs > asOfMs ||
-            c.bucketStartMs < asOfMs - TICKER_WINDOW_MS)
+        if (c.marketId != marketId || 60 != c.intervalS || c.bucketStartUs > asOfUs ||
+            c.bucketStartUs < asOfUs - TICKER_WINDOW_US)
         {
             continue;
         }
@@ -152,11 +152,11 @@ std::optional<Ticker> tickerOf(std::int32_t marketId, const std::vector<CandleRo
             t.high24h = std::max(t.high24h, c.high);
             t.low24h = std::min(t.low24h, c.low);
         }
-        if (nullptr == oldest || c.bucketStartMs < oldest->bucketStartMs)
+        if (nullptr == oldest || c.bucketStartUs < oldest->bucketStartUs)
         {
             oldest = &c;
         }
-        if (nullptr == newest || c.bucketStartMs > newest->bucketStartMs)
+        if (nullptr == newest || c.bucketStartUs > newest->bucketStartUs)
         {
             newest = &c;
         }

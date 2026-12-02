@@ -320,9 +320,21 @@ std::string createShapeProblem(const wire::CreateOrder &c)
     {
         return "displayQuantity must be below quantity";
     }
-    if (money::TimeInForce::GTD == c.timeInForce ? c.expiresAtMs <= 0 : 0 != c.expiresAtMs)
+    if (money::TimeInForce::GTD != c.timeInForce)
     {
-        return money::TimeInForce::GTD == c.timeInForce ? "expiresAt is required with GTD" : "expiresAt is only part of a GTD order";
+        if (0 != c.expiresAtUs)
+        {
+            return "expiresAt is only part of a GTD order";
+        }
+    }
+    else if (0 == c.expiresAtUs)
+    {
+        return "expiresAt is required with GTD";
+    }
+    else if (c.expiresAtUs < MIN_API_TIME_US || c.expiresAtUs > MAX_API_TIME_US)
+    {
+        return "expiresAt must be epoch microseconds between " + std::to_string(MIN_API_TIME_US) + " and " +
+            std::to_string(MAX_API_TIME_US);
     }
     return {};
 }
@@ -356,10 +368,10 @@ std::string orderJson(const wire::OrderSnapshotEntry &e)
     out += ",\"reason\":null,\"meReason\":null";
     out += ",\"meOrderId\":" + (0 == e.meOrderId ? std::string("null") : idText(e.meOrderId));
     out += ",\"hold\":{\"assetId\":" + idText(e.holdAssetId) + ",\"amount\":" + moneyText(e.holdAmount) + "}";
-    out += ",\"createdAt\":" + std::to_string(e.createdAtMs);
-    out += ",\"updatedAt\":" + std::to_string(e.updatedAtMs);
+    out += ",\"createdAt\":" + std::to_string(e.createdAtUs);
+    out += ",\"updatedAt\":" + std::to_string(e.updatedAtUs);
     out += ",\"displayQuantity\":" + optMoney(e.displayQty);
-    out += ",\"expiresAt\":" + (0 == e.expiresAtMs ? std::string("null") : std::to_string(e.expiresAtMs));
+    out += ",\"expiresAt\":" + (0 == e.expiresAtUs ? std::string("null") : std::to_string(e.expiresAtUs));
     out += ",\"budget\":" + optMoney(e.budget);
     out += "}";
     return out;
@@ -387,8 +399,8 @@ std::string orderJson(const wire::OrderEvent &e)
     out += ",\"meOrderId\":" + (0 == e.meOrderId ? std::string("null") : idText(e.meOrderId));
     out += ",\"hold\":{\"assetId\":" + idText(e.holdAssetId) + ",\"amount\":" + moneyText(e.holdAmount) +
         ",\"remaining\":" + moneyText(e.holdRemaining) + "}";
-    out += ",\"createdAt\":" + std::to_string(e.createdAtMs);
-    out += ",\"updatedAt\":" + std::to_string(e.updatedAtMs);
+    out += ",\"createdAt\":" + std::to_string(e.createdAtUs);
+    out += ",\"updatedAt\":" + std::to_string(e.updatedAtUs);
     out += "}";
     return out;
 }
@@ -402,7 +414,7 @@ std::string fillJson(const wire::OrderEvent &e)
     out += ",\"price\":" + moneyText(e.lastPrice);
     out += ",\"quantity\":" + moneyText(e.lastQty);
     out += ",\"maker\":null";
-    out += ",\"executedAt\":" + std::to_string(e.updatedAtMs);
+    out += ",\"executedAt\":" + std::to_string(e.updatedAtUs);
     out += "}";
     return out;
 }

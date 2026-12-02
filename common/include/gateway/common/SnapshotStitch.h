@@ -56,8 +56,9 @@ public:
 
     // Forgets every page: the next page asked is the first (fromOrderId 0).
     void reset();
-    // One page in; true when it was the last (its nextOrderId is 0), false when another page is to be asked.
-    bool addPage(const session::SnapshotReply &reply);
+    // One page of `userId`'s snapshot in; true when it was the last (its nextOrderId is 0), false when another page is to
+    // be asked. A row of another user (a misattributed reply: never trusted) is dropped and counted in `foreignRows`.
+    bool addPage(const session::SnapshotReply &reply, std::int64_t userId, std::uint64_t &foreignRows);
     // fromOrderId of the next page to ask.
     std::int64_t nextOrderId() const noexcept { return m_nextOrderId; }
     // Every page is in (the last page's nextOrderId was 0) and the fold has not run to DONE yet.

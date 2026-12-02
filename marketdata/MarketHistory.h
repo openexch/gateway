@@ -25,7 +25,7 @@
 //      transaction-scoped advisory lock; all three exist with the file's columns: present; anything else (some of them,
 //      other columns, another schema_version in md_state) is foreign: exit 78. md_state without its row (a reset
 //      truncated it) gets the row again: an empty history; then, in the same transaction and on every start,
-//      sql/market_history_retention_v1.sql (CREATE OR REPLACE of market_trades_prune_v1 and the grants of the role
+//      sql/market_history_retention_v1.sql (CREATE OR REPLACE of market_trades_prune_v2 and the grants of the role
 //      oe_history_pruner): a database an older build wrote gets the function in place, nothing else changes. Its
 //      failure is FOREIGN for a refusal of the database (the role absent and not creatable: exit 78), FAILED otherwise;
 //   4. md_state is read.
@@ -88,7 +88,7 @@ enum class Commit : std::uint8_t
 const char *nameOf(Commit c) noexcept;
 
 // `beforeCommit` (test builds) runs after every statement of the batch and before COMMIT.
-Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &batch, std::int64_t arrivalMs,
+Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &batch, std::int64_t arrivalUs,
     std::string &error, const std::function<void()> &beforeCommit = {});
 
 // ---- reads (the start of the live state, and the market data routes)
@@ -97,14 +97,14 @@ bool readRecentTrades(PgConn &conn, std::int64_t timeoutMs, std::int32_t marketI
 // The newest `limit` buckets of one market and interval, oldest first.
 bool readCandles(PgConn &conn, std::int64_t timeoutMs, std::int32_t marketId, std::int32_t intervalS, std::int64_t limit,
     std::vector<CandleRow> &out, std::string &error);
-// Every bucket of one market and interval starting at or after `fromMs`, oldest first.
+// Every bucket of one market and interval starting at or after `fromUs`, oldest first.
 bool readCandlesSince(PgConn &conn, std::int64_t timeoutMs, std::int32_t marketId, std::int32_t intervalS,
-    std::int64_t fromMs, std::vector<CandleRow> &out, std::string &error);
+    std::int64_t fromUs, std::vector<CandleRow> &out, std::string &error);
 
 // The live path's start (TradePath.h MarketSeed) for `markets`: the newest `recentTrades` trades and the 1m candles
-// that are the newest `candleHistory` buckets or start at or after `nowMs` - 24 h - 1 min, each oldest first.
+// that are the newest `candleHistory` buckets or start at or after `nowUs` - 24 h - 1 min, each oldest first.
 bool readSeed(PgConn &conn, std::int64_t timeoutMs, const std::vector<int> &markets, std::int64_t recentTrades,
-    std::int64_t candleHistory, std::int64_t nowMs, MarketSeed &out, std::string &error);
+    std::int64_t candleHistory, std::int64_t nowUs, MarketSeed &out, std::string &error);
 
 }}}
 

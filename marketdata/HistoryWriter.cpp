@@ -74,9 +74,9 @@ bool HistoryWriter::open()
     {
         // the live path's start, on the connection that holds the writer lock: nothing committed since md_state
         MarketSeed seed;
-        const std::int64_t nowMs = arrivalClockMs ? arrivalClockMs() : 0;
+        const std::int64_t nowUs = arrivalClockUs ? arrivalClockUs() : 0;
         if (!readSeed(m_conn, m_settings.pg.statementTimeoutMs, m_settings.markets, m_settings.recentTrades,
-                m_settings.candleHistory, nowMs, seed, error))
+                m_settings.candleHistory, nowUs, seed, error))
         {
             m_conn.close();
             failed("reading the recent tape and candles: " + error);
@@ -222,7 +222,7 @@ void HistoryWriter::run()
             m_ledger.nextBatch(batchMax, batch);
         }
         std::string error;
-        const std::int64_t arrival = arrivalClockMs ? arrivalClockMs() : 0;
+        const std::int64_t arrival = arrivalClockUs ? arrivalClockUs() : 0; // microseconds, as the trades' times
         const Commit c = commitBatch(m_conn, m_settings.pg.statementTimeoutMs, batch, arrival, error, pauseHook(batch));
         switch (c)
         {

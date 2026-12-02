@@ -114,7 +114,10 @@ const SettingRecord *recordOf(const std::vector<SettingRecord> &records, const s
     return nullptr;
 }
 
-// ---- hand-built ME frames (order schema id 1 v12, the layouts the library's codec static_asserts)
+// ---- hand-built ME frames (order schema id 1 v13, the layouts the library's codec static_asserts). The `timestamp`
+// argument is the frame's sentAtUs in milliseconds: the frame carries it in microseconds plus 999 (a sub-millisecond
+// part the rendered timestamp keeps: every frame time is epoch microseconds); clusterTimeUs closes the root block.
+constexpr std::int64_t SUB_MS_US = 999;
 
 template<typename T>
 void put(std::vector<std::uint8_t> &b, std::size_t at, T v)
@@ -132,17 +135,18 @@ struct L
 std::vector<std::uint8_t> snapshot(std::int32_t market, std::int64_t version, std::int64_t timestamp,
     const std::vector<L> &bids, const std::vector<L> &asks)
 {
-    std::vector<std::uint8_t> b(8 + 36 + 4 + 20 * bids.size() + 4 + 20 * asks.size(), 0);
-    put<std::uint16_t>(b, 0, 36);
+    std::vector<std::uint8_t> b(8 + 44 + 4 + 20 * bids.size() + 4 + 20 * asks.size(), 0);
+    put<std::uint16_t>(b, 0, 44);
     put<std::uint16_t>(b, 2, 22);
     put<std::uint16_t>(b, 4, 1);
-    put<std::uint16_t>(b, 6, 12);
+    put<std::uint16_t>(b, 6, 13);
     put<std::int32_t>(b, 8, market);
-    put<std::int64_t>(b, 12, timestamp);
+    put<std::int64_t>(b, 12, timestamp * 1000 + SUB_MS_US);
     put<std::int64_t>(b, 20, version - 2);
     put<std::int64_t>(b, 28, version - 1);
     put<std::int64_t>(b, 36, version);
-    std::size_t at = 44;
+    put<std::int64_t>(b, 44, timestamp * 1000); // clusterTimeUs
+    std::size_t at = 52;
     for (const auto *side : { &bids, &asks })
     {
         put<std::uint16_t>(b, at, 20);
@@ -171,18 +175,19 @@ struct C
 std::vector<std::uint8_t> delta(std::int32_t market, std::int64_t from, std::int64_t to, std::int64_t timestamp,
     const std::vector<C> &changes)
 {
-    std::vector<std::uint8_t> b(8 + 44 + 4 + 22 * changes.size(), 0);
-    put<std::uint16_t>(b, 0, 44);
+    std::vector<std::uint8_t> b(8 + 52 + 4 + 22 * changes.size(), 0);
+    put<std::uint16_t>(b, 0, 52);
     put<std::uint16_t>(b, 2, 25);
     put<std::uint16_t>(b, 4, 1);
-    put<std::uint16_t>(b, 6, 12);
+    put<std::uint16_t>(b, 6, 13);
     put<std::int32_t>(b, 8, market);
-    put<std::int64_t>(b, 12, timestamp);
+    put<std::int64_t>(b, 12, timestamp * 1000 + SUB_MS_US);
     put<std::int64_t>(b, 20, to);
     put<std::int64_t>(b, 28, to);
     put<std::int64_t>(b, 36, to);
     put<std::int64_t>(b, 44, from);
-    std::size_t at = 52;
+    put<std::int64_t>(b, 52, timestamp * 1000); // clusterTimeUs
+    std::size_t at = 60;
     put<std::uint16_t>(b, at, 22);
     put<std::uint16_t>(b, at + 2, static_cast<std::uint16_t>(changes.size()));
     at += 4;
@@ -240,7 +245,7 @@ struct Rig
 {
     explicit Rig(std::vector<int> expected = { 1, 2, 3 }) :
         core(BookCoreSettings{ std::move(expected), MarketDataReadyBounds{ 10'000, 15'000 } }, stats,
-            [] { return std::int64_t{ 1'700'000'009'999LL }; })
+            [] { return std::int64_t{ 1'700'000'009'999'123LL }; }) // the wall clock, epoch microseconds
     {
     }
     std::shared_ptr<TestOutlet> client(std::uint64_t id, int market)
@@ -338,7 +343,7 @@ std::vector<Captured> sampleFrames()
 {
     Rig rig;
     auto client = rig.client(1, 3);
-    rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     rig.egress(delta80Base());
     rig.egress(JAVA_BOOK_DELTA_80);
     rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
@@ -348,7 +353,7 @@ std::vector<Captured> sampleFrames()
     std::vector<Captured> out = client->frames;
     // the trade side: the handshake TICKERS, the initial state, a flush and a TICKERS change
     mdlive::LiveRig live;
-    live.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    live.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     live.egress(JAVA_BOOK_SNAPSHOT_20x20);
     live.start(mdlive::seedTrades());
     auto c = live.open(1);
@@ -534,7 +539,7 @@ TEST(md_book_golden_frames)
     golden("book_snapshot_no_snapshot", client->frames[1].text);
     golden("error_history_unavailable", client->frames[2].text);
 
-    rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     CHECK(3 == client->frames.size()); // a heartbeat is no frame
     rig.egress(delta80Base());
     rig.egress(JAVA_BOOK_DELTA_80);
@@ -559,7 +564,7 @@ TEST(md_book_chain_break_marks_stale)
 {
     Rig rig;
     auto client = rig.client(1, 3);
-    rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     ChainModel chain;
     std::int64_t v = 100;
     rig.egress(snapshot(3, v, 1'700'000'000'000LL, { { 100'000'000, 1, 1 } }, { { 200'000'000, 1, 1 } }));
@@ -601,7 +606,7 @@ TEST(md_session_end_resets_books)
 {
     Rig rig;
     auto client = rig.client(1, 3);
-    rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
     CHECK(MdBookState::FRESH == rig.core.bookState(3, rig.now));
     const std::size_t before = client->frames.size();
@@ -623,7 +628,7 @@ TEST(md_expected_set)
     auto b = rig.client(2, 4); // refused: not served
     CHECK_MSG(!b->frames.empty() && std::string::npos != b->frames.back().text.find("UNKNOWN_MARKET"),
         "subscribe to market 4 was not refused");
-    rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     const std::uint64_t snapshots = rig.stats.snapshots.load();
     rig.egress(snapshot(6, 50, 1'700'000'000'000LL, { { 100'000'000, 1, 1 } }, {}));
     rig.egress(snapshot(4, 50, 1'700'000'000'000LL, { { 100'000'000, 1, 1 } }, {}));
@@ -680,7 +685,7 @@ TEST(md_egress_templates_dropped_unread)
 TEST(md_subscribe_order_and_actions)
 {
     Rig rig;
-    rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
     auto o = rig.client(1, 3);
     CHECK(3 == o->frames.size());
@@ -713,7 +718,7 @@ TEST(md_readiness_expected_set)
     Rig rig;
     MarketDataReadyBounds bounds{ 10'000, 15'000 };
     rig.core.onSessionUp(rig.now);
-    rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     // heartbeats only: me_session holds, book_fresh does not (no snapshot of any expected market)
     Status s = rig.status();
     CHECK(failing(marketDataSessionConditions(s, rig.now, bounds)).empty());
@@ -730,7 +735,7 @@ TEST(md_readiness_expected_set)
     CHECK(failing(marketDataBookConditions(s, rig.now, bounds)).empty());
     // later: books with levels and no frame turn stale; the empty one stays fresh while heartbeats arrive
     rig.now += 16'000 * MS;
-    rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     rig.core.doWork(rig.now);
     s = rig.status();
     CHECK(MdBookState::STALE == mdBookState(s.mdMarkets[0], s.mdLastMeFrameNs, rig.now, bounds));
@@ -754,7 +759,7 @@ TEST(md_readiness_book_frames_are_liveness)
     Rig rig;
     MarketDataReadyBounds bounds{ 10'000, 15'000 };
     rig.core.onSessionUp(rig.now);
-    rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     rig.egress(snapshot(2, 0x77, 1, {}, {})); // an empty book, quiet from here on
     for (int i = 0; i < 30; ++i)
     {
@@ -785,7 +790,7 @@ TEST(md_readiness_egress_paused)
     rig.core.onSessionUp(rig.now);
     for (int round = 0; round < 2; ++round)
     {
-        rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
         rig.egress(snapshot(1, 10 + round, 1, { { 100'000'000, 1, 1 } }, {}));
         rig.egress(snapshot(2, 20 + round, 1, { { 100'000'000, 1, 1 } }, {}));
         rig.egress(snapshot(3, 30 + round, 1, { { 100'000'000, 1, 1 } }, {}));
@@ -806,7 +811,7 @@ TEST(md_readiness_egress_paused)
 TEST(md_input_mark)
 {
     Rig rig;
-    rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     rig.egress(snapshot(1, 10, 1, { { 100'000'000, 1, 1 } }, {}));
     CHECK(-1 == rig.stats.inputMarkNs.load());
     auto o = rig.client(1, 3);

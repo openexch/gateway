@@ -46,10 +46,12 @@ def check(cond, what):
         raise Failure(what)
 
 
-def free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def reserve_port():
+    """A free loopback port, held: the socket stays bound (never listening) until released, so no later reservation can
+    get the same port. Closing a socket that never listened leaves no TIME_WAIT: the process can bind the port at once."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    return s
 
 
 class Ctx:
@@ -57,6 +59,7 @@ class Ctx:
         self.bin_dir = bin_dir
         self.work = work
         self.procs = []
+        self.reserved = {}  # id(env) -> (env, [held sockets]): the ports of an env, held until its process starts
         self.api_keys = os.path.join(work, "api-keys")
         with open(self.api_keys, "w") as f:
             f.write(f"# test fixture\n{API_KEY}:1001\n")
@@ -68,6 +71,13 @@ class Ctx:
 
     def env(self, role, mode, instance=1, driver_dir=None, aeron_dir=None, extra=None):
         p = "GATEWAY" if role == "gateway" else "STREAM"
+        # every port this process needs, allocated while all are held (distinct by construction), released together
+        # right before its launch (start)
+        held = [reserve_port(), reserve_port()]
+        public_port, admin_bind_port = (h.getsockname()[1] for h in held)
+        others = {h.getsockname()[1] for _, socks in self.reserved.values() for h in socks}
+        check(public_port != admin_bind_port and not {public_port, admin_bind_port} & others,
+              f"port reservation collided: {public_port}, {admin_bind_port}, held {sorted(others)}")
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
         env.update({
             f"{p}_DRIVER_MODE": mode,
@@ -77,8 +87,8 @@ class Ctx:
             f"{p}_CORE_RESPONSE_CHANNEL": "aeron:udp?endpoint=127.0.0.1:0|term-length=64k|mtu=8192",
             "CORE_AUTH_CREDENTIAL": f"7:GATEWAY:{SECRET}",
             f"{p}_INSTANCE_ID": str(instance),
-            ("GATEWAY_HTTP_BIND" if role == "gateway" else "STREAM_WS_BIND"): f"127.0.0.1:{free_port()}",
-            f"{p}_ADMIN_BIND": f"127.0.0.1:{free_port()}",
+            ("GATEWAY_HTTP_BIND" if role == "gateway" else "STREAM_WS_BIND"): f"127.0.0.1:{public_port}",
+            f"{p}_ADMIN_BIND": f"127.0.0.1:{admin_bind_port}",
             f"{p}_AUTH_MODES": "api-key",
             "GATEWAY_API_KEYS_FILE": self.api_keys,
             f"{p}_DUTY_WATCHDOG_MS": "2000",
@@ -88,9 +98,18 @@ class Ctx:
         else:
             env["AERON_DIR"] = aeron_dir
         env.update(extra or {})
+        self.reserved[id(env)] = (env, held)
         return env
 
+    def release(self, env):
+        _, held = self.reserved.pop(id(env), (None, []))
+        for h in held:
+            h.close()
+
     def start(self, args, env, log_name):
+        binds = [v for k, v in env.items() if k.endswith("_BIND")]
+        check(len(binds) == len(set(binds)), f"two listeners on one address: {binds}")
+        self.release(env)  # the reserved ports, freed for this process to bind
         log = open(os.path.join(self.work, log_name), "w+")
         proc = subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         proc.log = log
@@ -99,6 +118,8 @@ class Ctx:
         return proc
 
     def cleanup(self):
+        for env, _ in list(self.reserved.values()):
+            self.release(env)
         for proc in self.procs:
             if proc.poll() is None:
                 proc.kill()
@@ -136,6 +157,22 @@ def http(port, path, method="GET", headers=None):
             return resp.status, resp.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
+
+
+def wait_healthy(proc, port, what, timeout=10):
+    """/health 200 within `timeout` s ("Aeron client connected" comes before the process is healthy); fails naming
+    the last answer, the exit code and the process output."""
+    last = None
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and proc.poll() is None:
+        try:
+            last = http(port, "/health")
+            if last[0] == 200:
+                return
+        except (urllib.error.URLError, ConnectionError, OSError) as e:
+            last = (None, str(e))
+        time.sleep(0.05)
+    raise Failure(f"{what}: /health not 200 within {timeout} s (last {last}, exit {proc.poll()}):\n{text_of(proc)}")
 
 
 def admin_port(env):
@@ -446,6 +483,7 @@ def case_embedded_same_instance_refused(ctx, role):
     first_env = ctx.env(role, "embedded", instance=5, driver_dir=parent)
     first = ctx.start([binary], first_env, f"dup-first-{role}.log")
     check(wait_for_line(first, "Aeron client connected", 20), f"first instance did not start:\n{text_of(first)}")
+    wait_healthy(first, admin_port(first_env), "the first instance")  # healthy before the second tries the same id
     second = ctx.start([binary], ctx.env(role, "embedded", instance=5, driver_dir=parent), f"dup-second-{role}.log")
     code = wait_exit(second, 15)
     check(code == 78, f"a second instance with the same id exited {code}, expected 78:\n{text_of(second)}")
@@ -479,7 +517,7 @@ def case_duty_stall(ctx, role):
     proc = ctx.start([binary], env, f"duty-stall-{role}.log")
     check(wait_for_line(proc, "Aeron client connected", 20), f"did not start:\n{text_of(proc)}")
     port = admin_port(env)
-    check(http(port, "/health")[0] == 200, "/health before the stall")
+    wait_healthy(proc, port, "before the stall")
     time.sleep(0.3)
     stalled_at = time.monotonic()
     proc.send_signal(signal.SIGUSR2)

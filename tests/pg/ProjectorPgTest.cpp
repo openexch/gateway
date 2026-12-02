@@ -28,7 +28,7 @@
 //                                naming it; the pruner role absent, a refusal naming it; both created beforehand, the
 //                                apply succeeds with the reader's four grants and the pruner's column, DELETE and
 //                                EXECUTE grants, nothing wider
-//   prune_story                  gateway_history_prune_v1 over a projected story, as a login that is only a member of
+//   prune_story                  gateway_history_prune_v2 over a projected story, as a login that is only a member of
 //                                oe_history_pruner: old terminal orders deleted whole (fills, events), oldest first,
 //                                max_orders per call; old open orders and new terminal ones kept whole, a shared trade's
 //                                other fill kept; a second pass deletes nothing; the cursor and up_to_seq; the readers
@@ -108,14 +108,14 @@ JournalRecord rec(std::int64_t seq, std::int64_t orderId, money::EventKind::Valu
     e.holdAssetId = 2;
     e.holdAmount = 500'00000000;
     e.holdRemaining = 500'00000000;
-    e.createdAtMs = 1'700'000'000'000 + orderId;
-    e.updatedAtMs = 1'700'000'100'000 + seq;
+    e.createdAtUs = 1'700'000'000'000 + orderId;
+    e.updatedAtUs = 1'700'000'100'000 + seq;
     e.meReason = 255;
     return r;
 }
 
 JournalRecord fill(std::int64_t seq, std::int64_t orderId, std::int64_t tradeId, std::int64_t qty, std::int64_t filled,
-    Liquidity liquidity)
+    money::Liquidity::Value liquidity)
 {
     JournalRecord r = rec(seq, orderId, money::EventKind::FILL, filled >= 5'00000000 ? money::OrderStatus::FILLED
                                                                                    : money::OrderStatus::PARTIALLY_FILLED);
@@ -126,11 +126,11 @@ JournalRecord fill(std::int64_t seq, std::int64_t orderId, std::int64_t tradeId,
     r.event.remainingQty = 5'00000000 - filled;
     r.event.holdRemaining = 500'00000000 - filled * 100;
     r.event.meOrderId = 9000 + orderId;
-    r.liquidity = liquidity;
+    r.event.liquidity = liquidity;
     r.meEpoch = 3;
     r.meJournalSeq = 70 + tradeId;
     r.meLogPosition = 65536 + tradeId;
-    r.meTimestampMs = 1'700'000'200'000 + tradeId;
+    r.meTimestampUs = 1'700'000'200'000 + tradeId;
     return r;
 }
 
@@ -154,8 +154,8 @@ std::vector<JournalRecord> story()
     std::int64_t q = 0;
     s.push_back(rec(++q, 1, money::EventKind::ACCEPTED, money::OrderStatus::NEW));         // create
     s.push_back(rec(++q, 1, money::EventKind::ACK_NEW, money::OrderStatus::NEW));
-    s.push_back(fill(++q, 1, 100, 2'00000000, 2'00000000, Liquidity::TAKER));               // partial fill
-    s.push_back(fill(++q, 1, 101, 3'00000000, 5'00000000, Liquidity::MAKER));               // fill
+    s.push_back(fill(++q, 1, 100, 2'00000000, 2'00000000, money::Liquidity::TAKER));               // partial fill
+    s.push_back(fill(++q, 1, 101, 3'00000000, 5'00000000, money::Liquidity::MAKER));               // fill
     s.push_back(rec(++q, 2, money::EventKind::ACCEPTED, money::OrderStatus::NEW));
     JournalRecord c = rec(++q, 2, money::EventKind::CANCELLED, money::OrderStatus::CANCELLED); // cancel
     c.event.holdRemaining = 0;
@@ -182,10 +182,10 @@ std::vector<JournalRecord> story()
     const std::int64_t batchLog = 900'000;
     for (int k = 0; k < 64; ++k)
     {
-        JournalRecord t = fill(++q, 10, 1000 + k, 1'000000, 1'000000 * (k + 1), Liquidity::TAKER);
+        JournalRecord t = fill(++q, 10, 1000 + k, 1'000000, 1'000000 * (k + 1), money::Liquidity::TAKER);
         t.logPosition = batchLog;
         s.push_back(t);
-        JournalRecord m = fill(++q, 20 + k, 1000 + k, 1'000000, 1'000000, Liquidity::MAKER);
+        JournalRecord m = fill(++q, 20 + k, 1000 + k, 1'000000, 1'000000, money::Liquidity::MAKER);
         m.logPosition = batchLog;
         s.push_back(m);
     }
@@ -539,7 +539,7 @@ TEST(apply_story)
         const std::string got = one(url, "SELECT concat_ws('|', order_id, user_id, coalesce(client_order_id::text, ''), "
             "market_id, side, type, time_in_force, coalesce(price::text, ''), coalesce(stop_price::text, ''), quantity, "
             "filled_quantity, remaining_quantity, status, coalesce(reason, ''), coalesce(me_reason::text, ''), "
-            "coalesce(me_order_id::text, ''), hold_asset_id, hold_amount, hold_remaining, created_at_ms, updated_at_ms, "
+            "coalesce(me_order_id::text, ''), hold_asset_id, hold_amount, hold_remaining, created_at_us, updated_at_us, "
             "last_event_seq, last_log_position) FROM oe_orders WHERE order_id = " + std::to_string(order));
         std::string want;
         for (std::size_t i = 0; i < c.size(); ++i)
@@ -561,13 +561,13 @@ TEST(fk_order_first_records)
     };
     std::vector<Case> cases;
     cases.push_back({ "accepted first", { journaled(rec(1, 1, money::EventKind::ACCEPTED, money::OrderStatus::NEW)),
-                                            journaled(fill(2, 1, 50, 1'00000000, 1'00000000, Liquidity::TAKER)) } });
+                                            journaled(fill(2, 1, 50, 1'00000000, 1'00000000, money::Liquidity::TAKER)) } });
     JournalRecord rej = rec(1, 1, money::EventKind::REJECTED, money::OrderStatus::REJECTED);
     rej.event.reason = money::CoreRejectReason::INVALID;
     cases.push_back({ "rejected first", { journaled(rej) } });
     // a FILL as the first record a source delivers after a memo start: its full state makes the order row first
-    cases.push_back({ "fill first", { journaled(fill(1, 1, 51, 2'00000000, 2'00000000, Liquidity::MAKER)),
-                                        journaled(fill(2, 1, 52, 3'00000000, 5'00000000, Liquidity::MAKER)) } });
+    cases.push_back({ "fill first", { journaled(fill(1, 1, 51, 2'00000000, 2'00000000, money::Liquidity::MAKER)),
+                                        journaled(fill(2, 1, 52, 3'00000000, 5'00000000, money::Liquidity::MAKER)) } });
     int n = 0;
     for (const Case &c : cases)
     {
@@ -873,10 +873,10 @@ TEST(one_mapping_from_postgres)
     }
     for (const auto &[order, list] : fills)
     {
-        // the fills page is newest first: (executed_at_ms, trade_id, order_id) descending
+        // the fills page is newest first: (executed_at_us, trade_id, order_id) descending
         std::vector<const JournalRecord *> sorted = list;
         std::sort(sorted.begin(), sorted.end(), [](auto *a, auto *b) {
-            return std::make_pair(a->event.updatedAtMs, a->event.tradeId) > std::make_pair(b->event.updatedAtMs,
+            return std::make_pair(a->event.updatedAtUs, a->event.tradeId) > std::make_pair(b->event.updatedAtUs,
                 b->event.tradeId);
         });
         std::string live;
@@ -884,7 +884,7 @@ TEST(one_mapping_from_postgres)
         {
             std::string j = rest::fillJson(f->event);
             j.replace(j.find("\"maker\":null"), 12, std::string("\"maker\":") +
-                (Liquidity::MAKER == f->liquidity ? "true" : "false"));
+                (money::Liquidity::MAKER == f->event.liquidity ? "true" : "false"));
             live += (live.empty() ? "" : "\n") + j;
         }
         const std::string fromPg = rowJson(url, false, list.front()->event.userId, order);
@@ -915,7 +915,7 @@ TEST(read_contract_compat)
     // test build only: a view that maps remaining_quantity from quantity
     gwtest::sql(url, "CREATE OR REPLACE VIEW gateway_order_history_v1 AS SELECT order_id, user_id, client_order_id, "
         "market_id, side, type, time_in_force, price, stop_price, quantity, filled_quantity, quantity AS remaining_quantity, "
-        "status, reason, me_reason, me_order_id, hold_asset_id, hold_amount, hold_remaining, created_at_ms, updated_at_ms "
+        "status, reason, me_reason, me_order_id, hold_asset_id, hold_amount, hold_remaining, created_at_us, updated_at_us "
         "FROM oe_orders");
 #endif
 #ifdef GW_NC_VIEW_COLUMN_RENAMED
@@ -972,7 +972,7 @@ TEST(read_contract_compat)
             }
         }
         std::sort(mine.begin(), mine.end(), [](auto *a, auto *b) {
-            return std::make_pair(a->event.updatedAtMs, a->event.orderId) > std::make_pair(b->event.updatedAtMs,
+            return std::make_pair(a->event.updatedAtUs, a->event.orderId) > std::make_pair(b->event.updatedAtUs,
                 b->event.orderId);
         });
         HistoryPage page;
@@ -1018,15 +1018,15 @@ TEST(read_contract_compat)
             }
         }
         std::sort(userFills.begin(), userFills.end(), [](auto *a, auto *b) {
-            return std::make_tuple(a->event.updatedAtMs, a->event.tradeId, a->event.orderId) >
-                std::make_tuple(b->event.updatedAtMs, b->event.tradeId, b->event.orderId);
+            return std::make_tuple(a->event.updatedAtUs, a->event.tradeId, a->event.orderId) >
+                std::make_tuple(b->event.updatedAtUs, b->event.tradeId, b->event.orderId);
         });
         CHECK(fills.items.size() == userFills.size());
         for (std::size_t i = 0; i < std::min(fills.items.size(), userFills.size()); ++i)
         {
             std::string j = rest::fillJson(userFills[i]->event);
             j.replace(j.find("\"maker\":null"), 12, std::string("\"maker\":") +
-                (Liquidity::MAKER == userFills[i]->liquidity ? "true" : "false"));
+                (money::Liquidity::MAKER == userFills[i]->event.liquidity ? "true" : "false"));
             differs = differs || fills.items[i] != j;
         }
     }
@@ -1078,7 +1078,7 @@ TEST(reference_equivalence)
 #endif
         gwtest::sql(ref, "INSERT INTO gateway_order_history_v1 (order_id, user_id, client_order_id, market_id, side, type, "
             "time_in_force, price, stop_price, quantity, filled_quantity, remaining_quantity, status, reason, me_reason, "
-            "me_order_id, hold_asset_id, hold_amount, hold_remaining, created_at_ms, updated_at_ms) VALUES (" +
+            "me_order_id, hold_asset_id, hold_amount, hold_remaining, created_at_us, updated_at_us) VALUES (" +
             *c[0] + "," + *c[1] + "," + lit(c[2], "::uuid") + "," + *c[3] + ",'" + *c[4] + "','" + *c[5] + "','" + *c[6] +
             "'," + lit(c[7], "::bigint") + "," + lit(c[8], "::bigint") + "," + *c[9] + "," + *c[10] + "," + *c[11] + ",'" +
             *c[12] + "'," + lit(c[13], "") + "," + lit(c[14], "::smallint") + "," + lit(c[15], "::bigint") + "," + *c[16] +
@@ -1090,7 +1090,7 @@ TEST(reference_equivalence)
         {
             const Columns c = fillColumns(r);
             gwtest::sql(ref, "INSERT INTO gateway_fills_v1 (trade_id, order_id, user_id, market_id, side, price, quantity, "
-                "maker, executed_at_ms) VALUES (" + *c[0] + "," + *c[1] + "," + *c[2] + "," + *c[3] + ",'" + *c[4] + "'," +
+                "maker, executed_at_us) VALUES (" + *c[0] + "," + *c[1] + "," + *c[2] + "," + *c[3] + ",'" + *c[4] + "'," +
                 *c[5] + "," + *c[6] + "," + *c[7] + "," + *c[8] + ")");
         }
     }
@@ -1445,11 +1445,11 @@ TEST(reader_role_prepared)
         "grantee = 'oe_history_pruner'");
     CHECK_MSG(columns == "0", "the pruner holds " + columns + " column privileges");
     CHECK(gwtest::sql(superUrl, "SELECT prosecdef::text || ':' || array_to_string(proconfig, ';') FROM pg_proc WHERE "
-        "oid = 'gateway_history_prune_v1(bigint,integer)'::regprocedure") == "true:search_path=pg_catalog, public, pg_temp");
+        "oid = 'gateway_history_prune_v2(bigint,integer)'::regprocedure") == "true:search_path=pg_catalog, public, pg_temp");
     CHECK(gwtest::sql(superUrl, "SELECT has_function_privilege('oe_history_pruner', "
-        "'gateway_history_prune_v1(bigint,integer)', 'EXECUTE')") == "t");
+        "'gateway_history_prune_v2(bigint,integer)', 'EXECUTE')") == "t");
     CHECK(gwtest::sql(superUrl, "SELECT has_function_privilege('oe_history_reader', "
-        "'gateway_history_prune_v1(bigint,integer)', 'EXECUTE')") == "f");
+        "'gateway_history_prune_v2(bigint,integer)', 'EXECUTE')") == "f");
 }
 
 namespace {
@@ -1542,13 +1542,13 @@ TEST(projection_byte_equal)
 
 namespace {
 
-constexpr std::int64_t OLD_MS = 1'700'000'100'000;   // rec(): updatedAtMs = OLD_MS + seq
+constexpr std::int64_t OLD_MS = 1'700'000'100'000;   // rec(): updatedAtUs = OLD_MS + seq
 constexpr std::int64_t NEW_MS = 1'800'000'000'000;
 constexpr std::int64_t CUTOFF_MS = 1'700'000'200'000; // above every OLD_MS + seq of these stories, below NEW_MS
 
-JournalRecord at(JournalRecord r, std::int64_t updatedAtMs)
+JournalRecord at(JournalRecord r, std::int64_t updatedAtUs)
 {
-    r.event.updatedAtMs = updatedAtMs;
+    r.event.updatedAtUs = updatedAtUs;
     return r;
 }
 
@@ -1559,9 +1559,9 @@ std::vector<JournalRecord> pruneStory()
     std::vector<JournalRecord> s;
     s.push_back(rec(1, 1, money::EventKind::ACCEPTED, money::OrderStatus::NEW));
     s.push_back(rec(2, 7, money::EventKind::ACCEPTED, money::OrderStatus::NEW));
-    s.push_back(fill(3, 1, 101, 2'00000000, 2'00000000, Liquidity::TAKER));       // order 1 and order 7 share trade 101
-    s.push_back(fill(4, 7, 101, 2'00000000, 2'00000000, Liquidity::MAKER));       // order 7 stays PARTIALLY_FILLED
-    s.push_back(fill(5, 1, 102, 3'00000000, 5'00000000, Liquidity::TAKER));       // order 1 FILLED
+    s.push_back(fill(3, 1, 101, 2'00000000, 2'00000000, money::Liquidity::TAKER));       // order 1 and order 7 share trade 101
+    s.push_back(fill(4, 7, 101, 2'00000000, 2'00000000, money::Liquidity::MAKER));       // order 7 stays PARTIALLY_FILLED
+    s.push_back(fill(5, 1, 102, 3'00000000, 5'00000000, money::Liquidity::TAKER));       // order 1 FILLED
     s.push_back(rec(6, 2, money::EventKind::ACCEPTED, money::OrderStatus::NEW));   // order 2 stays open
     s.push_back(rec(7, 3, money::EventKind::ACCEPTED, money::OrderStatus::NEW));
     s.push_back(rec(8, 3, money::EventKind::CANCELLED, money::OrderStatus::CANCELLED));
@@ -1640,7 +1640,7 @@ std::string pruner(const std::string &url, const std::string &role)
 
 std::string prune(const std::string &url, std::int64_t beforeMs, int maxOrders)
 {
-    return one(url, "SELECT orders_deleted || ',' || fills_deleted || ',' || events_deleted FROM gateway_history_prune_v1(" +
+    return one(url, "SELECT orders_deleted || ',' || fills_deleted || ',' || events_deleted FROM gateway_history_prune_v2(" +
         std::to_string(beforeMs) + ", " + std::to_string(maxOrders) + ")");
 }
 
@@ -1705,7 +1705,7 @@ TEST(prune_story)
         "oe_projection_state");
     CHECK_MSG(cursor == "14:7:77", "cursor " + cursor);
     const std::string pr = pruner(url, "pj_pruner");
-    // oldest first (by updated_at_ms), at most max_orders per call; one call deletes an order with all its rows
+    // oldest first (by updated_at_us), at most max_orders per call; one call deletes an order with all its rows
     CHECK_MSG(prune(pr, CUTOFF_MS, 2) == "2,2,5", "first call: orders 1 and 3");
     CHECK(list(url, "SELECT order_id FROM oe_orders") == "2,4,5,6,7");
     CHECK_MSG(prune(pr, CUTOFF_MS, 2) == "2,0,3", "second call: orders 4 and 5");
@@ -1722,14 +1722,14 @@ TEST(prune_story)
     // the cursor never moves; up_to_seq is the greatest journal_seq deleted
     CHECK(one(url, "SELECT applied_seq || ':' || applied_order_id || ':' || epoch FROM oe_projection_state") == cursor);
     CHECK(one(url, "SELECT up_to_seq FROM oe_projection_pruned") == "11");
-    CHECK(CUTOFF_MS == num(url, "SELECT max_before_ms FROM oe_projection_pruned")); // calls that deleted nothing: no change
+    CHECK(CUTOFF_MS == num(url, "SELECT max_before_us FROM oe_projection_pruned")); // calls that deleted nothing: no change
     CHECK(one(url, "SELECT updated_at IS NOT NULL FROM oe_projection_pruned") == "t");
     // a cutoff above every order deletes the new terminal order too, never the open ones
     CHECK_MSG(prune(pr, NEW_MS + 2, 1000) == "1,0,2", "the new terminal order once the cutoff passes it");
     CHECK(list(url, "SELECT order_id FROM oe_orders") == "2,7");
     CHECK(one(url, "SELECT up_to_seq FROM oe_projection_pruned") == "13");
-    CHECK(NEW_MS + 2 == num(url, "SELECT max_before_ms FROM oe_projection_pruned"));
-    CHECK_MSG(prune(pr, CUTOFF_MS, 1000) == "0,0,0" && NEW_MS + 2 == num(url, "SELECT max_before_ms FROM "
+    CHECK(NEW_MS + 2 == num(url, "SELECT max_before_us FROM oe_projection_pruned"));
+    CHECK_MSG(prune(pr, CUTOFF_MS, 1000) == "0,0,0" && NEW_MS + 2 == num(url, "SELECT max_before_us FROM "
         "oe_projection_pruned"), "the cutoff watermark never goes down");
     // the readers: a deleted order has no row in any read relation, like an unknown id; its id is at or below
     // applied_order_id, so GET /orders/{id} answers 404 (an unknown id at or below it gets the same answer)
@@ -1783,7 +1783,7 @@ TEST(prune_story)
     gwtest::sql(admin, "CREATE ROLE pj_outsider LOGIN PASSWORD 'pj-pruner' NOSUPERUSER");
     std::string error;
     CHECK(!tryStatement("postgresql://pj_outsider:pj-pruner" + url.substr(url.find('@')),
-        "SELECT * FROM gateway_history_prune_v1(" + std::to_string(NEW_MS + 2) + ", 10)", error));
+        "SELECT * FROM gateway_history_prune_v2(" + std::to_string(NEW_MS + 2) + ", 10)", error));
     CHECK_MSG(std::string::npos != error.find("permission denied"), "outsider: " + error);
     std::printf("  outsider refused: %s", error.c_str());
 }
@@ -1921,7 +1921,7 @@ TEST(prune_concurrent_writer)
     CHECK(projectRecords(rig, old));
     const std::string admin = gwtest::env("GW_TEST_PG_ADMIN_URL");
     auto pruneWaiting = [&] {
-        return one(admin, "SELECT count(*) FROM pg_stat_activity WHERE query LIKE '%gateway_history_prune_v1%' AND "
+        return one(admin, "SELECT count(*) FROM pg_stat_activity WHERE query LIKE '%gateway_history_prune_v2%' AND "
             "wait_event_type = 'Lock' AND pid <> pg_backend_pid()");
     };
     // (a) the projector's open transaction holds order 2 (a record that makes it newer); the delete waits on it
@@ -1934,7 +1934,7 @@ TEST(prune_concurrent_writer)
         const Hold h = rig.commit({}, [&] {
             prune = std::thread([&] {
                 result = one(url, "SELECT orders_deleted || ',' || fills_deleted || ',' || events_deleted FROM "
-                    "gateway_history_prune_v1(" + std::to_string(CUTOFF_MS) + ", 100)");
+                    "gateway_history_prune_v2(" + std::to_string(CUTOFF_MS) + ", 100)");
                 done = true;
             });
             bool waited = false;
@@ -1950,7 +1950,7 @@ TEST(prune_concurrent_writer)
         CHECK_MSG(result == "3,0,6", "the delete after the projector committed: " + result);
         CHECK(list(url, "SELECT order_id FROM oe_orders") == "2");
         CHECK(list(url, "SELECT journal_seq FROM oe_order_events") == "3,4,9");
-        CHECK(one(url, "SELECT status || ':' || updated_at_ms || ':' || last_event_seq FROM oe_orders") ==
+        CHECK(one(url, "SELECT status || ':' || updated_at_us || ':' || last_event_seq FROM oe_orders") ==
             "CANCELLED:" + std::to_string(NEW_MS) + ":9");
     }
     // (b) the projector's open transaction holds another order (a new one); the delete does not wait
@@ -1962,7 +1962,7 @@ TEST(prune_concurrent_writer)
         const Hold h = rig.commit({}, [&] {
             const auto t0 = std::chrono::steady_clock::now();
             result = one(url, "SELECT orders_deleted || ',' || fills_deleted || ',' || events_deleted FROM "
-                "gateway_history_prune_v1(" + std::to_string(CUTOFF_MS) + ", 100)");
+                "gateway_history_prune_v2(" + std::to_string(CUTOFF_MS) + ", 100)");
             CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(1500));
         });
         CHECK_MSG(Hold::HELD == h, rig.lastError);
@@ -2024,7 +2024,7 @@ TEST(prune_then_project)
         CHECK(8 == calls); // 50 orders, 7 per call
         CHECK(list(url, "SELECT order_id FROM oe_orders") == "51,52,53,54,55");
         CHECK(one(url, "SELECT up_to_seq FROM oe_projection_pruned") == "100");
-        CHECK(CUTOFF_MS == num(url, "SELECT max_before_ms FROM oe_projection_pruned"));
+        CHECK(CUTOFF_MS == num(url, "SELECT max_before_us FROM oe_projection_pruned"));
         CHECK(105 == num(url, "SELECT applied_seq FROM oe_projection_state"));
         CHECK(projectRecords(rig, slice(106, 120)));
         rig.release();
@@ -2080,7 +2080,7 @@ TEST(prune_then_project)
     // a recent order lost whole (every row gone, below up_to_seq): its records are newer than any delete's cutoff,
     // so they are conflicts, not pruned skips
     gwtest::sql(url, "DELETE FROM oe_orders WHERE order_id = 56; DELETE FROM oe_order_events WHERE order_id = 56");
-    CHECK(one(url, "SELECT up_to_seq || ':' || max_before_ms FROM oe_projection_pruned") ==
+    CHECK(one(url, "SELECT up_to_seq || ':' || max_before_us FROM oe_projection_pruned") ==
         "107:" + std::to_string(CUTOFF_MS));
     rig.push(Item::Kind::COMPARE, all[105]);
     rig.push(Item::Kind::COMPARE, all[106]);
@@ -2092,11 +2092,11 @@ TEST(prune_then_project)
     // the trigger writes its row by upsert: deleted, it comes back with the next delete (cutoff 0: no pruned skip)
     gwtest::sql(url, "DELETE FROM oe_projection_pruned");
     gwtest::sql(url, "DELETE FROM oe_order_events WHERE journal_seq = 108"); // order 57's first record
-    CHECK(one(url, "SELECT up_to_seq || ':' || max_before_ms FROM oe_projection_pruned") == "108:0");
+    CHECK(one(url, "SELECT up_to_seq || ':' || max_before_us FROM oe_projection_pruned") == "108:0");
     // the rebuild's truncate resets the row
     std::string error;
     CHECK_MSG(Hold::HELD == rig.lease.rebuild(rig.conn, T, 1000, error), error);
-    CHECK(one(url, "SELECT up_to_seq || ':' || max_before_ms || ':' || (updated_at IS NULL) FROM oe_projection_pruned") ==
+    CHECK(one(url, "SELECT up_to_seq || ':' || max_before_us || ':' || (updated_at IS NULL) FROM oe_projection_pruned") ==
         "0:0:true");
     rig.release();
 }

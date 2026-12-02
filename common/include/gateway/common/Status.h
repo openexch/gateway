@@ -48,6 +48,7 @@ struct Status
     std::uint64_t inflight = 0;            // requests the session holds (offered or waiting to be offered)
     std::uint64_t reoffers = 0;            // successful offers after the first of a request
     std::uint64_t lateReplies = 0;         // replies for a correlation id no longer held, dropped
+    std::uint64_t snapshotCountMismatch = 0; // snapshot replies whose End counted other rows than arrived (INTERNAL)
     std::uint64_t outcomeUnknown = 0;      // requests that reached their deadline offered and unanswered (504)
     std::uint64_t queryBudgetWaitNs = 0;   // total time queries waited for a budget token
     std::uint64_t registrations = 0;       // registration rounds that reached REGISTERED

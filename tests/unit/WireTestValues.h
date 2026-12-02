@@ -80,9 +80,15 @@ inline OrderEvent expectedEvent(int t, int e, EventShape shape)
     x.holdRemaining = v(t, e, 23);
     x.clientOrderIdHigh = v(t, e, 24);
     x.clientOrderIdLow = v(t, e, 25);
-    x.createdAtMs = v(t, e, 26);
-    x.updatedAtMs = v(t, e, 27);
+    x.createdAtUs = v(t, e, 26);
+    x.updatedAtUs = v(t, e, 27);
     x.meReason = static_cast<std::uint8_t>(200 + e);
+    x.liquidity = EventShape::SINGLE == shape ? money::Liquidity::MAKER
+        : EventShape::BATCH == shape          ? money::Liquidity::TAKER
+                                              : money::Liquidity::NONE;
+    x.cumQuoteQty = v(t, e, 30);
+    x.replaceClientOrderIdHigh = v(t, e, 31);
+    x.replaceClientOrderIdLow = v(t, e, 32);
     return x;
 }
 
@@ -103,7 +109,7 @@ inline OrderSnapshotEntry expectedSnapshotEntry(int e)
     x.remainingQty = v(t, e, 11);
     x.stopPrice = v(t, e, 12);
     x.displayQty = v(t, e, 13);
-    x.expiresAtMs = v(t, e, 14);
+    x.expiresAtUs = v(t, e, 14);
     x.holdAssetId = i(t, e, 15);
     x.holdAmount = v(t, e, 16);
     x.clientOrderIdHigh = v(t, e, 17);
@@ -113,8 +119,9 @@ inline OrderSnapshotEntry expectedSnapshotEntry(int e)
     x.hiddenQty = v(t, e, 21);
     x.sliceSeq = i(t, e, 22);
     x.budget = v(t, e, 23);
-    x.createdAtMs = v(t, e, 24);
-    x.updatedAtMs = v(t, e, 25);
+    x.createdAtUs = v(t, e, 24);
+    x.updatedAtUs = v(t, e, 25);
+    x.cumQuoteQty = v(t, e, 26);
     return x;
 }
 

@@ -20,14 +20,14 @@ constexpr const char *SCHEMA_LOCK_KEY = "8026942189057828973";
 // The columns the file creates, in table and ordinal order (information_schema names): a database whose relations
 // carry anything else is foreign.
 constexpr const char *EXPECTED_COLUMNS =
-    "md_candles.market_id:integer,md_candles.interval_s:integer,md_candles.bucket_start_ms:bigint,"
+    "md_candles.market_id:integer,md_candles.interval_s:integer,md_candles.bucket_start_us:bigint,"
     "md_candles.open:bigint,md_candles.high:bigint,md_candles.low:bigint,md_candles.close:bigint,"
     "md_candles.volume_base:numeric,md_candles.volume_quote:numeric,md_candles.trade_count:bigint,"
     "md_candles.last_trade_id:bigint,"
     "md_state.singleton:boolean,md_state.schema_version:integer,md_state.me_epoch:bigint,"
     "md_state.last_journal_seq:bigint,md_state.first_journal_seq:bigint,"
     "md_trades.market_id:integer,md_trades.trade_id:bigint,md_trades.price:bigint,md_trades.quantity:bigint,"
-    "md_trades.taker_is_buy:boolean,md_trades.executed_at_ms:bigint,md_trades.journal_seq:bigint";
+    "md_trades.taker_is_buy:boolean,md_trades.executed_at_us:bigint,md_trades.journal_seq:bigint";
 
 void rollback(PgConn &conn, std::int64_t timeoutMs)
 {
@@ -97,7 +97,7 @@ CandleRow candleOf(PGresult *r, int row)
     CandleRow c;
     c.marketId = std::stoi(PQgetvalue(r, row, 0));
     c.intervalS = std::stoi(PQgetvalue(r, row, 1));
-    c.bucketStartMs = std::stoll(PQgetvalue(r, row, 2));
+    c.bucketStartUs = std::stoll(PQgetvalue(r, row, 2));
     c.open = std::stoll(PQgetvalue(r, row, 3));
     c.high = std::stoll(PQgetvalue(r, row, 4));
     c.low = std::stoll(PQgetvalue(r, row, 5));
@@ -109,7 +109,7 @@ CandleRow candleOf(PGresult *r, int row)
     return c;
 }
 
-constexpr const char *CANDLE_COLUMNS = "market_id, interval_s, bucket_start_ms, open, high, low, close, "
+constexpr const char *CANDLE_COLUMNS = "market_id, interval_s, bucket_start_us, open, high, low, close, "
     "volume_base::text, volume_quote::text, trade_count, last_trade_id";
 
 }
@@ -309,12 +309,13 @@ StartVerdict startHistory(PgConn &conn, std::int64_t timeoutMs, MdState &state, 
     {
         return failed("COMMIT");
     }
-    detail = std::string(applied ? "schema version 1 applied" : "schema version 1 present") + " (sha256 " +
-        MARKET_HISTORY_SCHEMA_SHA256 + "), retention function version 1 (sha256 " + MARKET_RETENTION_SHA256 + ")";
+    detail = "schema version " + std::to_string(MARKET_HISTORY_SCHEMA_VERSION) + (applied ? " applied" : " present") +
+        " (sha256 " + MARKET_HISTORY_SCHEMA_SHA256 + "), retention function market_trades_prune_v2 (sha256 " +
+        MARKET_RETENTION_SHA256 + ")";
     return StartVerdict::READY;
 }
 
-Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &b, std::int64_t arrivalMs,
+Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &b, std::int64_t arrivalUs,
     std::string &error, const std::function<void()> &beforeCommit)
 {
     Result r;
@@ -364,7 +365,7 @@ Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &b, s
     if (!b.trades.empty())
     {
         const std::vector<TradeRow> &t = b.trades;
-        e = conn.exec("INSERT INTO md_trades (market_id, trade_id, price, quantity, taker_is_buy, executed_at_ms, "
+        e = conn.exec("INSERT INTO md_trades (market_id, trade_id, price, quantity, taker_is_buy, executed_at_us, "
             "journal_seq) SELECT * FROM unnest($1::int[], $2::bigint[], $3::bigint[], $4::bigint[], $5::boolean[], "
             "$6::bigint[], $7::bigint[])",
             { arrayOf(t, [](const TradeRow &x) { return std::to_string(x.marketId); }),
@@ -372,7 +373,7 @@ Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &b, s
                 arrayOf(t, [](const TradeRow &x) { return n64(x.price); }),
                 arrayOf(t, [](const TradeRow &x) { return n64(x.quantity); }),
                 arrayOf(t, [](const TradeRow &x) { return std::string(x.takerIsBuy ? "t" : "f"); }),
-                arrayOf(t, [](const TradeRow &x) { return n64(x.executedAtMs); }),
+                arrayOf(t, [](const TradeRow &x) { return n64(x.executedAtUs); }),
                 arrayOf(t, [](const TradeRow &x) { return n64(x.journalSeq); }) },
             timeoutMs, r, error, false);
         if (Exec::OK != e)
@@ -380,21 +381,21 @@ Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &b, s
             return stepFailed(e, "md_trades");
         }
         std::vector<CandleRow> c;
-        for (const auto &[key, row] : aggregate(t, arrivalMs))
+        for (const auto &[key, row] : aggregate(t, arrivalUs))
         {
             c.push_back(row);
         }
-        e = conn.exec("INSERT INTO md_candles (market_id, interval_s, bucket_start_ms, open, high, low, close, "
+        e = conn.exec("INSERT INTO md_candles (market_id, interval_s, bucket_start_us, open, high, low, close, "
             "volume_base, volume_quote, trade_count, last_trade_id) SELECT * FROM unnest($1::int[], $2::int[], "
             "$3::bigint[], $4::bigint[], $5::bigint[], $6::bigint[], $7::bigint[], $8::numeric[], $9::numeric[], "
-            "$10::bigint[], $11::bigint[]) ON CONFLICT (market_id, interval_s, bucket_start_ms) DO UPDATE SET "
+            "$10::bigint[], $11::bigint[]) ON CONFLICT (market_id, interval_s, bucket_start_us) DO UPDATE SET "
             "high = GREATEST(md_candles.high, EXCLUDED.high), low = LEAST(md_candles.low, EXCLUDED.low), "
             "close = EXCLUDED.close, volume_base = md_candles.volume_base + EXCLUDED.volume_base, "
             "volume_quote = md_candles.volume_quote + EXCLUDED.volume_quote, "
             "trade_count = md_candles.trade_count + EXCLUDED.trade_count, last_trade_id = EXCLUDED.last_trade_id",
             { arrayOf(c, [](const CandleRow &x) { return std::to_string(x.marketId); }),
                 arrayOf(c, [](const CandleRow &x) { return std::to_string(x.intervalS); }),
-                arrayOf(c, [](const CandleRow &x) { return n64(x.bucketStartMs); }),
+                arrayOf(c, [](const CandleRow &x) { return n64(x.bucketStartUs); }),
                 arrayOf(c, [](const CandleRow &x) { return n64(x.open); }),
                 arrayOf(c, [](const CandleRow &x) { return n64(x.high); }),
                 arrayOf(c, [](const CandleRow &x) { return n64(x.low); }),
@@ -443,7 +444,7 @@ bool readRecentTrades(PgConn &conn, std::int64_t timeoutMs, std::int32_t marketI
     std::vector<TradeRow> &out, std::string &error)
 {
     Result r;
-    if (Exec::OK != conn.exec("SELECT market_id, trade_id, price, quantity, taker_is_buy, executed_at_ms, journal_seq "
+    if (Exec::OK != conn.exec("SELECT market_id, trade_id, price, quantity, taker_is_buy, executed_at_us, journal_seq "
             "FROM md_trades WHERE market_id = $1 ORDER BY journal_seq DESC LIMIT $2",
             { std::to_string(marketId), n64(limit) }, timeoutMs, r, error, false))
     {
@@ -458,7 +459,7 @@ bool readRecentTrades(PgConn &conn, std::int64_t timeoutMs, std::int32_t marketI
         t.price = std::stoll(PQgetvalue(r.get(), i, 2));
         t.quantity = std::stoll(PQgetvalue(r.get(), i, 3));
         t.takerIsBuy = 't' == PQgetvalue(r.get(), i, 4)[0];
-        t.executedAtMs = std::stoll(PQgetvalue(r.get(), i, 5));
+        t.executedAtUs = std::stoll(PQgetvalue(r.get(), i, 5));
         t.journalSeq = std::stoll(PQgetvalue(r.get(), i, 6));
         out.push_back(t);
     }
@@ -470,7 +471,7 @@ bool readCandles(PgConn &conn, std::int64_t timeoutMs, std::int32_t marketId, st
 {
     Result r;
     if (Exec::OK != conn.exec(std::string("SELECT ") + CANDLE_COLUMNS + " FROM md_candles WHERE market_id = $1 AND "
-            "interval_s = $2 ORDER BY bucket_start_ms DESC LIMIT $3",
+            "interval_s = $2 ORDER BY bucket_start_us DESC LIMIT $3",
             { std::to_string(marketId), std::to_string(intervalS), n64(limit) }, timeoutMs, r, error, false))
     {
         return false;
@@ -484,12 +485,12 @@ bool readCandles(PgConn &conn, std::int64_t timeoutMs, std::int32_t marketId, st
 }
 
 bool readCandlesSince(PgConn &conn, std::int64_t timeoutMs, std::int32_t marketId, std::int32_t intervalS,
-    std::int64_t fromMs, std::vector<CandleRow> &out, std::string &error)
+    std::int64_t fromUs, std::vector<CandleRow> &out, std::string &error)
 {
     Result r;
     if (Exec::OK != conn.exec(std::string("SELECT ") + CANDLE_COLUMNS + " FROM md_candles WHERE market_id = $1 AND "
-            "interval_s = $2 AND bucket_start_ms >= $3 ORDER BY bucket_start_ms",
-            { std::to_string(marketId), std::to_string(intervalS), n64(fromMs) }, timeoutMs, r, error, false))
+            "interval_s = $2 AND bucket_start_us >= $3 ORDER BY bucket_start_us",
+            { std::to_string(marketId), std::to_string(intervalS), n64(fromUs) }, timeoutMs, r, error, false))
     {
         return false;
     }
@@ -502,7 +503,7 @@ bool readCandlesSince(PgConn &conn, std::int64_t timeoutMs, std::int32_t marketI
 }
 
 bool readSeed(PgConn &conn, std::int64_t timeoutMs, const std::vector<int> &markets, std::int64_t recentTrades,
-    std::int64_t candleHistory, std::int64_t nowMs, MarketSeed &out, std::string &error)
+    std::int64_t candleHistory, std::int64_t nowUs, MarketSeed &out, std::string &error)
 {
     out = MarketSeed{};
     for (const int id : markets)
@@ -513,18 +514,18 @@ bool readSeed(PgConn &conn, std::int64_t timeoutMs, const std::vector<int> &mark
         std::vector<CandleRow> window;
         if (!readRecentTrades(conn, timeoutMs, id, recentTrades, m.tape, error) ||
             !readCandles(conn, timeoutMs, id, 60, candleHistory, newest, error) ||
-            !readCandlesSince(conn, timeoutMs, id, 60, nowMs - TICKER_WINDOW_MS - 60'000, window, error))
+            !readCandlesSince(conn, timeoutMs, id, 60, nowUs - TICKER_WINDOW_US - 60 * MICROS_PER_SECOND, window, error))
         {
             return false;
         }
         std::map<std::int64_t, CandleRow> merged;
         for (const CandleRow &c : newest)
         {
-            merged[c.bucketStartMs] = c;
+            merged[c.bucketStartUs] = c;
         }
         for (const CandleRow &c : window)
         {
-            merged[c.bucketStartMs] = c;
+            merged[c.bucketStartUs] = c;
         }
         for (auto &kv : merged)
         {

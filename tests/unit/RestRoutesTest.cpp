@@ -57,6 +57,7 @@ struct FakeCore
     std::map<std::pair<std::int64_t, std::int32_t>, std::int64_t> available;
     std::vector<session::Command> seen;
     int pageSize = 2;
+    std::int64_t foreignRowUser = 0; // non-zero: every snapshot page also carries an order of this user (a defect)
     std::atomic<int> applied{ 0 };
     std::function<std::optional<session::Outcome>(const session::Command &)> hook;
 
@@ -87,7 +88,7 @@ struct FakeCore
             ack.userId = x->userId;
             ack.holdAssetId = 2;
             ack.holdAmount = x->price / FP * x->quantity;
-            ack.acceptedAtMs = 1'800'000'000'000;
+            ack.acceptedAtUs = 1'800'000'000'000'999; // the API answers it as is (epoch microseconds)
             const auto found = createKeys.find(key);
             if (found != createKeys.end())
             {
@@ -163,6 +164,21 @@ struct FakeCore
                 e.holdAmount = 5;
                 page.entries.push_back(e);
                 last = id;
+            }
+            if (0 != foreignRowUser)
+            {
+                wire::OrderSnapshotEntry f;
+                f.orderId = 999'999;
+                f.userId = foreignRowUser;
+                f.marketId = 1;
+                f.status = money::OrderStatus::NEW;
+                f.side = money::Side::BUY;
+                f.orderType = money::OrderType::LIMIT;
+                f.timeInForce = money::TimeInForce::GTC;
+                f.price = FP;
+                f.quantity = FP;
+                f.remainingQty = FP;
+                page.entries.push_back(f);
             }
             page.end.entryCount = static_cast<std::int32_t>(page.entries.size());
             page.end.nextOrderId = more ? last : 0;
@@ -569,6 +585,26 @@ TEST(routes_create_shape_refusals)
             KEY_A, "VALIDATION", "price" },
         { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1"})", KEY_A,
             "VALIDATION", "expiresAt" },
+        // not an int64 integer, or a sent 0 (the wire's "absent"): refused by the reader, whatever the time in force
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTC","price":"1","quantity":"1",)"
+          R"("expiresAt":0})", KEY_A, "VALIDATION", "must be an integer of epoch microseconds" },
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":9223372036854775808})", KEY_A, "VALIDATION", "expiresAt" },
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":0})", KEY_A, "VALIDATION", "expiresAt" },
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":-1})", KEY_A, "VALIDATION", "between 1000000000000000 and 9007199254740991" },
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":1.9e15})", KEY_A, "VALIDATION", "expiresAt" },
+        // outside [10^15, 2^53 - 1]: seconds or milliseconds below, nanoseconds above; one rule (createShapeProblem)
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":1700000000000})", KEY_A, "VALIDATION", "expiresAt must be epoch microseconds between" },
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":999999999999999})", KEY_A, "VALIDATION", "expiresAt must be epoch microseconds between" },
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":9007199254740992})", KEY_A, "VALIDATION", "expiresAt must be epoch microseconds between" },
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
+          R"("expiresAt":1700000000000000000})", KEY_A, "VALIDATION", "expiresAt must be epoch microseconds between" },
         { R"({"marketId":"1","side":"HOLD","type":"LIMIT","timeInForce":"GTC","price":"1","quantity":"1"})", KEY_A,
             "VALIDATION", "side" },
         { R"({"marketId":1,"side":"BUY","type":"LIMIT","timeInForce":"GTC","price":"1","quantity":"1"})", KEY_A,
@@ -587,13 +623,33 @@ TEST(routes_create_shape_refusals)
     CHECK(rig.core.seen.empty()); // nothing reached the core
     HttpResult r = rig.call("POST", "/api/v2/orders", LIMIT_BUY, { { "Idempotency-Key", KEY_A } });
     CHECK_MSG(401 == r.status, what(r));
-    // a GTD order with its expiry and a clientOrderId travel as given
+    // a GTD order with its expiry (epoch microseconds, passed through unchanged) and a clientOrderId travel as given
     r = rig.call("POST", "/api/v2/orders", R"({"marketId":"1","side":"SELL","type":"LIMIT","timeInForce":"GTD","price":"1",)"
-        R"("quantity":"1","expiresAt":1900000000000,"clientOrderId":"0fa1b2c3-d4e5-4f60-8172-93a4b5c6d7e8"})", as(7, KEY_A));
+        R"("quantity":"1","expiresAt":1900000000000123,"clientOrderId":"0fa1b2c3-d4e5-4f60-8172-93a4b5c6d7e8"})", as(7, KEY_A));
     CHECK_MSG(201 == r.status, what(r));
+    // acceptedAt is the core's epoch microseconds as is, not rounded to milliseconds
+    CHECK_MSG(1'800'000'000'000'999 == body(r).at("acceptedAt").as_int64(), what(r));
     std::lock_guard<std::mutex> l(rig.core.mutex);
     const auto &c = std::get<wire::CreateOrder>(rig.core.seen.back());
-    CHECK(1'900'000'000'000 == c.expiresAtMs && 0x0fa1b2c3d4e54f60LL == c.clientOrderIdHigh && money::Side::SELL == c.side);
+    CHECK(1'900'000'000'000'123 == c.expiresAtUs && 0x0fa1b2c3d4e54f60LL == c.clientOrderIdHigh && money::Side::SELL == c.side);
+}
+
+// The bounds the API accepts, 10^15 (2001-09-09) and 2^53 - 1 epoch microseconds, are taken as is.
+TEST(routes_create_expires_at_bounds)
+{
+    Rig rig;
+    rig.start();
+    const char *keys[] = { KEY_A, "22222222-3333-4444-8555-666666666666" };
+    const std::int64_t bounds[] = { 1'000'000'000'000'000, 9'007'199'254'740'991 };
+    for (int i = 0; i < 2; ++i)
+    {
+        const HttpResult r = rig.call("POST", "/api/v2/orders", R"({"marketId":"1","side":"SELL","type":"LIMIT",)"
+            R"("timeInForce":"GTD","price":"1","quantity":"1","expiresAt":)" + std::to_string(bounds[i]) + "}",
+            as(7, keys[i]));
+        CHECK_MSG(201 == r.status, what(r));
+        std::lock_guard<std::mutex> l(rig.core.mutex);
+        CHECK(!rig.core.seen.empty() && bounds[i] == std::get<wire::CreateOrder>(rig.core.seen.back()).expiresAtUs);
+    }
 }
 
 // Every reject reason through POST /orders: the status, code, reason and keyFinal of the table, Retry-After where set.
@@ -797,6 +853,18 @@ TEST(routes_open_orders_pages_and_read_cache)
     CHECK_MSG(400 == r.status, what(r));
     r = rig.call("GET", "/api/v2/orders?userId=8", "", as(7));
     CHECK_MSG(400 == r.status && r.body.find("userId") != std::string::npos, what(r));
+}
+
+// A snapshot page that carries another user's order (a misattributed core reply) never shows it to the caller.
+TEST(routes_open_orders_drop_foreign_rows)
+{
+    Rig rig;
+    rig.core.foreignRowUser = 8; // set before the server threads start
+    rig.start();
+    CHECK(201 == rig.call("POST", "/api/v2/orders", LIMIT_BUY, as(7, KEY_A)).status);
+    const HttpResult r = rig.call("GET", "/api/v2/orders", "", as(7));
+    CHECK_MSG(200 == r.status && 1 == body(r).at("orders").as_array().size(), what(r));
+    CHECK_MSG(r.body.find("999999") == std::string::npos, what(r));
 }
 
 TEST(routes_bulk_cancel)

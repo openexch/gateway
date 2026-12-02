@@ -145,7 +145,8 @@ enum class OutcomeKind : std::uint8_t
     OUTCOME_UNKNOWN,  // 504: offered and unanswered at the deadline; it may or may not have been applied
     CORE_UNAVAILABLE, // 503: never offered before the deadline (no registered session); nothing was sent
     OVERLOADED,       // 503: the request table was full, or a query waited for the budget until its deadline
-    INTERNAL,         // 500: the transport refused the frame (TRANSPORT_ERROR), a defect; not retried
+    INTERNAL,         // 500: the transport refused the frame (TRANSPORT_ERROR), or a snapshot reply's End did not count
+                      // the rows that arrived: a defect; not retried by the session
 };
 const char *nameOf(OutcomeKind kind) noexcept;
 

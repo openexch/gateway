@@ -59,14 +59,14 @@ BookStamps readBookStamps(const std::uint8_t *payload, std::size_t length) noexc
         return s;
     }
     const std::uint8_t *block = payload + codec::MESSAGE_HEADER_LENGTH;
-    s.timestampMs = readI64(block + 4);
+    s.sentAtUs = readI64(block + 4);
     s.bidVersion = readI64(block + 12);
     s.askVersion = readI64(block + 20);
     return s;
 }
 
-BookCore::BookCore(BookCoreSettings settings, MdStats &stats, std::function<std::int64_t()> wallClockMs) :
-    m_settings(std::move(settings)), m_stats(stats), m_wallClockMs(std::move(wallClockMs))
+BookCore::BookCore(BookCoreSettings settings, MdStats &stats, std::function<std::int64_t()> wallClockUs) :
+    m_settings(std::move(settings)), m_stats(stats), m_wallClockUs(std::move(wallClockUs))
 {
     for (const int id : m_settings.expectedMarkets)
     {
@@ -242,7 +242,7 @@ void BookCore::onBookFrame(const fwd::BookFrame &f, const std::uint8_t *payload,
             m.status.lastBookFrameNs = nowNs;
             m.stamps = readBookStamps(payload, length);
             emit(id, make(renderBookSnapshot(id, &m_stitcher.ladder(id), m_stitcher.ladder(id).version(),
-                m.stamps.timestampMs, false), FrameType::BOOK_SNAPSHOT));
+                m.stamps.sentAtUs, false), FrameType::BOOK_SNAPSHOT));
             m.sent = Sent::FRESH;
             return;
         case fwd::LadderOutcome::DELTA_APPLIED:
@@ -279,7 +279,7 @@ Frame BookCore::snapshotFrame(int id, std::int64_t nowNs, Sent *kind) const
     {
         *kind = fresh ? Sent::FRESH : levels ? Sent::STALE_LEVELS : Sent::STALE_EMPTY;
     }
-    return make(renderBookSnapshot(id, levels ? &l : nullptr, l.version(), m.stamps.timestampMs, !fresh),
+    return make(renderBookSnapshot(id, levels ? &l : nullptr, l.version(), m.stamps.sentAtUs, !fresh),
         FrameType::BOOK_SNAPSHOT);
 }
 
@@ -288,7 +288,7 @@ void BookCore::emitStale(int id, std::int64_t nowNs)
     Market &m = market(id);
     const fwd::BookLadder &l = m_stitcher.ladder(id);
     const bool levels = fwd::LadderState::OK == l.state();
-    emit(id, make(renderBookSnapshot(id, levels ? &l : nullptr, l.version(), m.stamps.timestampMs, true),
+    emit(id, make(renderBookSnapshot(id, levels ? &l : nullptr, l.version(), m.stamps.sentAtUs, true),
         FrameType::BOOK_SNAPSHOT));
     m.sent = levels ? Sent::STALE_LEVELS : Sent::STALE_EMPTY;
     (void)nowNs;
@@ -409,7 +409,7 @@ void BookCore::initialState(std::uint64_t, Conn &conn, std::int64_t nowNs)
         send(conn, snapshotFrame(conn.market, nowNs, nullptr));
 #ifdef MD_NC_EMPTY_SERIES
         // control build only (never published): empty series in place of the history the service does not have
-        send(conn, make(renderTradesBatch(conn.market, {}, m_wallClockMs()), FrameType::TRADES_BATCH));
+        send(conn, make(renderTradesBatch(conn.market, {}, m_wallClockUs()), FrameType::TRADES_BATCH));
         send(conn, make(renderCandleHistory(conn.market, "1m", {}), FrameType::CANDLE_HISTORY));
         return;
 #endif
@@ -475,7 +475,7 @@ void BookCore::ping(std::uint64_t connId)
     const auto it = m_conns.find(connId);
     if (m_conns.end() != it)
     {
-        send(it->second, make(renderPong(m_wallClockMs()), FrameType::PONG));
+        send(it->second, make(renderPong(m_wallClockUs()), FrameType::PONG));
     }
 }
 

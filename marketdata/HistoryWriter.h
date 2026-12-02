@@ -62,7 +62,7 @@ public:
 
     // The wall clock: the 24 h window of the live path's start, and the arrival time handed to the candle aggregation
     // (only the MD_NC_WALLCLOCK_BUCKET test build reads that).
-    std::function<std::int64_t()> arrivalClockMs;
+    std::function<std::int64_t()> arrivalClockUs; // epoch microseconds
 
 private:
     void run();

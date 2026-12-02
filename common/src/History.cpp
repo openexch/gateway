@@ -18,11 +18,11 @@ constexpr std::size_t MAX_CURSOR_CHARS = 256;
 
 const char *ORDER_COLUMNS = "order_id, client_order_id::text, market_id, side, type, time_in_force, price, stop_price, "
     "quantity, filled_quantity, remaining_quantity, status, reason, me_reason, me_order_id, hold_asset_id, hold_amount, "
-    "hold_remaining, created_at_ms, updated_at_ms";
-const char *FILL_COLUMNS = "trade_id, order_id, market_id, side, price, quantity, maker, executed_at_ms";
+    "hold_remaining, created_at_us, updated_at_us";
+const char *FILL_COLUMNS = "trade_id, order_id, market_id, side, price, quantity, maker, executed_at_us";
 const char *TRAIL_COLUMNS = "order_id, event_seq, event, status, core_log_position, me_epoch, me_log_position, "
-    "me_journal_seq, liquidity, trade_id, last_price, last_qty, hold_remaining, at_ms, me_timestamp_ms";
-const char *MOVEMENT_COLUMNS = "journal_seq, leg_no, log_position, kind, asset_id, delta, balance_after, at_ms, "
+    "me_journal_seq, liquidity, trade_id, last_price, last_qty, hold_remaining, at_us, me_timestamp_us";
+const char *MOVEMENT_COLUMNS = "journal_seq, leg_no, log_position, kind, asset_id, delta, balance_after, at_us, "
     "trade_id, market_id";
 
 const std::array<const char *, 10> STATUSES = { "NEW", "PARTIALLY_FILLED", "FILLED", "CANCELLED", "REJECTED", "EXPIRED",
@@ -231,7 +231,7 @@ namespace {
 Statement movementsStatement(const PageRequest &r)
 {
     Statement s;
-    s.sql = std::string("SELECT ") + MOVEMENT_COLUMNS + " FROM gateway_balance_movements_v1 WHERE ";
+    s.sql = std::string("SELECT ") + MOVEMENT_COLUMNS + " FROM gateway_balance_movements_v2 WHERE ";
 #ifdef GW_NC_MOVEMENTS_NO_OWNER
     s.sql += "TRUE"; // test build only: no owner filter
 #else
@@ -289,7 +289,7 @@ Statement pageStatement(const PageRequest &r)
 #ifndef GW_NC_OFFSET_PAGING
     if (r.after)
     {
-        s.sql += orders ? " AND (updated_at_ms, order_id) < (" : " AND (executed_at_ms, trade_id, order_id) < (";
+        s.sql += orders ? " AND (updated_at_us, order_id) < (" : " AND (executed_at_us, trade_id, order_id) < (";
         s.sql += param(s.params, std::to_string(r.after->a)) + "::bigint, ";
         s.sql += param(s.params, std::to_string(r.after->b)) + "::bigint";
         if (!orders)
@@ -300,7 +300,7 @@ Statement pageStatement(const PageRequest &r)
         s.sql += ")";
     }
 #endif
-    s.sql += orders ? " ORDER BY updated_at_ms DESC, order_id DESC" : " ORDER BY executed_at_ms DESC, trade_id DESC, order_id DESC";
+    s.sql += orders ? " ORDER BY updated_at_us DESC, order_id DESC" : " ORDER BY executed_at_us DESC, trade_id DESC, order_id DESC";
     // one row more than the page tells whether another page exists
     const std::int64_t fetch = r.limit < INT64_MAX ? r.limit + 1 : r.limit;
     s.sql += " LIMIT ";
@@ -421,8 +421,8 @@ bool orderJson(const Row &row, std::string &json, Key &key, std::string &problem
     const std::int64_t holdAsset = r.number(15, "hold_asset_id");
     const std::int64_t holdAmount = r.number(16, "hold_amount");
     const auto holdRemaining = r.optNumber(17, "hold_remaining");
-    const std::int64_t createdAt = r.number(18, "created_at_ms");
-    const std::int64_t updatedAt = r.number(19, "updated_at_ms");
+    const std::int64_t createdAt = r.number(18, "created_at_us");
+    const std::int64_t updatedAt = r.number(19, "updated_at_us");
     if (!problem.empty())
     {
         problem += " (row order_id " + r.raw(0) + ")";
@@ -465,7 +465,7 @@ bool fillJson(const Row &row, std::string &json, Key &key, std::string &problem)
     const std::int64_t price = r.number(4, "price");
     const std::int64_t quantity = r.number(5, "quantity");
     const std::string maker = r.text(6, "maker");
-    const std::int64_t executedAt = r.number(7, "executed_at_ms");
+    const std::int64_t executedAt = r.number(7, "executed_at_us");
     if (problem.empty() && "t" != maker && "f" != maker)
     {
         r.fail("maker", "is not a boolean");
@@ -499,7 +499,7 @@ bool movementJson(const Row &row, const std::map<std::int32_t, std::string> &ass
     const std::int64_t assetId = r.number(4, "asset_id");     // NULL: a settle of a market the database cannot name
     const auto delta = r.optNumber(5, "delta");     // NULL: a settle whose earlier leg is gone; never guessed
     const std::int64_t balanceAfter = r.number(6, "balance_after");
-    const auto at = r.optNumber(7, "at_ms");
+    const auto at = r.optNumber(7, "at_us");
     const auto tradeId = r.optNumber(8, "trade_id");
     const auto marketId = r.optNumber(9, "market_id");
     if (problem.empty() && (assetId < INT32_MIN || assetId > INT32_MAX))
@@ -544,8 +544,8 @@ bool trailJson(const Row &row, std::string &json, Key &key, std::string &problem
     const std::int64_t lastPrice = r.number(10, "last_price");
     const std::int64_t lastQty = r.number(11, "last_qty");
     const std::int64_t holdRemaining = r.number(12, "hold_remaining");
-    const std::int64_t at = r.number(13, "at_ms");
-    const std::int64_t meAt = r.number(14, "me_timestamp_ms");
+    const std::int64_t at = r.number(13, "at_us");
+    const std::int64_t meAt = r.number(14, "me_timestamp_us");
     if (!problem.empty())
     {
         problem += " (row order_id " + r.raw(0) + ", event_seq " + r.raw(1) + ")";

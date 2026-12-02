@@ -60,13 +60,13 @@ std::string shaOfStored(const std::string &hexText)
 
 const char *EVENT_INSERT =
     "INSERT INTO oe_order_events (journal_seq, order_id, user_id, event, status, core_log_position, liquidity, me_epoch, "
-    "me_journal_seq, me_log_position, me_timestamp_ms, trade_id, last_price, last_qty, hold_remaining, at_ms, payload) "
+    "me_journal_seq, me_log_position, me_timestamp_us, trade_id, last_price, last_qty, hold_remaining, at_us, payload) "
     "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::bytea)";
 
 const char *ORDER_UPSERT =
     "INSERT INTO oe_orders (order_id, user_id, client_order_id, market_id, side, type, time_in_force, price, stop_price, "
     "quantity, filled_quantity, remaining_quantity, status, reason, me_reason, me_order_id, hold_asset_id, hold_amount, "
-    "hold_remaining, created_at_ms, updated_at_ms, last_event_seq, last_log_position) "
+    "hold_remaining, created_at_us, updated_at_us, last_event_seq, last_log_position) "
     "VALUES ($1, $2, NULLIF($3, '')::uuid, $4, $5, $6, $7, NULLIF($8, '')::bigint, NULLIF($9, '')::bigint, $10, $11, $12, "
     "$13, NULLIF($14, ''), NULLIF($15, '')::smallint, NULLIF($16, '')::bigint, $17, $18, $19, $20, $21, $22, $23) "
     "ON CONFLICT (order_id) DO UPDATE SET user_id = EXCLUDED.user_id, client_order_id = EXCLUDED.client_order_id, "
@@ -75,8 +75,8 @@ const char *ORDER_UPSERT =
     "filled_quantity = EXCLUDED.filled_quantity, remaining_quantity = EXCLUDED.remaining_quantity, "
     "status = EXCLUDED.status, reason = EXCLUDED.reason, me_reason = EXCLUDED.me_reason, "
     "me_order_id = EXCLUDED.me_order_id, hold_asset_id = EXCLUDED.hold_asset_id, hold_amount = EXCLUDED.hold_amount, "
-    "hold_remaining = EXCLUDED.hold_remaining, created_at_ms = EXCLUDED.created_at_ms, "
-    "updated_at_ms = EXCLUDED.updated_at_ms, last_event_seq = EXCLUDED.last_event_seq, "
+    "hold_remaining = EXCLUDED.hold_remaining, created_at_us = EXCLUDED.created_at_us, "
+    "updated_at_us = EXCLUDED.updated_at_us, last_event_seq = EXCLUDED.last_event_seq, "
     "last_log_position = EXCLUDED.last_log_position WHERE oe_orders.last_event_seq < EXCLUDED.last_event_seq";
 
 #ifdef PROJ_NC_DROP_ONE
@@ -93,8 +93,8 @@ std::int64_t dropSeq()
 #endif
 
 const char *FILL_INSERT =
-    "INSERT INTO oe_fills (trade_id, order_id, user_id, market_id, side, price, quantity, maker, executed_at_ms, "
-    "event_seq, core_log_position, me_epoch, me_journal_seq, me_log_position, me_timestamp_ms) "
+    "INSERT INTO oe_fills (trade_id, order_id, user_id, market_id, side, price, quantity, maker, executed_at_us, "
+    "event_seq, core_log_position, me_epoch, me_journal_seq, me_log_position, me_timestamp_us) "
     "VALUES ($1, $2, $3, $4, $5, $6, $7, $8::boolean, $9, $10, $11, $12, $13, $14, $15)";
 
 }
@@ -208,7 +208,7 @@ bool prunedSequences(PgConn &conn, std::int64_t timeoutMs, const std::vector<Uns
     {
         seqList += (i ? "," : "") + std::to_string(seqs[i].seq);
         orderList += (i ? "," : "") + std::to_string(seqs[i].orderId);
-        atList += (i ? "," : "") + std::to_string(seqs[i].atMs);
+        atList += (i ? "," : "") + std::to_string(seqs[i].atUs);
     }
     seqList += "}";
     orderList += "}";
@@ -216,11 +216,11 @@ bool prunedSequences(PgConn &conn, std::int64_t timeoutMs, const std::vector<Uns
 #ifdef PROJ_NC_PRUNED_NO_TIME_BOUND
     const char *timeBound = ""; // test build only: the record's own time is not compared with the deletes' cutoff
 #else
-    const char *timeBound = " AND s.at_ms < p.max_before_ms";
+    const char *timeBound = " AND s.at_us < p.max_before_us";
 #endif
     Result r;
     if (Exec::OK != conn.exec(std::string("SELECT s.seq FROM unnest($1::bigint[], $2::bigint[], $3::bigint[]) AS s(seq, "
-            "order_id, at_ms), oe_projection_pruned p WHERE s.seq <= p.up_to_seq") + timeBound + " AND NOT EXISTS "
+            "order_id, at_us), oe_projection_pruned p WHERE s.seq <= p.up_to_seq") + timeBound + " AND NOT EXISTS "
             "(SELECT 1 FROM oe_order_events e WHERE e.journal_seq = s.seq) AND NOT EXISTS (SELECT 1 FROM oe_orders o "
             "WHERE o.order_id = s.order_id)", { seqList, orderList, atList }, timeoutMs, r, error, false))
     {
@@ -396,7 +396,7 @@ bool HistoryWork::write(PgConn &conn, const std::string &, StateAdvance &advance
     {
         if (Item::Kind::COMPARE == i.kind && i.record.seq <= m_state.appliedSeq && 0 == stored.count(i.record.seq))
         {
-            unstored.push_back({ i.record.seq, i.record.event.orderId, i.record.event.updatedAtMs });
+            unstored.push_back({ i.record.seq, i.record.event.orderId, i.record.event.updatedAtUs });
         }
     }
     std::set<std::int64_t> pruned;

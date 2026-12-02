@@ -245,7 +245,7 @@ class Rig
 {
 public:
     explicit Rig(st::StreamCoreSettings s = settings()) :
-        core(s, fake, [this] { return config; })
+        core(s, fake, [this] { return config; }, nullptr, &streamStats)
     {
         auto c = std::make_shared<gs::CoreConfig>();
         wire::AssetConfig usd;
@@ -315,7 +315,9 @@ public:
 
     FakeCore fake;
     std::shared_ptr<const gs::CoreConfig> config;
+    st::StreamStats streamStats; // before core: the core writes its counters here
     st::StreamCore core;
+    const st::StreamStats &stats() const { return streamStats; }
     std::deque<Client> clients;
     std::vector<std::uint64_t> connIds;
     std::uint64_t nextConn = 0;

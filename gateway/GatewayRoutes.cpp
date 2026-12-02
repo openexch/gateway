@@ -176,7 +176,9 @@ public:
         return v;
     }
 
-    // epoch milliseconds: a JSON integer above 0; 0 when absent
+    // a time: a JSON integer that fits an int64, returned as sent (epoch microseconds; rest::createShapeProblem holds the
+    // range rule for every entry path); 0 when absent. A sent 0 is refused here: 0 is the wire's "absent", and a time
+    // the client sent must never read as no time at all.
     std::int64_t time(const char *key)
     {
         const json::value *v = m_o.if_contains(key);
@@ -184,15 +186,13 @@ public:
         {
             return 0;
         }
-        if (v->is_int64() && v->as_int64() > 0)
+        // the parser keeps every integer up to INT64_MAX as an int64 (only a larger one is a uint64): one branch
+        if (v->is_int64() && 0 != v->as_int64())
         {
             return v->as_int64();
         }
-        if (v->is_uint64() && v->as_uint64() <= static_cast<std::uint64_t>(INT64_MAX) && v->as_uint64() > 0)
-        {
-            return static_cast<std::int64_t>(v->as_uint64());
-        }
-        fail(key, "must be a positive integer (epoch milliseconds)");
+        fail(key, "must be an integer of epoch microseconds between " + std::to_string(rest::MIN_API_TIME_US) + " and " +
+            std::to_string(rest::MAX_API_TIME_US));
         return 0;
     }
 
@@ -581,7 +581,7 @@ void GatewayApi::createOrder(const Ex &ex)
     c.stopPrice = f.money("stopPrice", false);
     c.trailingDelta = f.money("trailingDelta", false);
     c.displayQty = f.money("displayQuantity", false);
-    c.expiresAtMs = f.time("expiresAt");
+    c.expiresAtUs = f.time("expiresAt");
     if (const auto coid = f.text("clientOrderId", false))
     {
         const auto uuid = rest::parseUuid(*coid);
@@ -633,7 +633,7 @@ void GatewayApi::createOrder(const Ex &ex)
                 idJson(ack->orderId) + ",\"status\":" + api::quote(rest::nameOf(ack->status)) + ",\"duplicate\":" +
                 (ack->duplicate ? "true" : "false") + ",\"marketId\":" + idJson(ack->marketId) + ",\"hold\":{\"assetId\":" +
                 idJson(ack->holdAssetId) + ",\"amount\":" + moneyJson(ack->holdAmount) + "},\"acceptedAt\":" +
-                std::to_string(ack->acceptedAtMs) + ",\"eventSeq\":" + std::to_string(ack->eventSeq) + "}"));
+                std::to_string(ack->acceptedAtUs) + ",\"eventSeq\":" + std::to_string(ack->eventSeq) + "}"));
         });
     });
 }

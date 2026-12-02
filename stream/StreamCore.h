@@ -153,6 +153,7 @@ struct StreamStats : follow::EventFollowerStats
     std::atomic<std::uint64_t> windowResumes{ 0 };     // resumes served from the window
     std::atomic<std::uint64_t> closedAtBound{ 0 };     // connections closed 4001
     std::atomic<std::uint64_t> staleBalanceLines{ 0 }; // lines discarded while a balance read was in flight
+    std::atomic<std::uint64_t> foreignSnapshotRows{ 0 }; // snapshot rows of another user, dropped (a defect upstream)
 };
 
 class StreamCore : private follow::EventFollowerListener

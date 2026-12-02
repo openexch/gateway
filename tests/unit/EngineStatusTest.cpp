@@ -277,32 +277,35 @@ TEST(engine_snapshot_matched_and_diverged)
     core.ingest({ answered(health("LEADER", 3, 9000, 9000), coreMetrics(0, 8192, 10, hashA)),
                     answered(health("FOLLOWER", 3, 9000, 9000), coreMetrics(1, 8192, 10, hashA)),
                     answered(health("FOLLOWER", 3, 9000, 9000), coreMetrics(2, 8192, 11, hashA)) },
-        100'000);
+        100'000'000);
     CHECK(8192 == core.snapshot().position.value_or(-9));
-    CHECK(90'000 == core.snapshot().atMs.value_or(-9));
+    CHECK(90'000'000 == core.snapshot().atUs.value_or(-9)); // epoch microseconds: the poll time minus 10 s
     CHECK("matched" == core.snapshot().agreement.value_or(""));
     CHECK(core.divergedNodes().empty());
     CHECK("matched" == node(core, 2).snapshot.agreement.value_or(""));
     core.ingest({ answered(health("LEADER", 3, 9000, 9000), coreMetrics(0, 8192, 11, hashA)),
                     answered(health("FOLLOWER", 3, 9000, 9000), coreMetrics(1, 8192, 11, hashB)),
                     answered(health("FOLLOWER", 3, 9000, 9000), coreMetrics(2, 8192, 12, hashA)) },
-        101'000);
+        101'000'000);
     CHECK("diverged" == core.snapshot().agreement.value_or(""));
     CHECK(1 == core.divergedNodes().size() && 1 == core.divergedNodes()[0]);
     CHECK("diverged" == node(core, 1).snapshot.agreement.value_or(""));
     CHECK("matched" == node(core, 0).snapshot.agreement.value_or(""));
-    CHECK(90'000 == node(core, 0).snapshot.atMs.value_or(-9)); // fixed when first seen: the moving age does not move it
+    CHECK(90'000'000 == node(core, 0).snapshot.atUs.value_or(-9)); // fixed when first seen: the moving age does not move it
     const json::object f = parsed(en::engineFrame(core, en::ClusterModel(en::Flavor::MATCHING_ENGINE, {})));
     CHECK("diverged" == f.at("core").at("snapshot").at("agreement").as_string());
     CHECK(1 == f.at("core").at("snapshot").at("divergedNodes").as_array().size());
+    // time points are epoch microseconds, under the name that says so
+    CHECK(90'000'000 == f.at("core").at("snapshot").at("atUs").as_int64() && !f.at("core").at("snapshot").as_object().contains("atMs"));
+    CHECK(90'000'000 == f.at("core").at("nodes").at(0).at("snapshot").at("atUs").as_int64());
     // a node at another position is not compared; one hash alone decides nothing
     core.ingest({ answered(health("LEADER", 3, 9000, 9000), coreMetrics(0, 16384, 0, hashA)),
                     answered(health("FOLLOWER", 3, 9000, 9000), coreMetrics(1, 8192, 12, hashB)),
                     answered(health("FOLLOWER", 3, 9000, 9000), coreMetrics(2)) },
-        102'000);
+        102'000'000);
     CHECK(16384 == core.snapshot().position.value_or(-9));
     CHECK(!core.snapshot().agreement);
-    CHECK(102'000 == core.snapshot().atMs.value_or(-9));
+    CHECK(102'000'000 == core.snapshot().atUs.value_or(-9));
     // the pure rule with an even split: the lowest id's hash is the reference
     std::vector<en::NodeView> nodes(4);
     for (int i = 0; i < 4; ++i)
@@ -315,6 +318,24 @@ TEST(engine_snapshot_matched_and_diverged)
     CHECK("diverged" == en::snapshotAgreement(nodes, 5, diverged).value_or(""));
     CHECK(2 == diverged.size() && 1 == diverged[0] && 3 == diverged[1]);
     CHECK(!en::snapshotAgreement(nodes, 6, diverged));
+}
+
+// A snapshot age the node reports that reaches before the epoch (up to INT64_MAX seconds) is no time: atUs stays null,
+// and the age is never multiplied into an overflow.
+TEST(engine_snapshot_age_beyond_the_epoch_is_no_time)
+{
+    const std::int64_t nowUs = 1'800'000'000'000'000;
+    for (const std::int64_t age : { INT64_MAX, INT64_MAX / 1'000'000 + 1, nowUs / 1'000'000 + 1 })
+    {
+        en::ClusterModel core(en::Flavor::CORE, three());
+        core.ingest({ answered(health("LEADER", 3, 9000, 9000), coreMetrics(0, 8192, age)), silent(), silent() }, nowUs);
+        CHECK_MSG(!node(core, 0).snapshot.atUs, "age " + std::to_string(age) + " read as a time");
+        CHECK(8192 == node(core, 0).snapshot.position.value_or(-9)); // the position is still shown
+    }
+    en::ClusterModel edge(en::Flavor::CORE, three());
+    edge.ingest({ answered(health("LEADER", 3, 9000, 9000), coreMetrics(0, 8192, nowUs / 1'000'000)), silent(), silent() },
+        nowUs);
+    CHECK(0 == node(edge, 0).snapshot.atUs.value_or(-9)); // exactly the epoch: still a time
 }
 
 TEST(engine_snapshot_hash_is_digits_only)
@@ -442,17 +463,17 @@ TEST(engine_matching_engine_block)
     const std::string meMetrics1 = "match_cluster_role 0\nmatch_member_id 1\nmatch_snapshot_age_seconds -1\n"
                                    "match_engine_next_journal_seq 151\n";
     me.ingest({ answered(health("LEADER", 7, 500, 500), meMetrics0), answered(health("FOLLOWER", 7, 480, 500), meMetrics1) },
-        200'000);
+        200'000'000);
     CHECK(0 == me.leaderId().value_or(-9) && 7 == me.term().value_or(-9));
     CHECK(20 == node(me, 1).behindBytes.value_or(-9));
     CHECK(!node(me, 0).snapshot.position);                   // this engine sent no snapshot position series
-    CHECK(140'000 == node(me, 0).snapshot.atMs.value_or(-9)); // its age is
-    CHECK(!node(me, 1).snapshot.atMs);                       // -1 = never
-    CHECK(140'000 == me.snapshot().atMs.value_or(-9));
+    CHECK(140'000'000 == node(me, 0).snapshot.atUs.value_or(-9)); // its age is
+    CHECK(!node(me, 1).snapshot.atUs);                       // -1 = never
+    CHECK(140'000'000 == me.snapshot().atUs.value_or(-9));
     en::ClusterModel core(en::Flavor::CORE, three());
     core.ingest({ answered(health("LEADER", 3, 10, 10), coreMetrics(0)), answered(health("FOLLOWER", 3, 10, 10), coreMetrics(1)),
                     silent() },
-        200'000);
+        200'000'000);
     const json::object f = parsed(en::engineFrame(core, me));
     CHECK(100 == f.at("bridge").at("consumedJournalSeq").as_int64());
     CHECK(150 == f.at("bridge").at("meJournalSeq").as_int64());
@@ -468,16 +489,16 @@ TEST(engine_election_events)
     };
     // the first leader seen is not an election
     CHECK(round(answered(health("LEADER", 3, 4096, 4096), coreMetrics(0)), answered(health("FOLLOWER", 3, 4096, 4096), coreMetrics(1)),
-              answered(health("FOLLOWER", 3, 4096, 4096), coreMetrics(2)), 1000)
+              answered(health("FOLLOWER", 3, 4096, 4096), coreMetrics(2)), 1'000'000)
               .empty());
     CHECK(!core.lastElection());
     // the leader dies: its followers still follow (no election yet), the dead leader's row is unreachable
     CHECK(round(silent(), answered(health("FOLLOWER", 3, 4096, 4096), coreMetrics(1)),
-              answered(health("FOLLOWER", 3, 4096, 4096), coreMetrics(2)), 2000)
+              answered(health("FOLLOWER", 3, 4096, 4096), coreMetrics(2)), 2'000'000)
               .empty());
     // the followers say they are electing: start
     const auto start = round(silent(), answered(health("CANDIDATE", 3, 4096, 4096, "election"), coreMetrics(1)),
-        answered(health("FOLLOWER", 3, 4096, 4096, "election"), coreMetrics(2)), 3000);
+        answered(health("FOLLOWER", 3, 4096, 4096, "election"), coreMetrics(2)), 3'000'000);
     CHECK(1 == start.size());
     if (1 == start.size())
     {
@@ -491,20 +512,21 @@ TEST(engine_election_events)
     }
     // still electing: no second start
     CHECK(round(silent(), answered(health("CANDIDATE", 4, 4096, 4096, "election"), coreMetrics(1)),
-              answered(health("FOLLOWER", 4, 4096, 4096, "election"), coreMetrics(2)), 3500)
+              answered(health("FOLLOWER", 4, 4096, 4096, "election"), coreMetrics(2)), 3'500'000)
               .empty());
     // a new leader: end, with the old and new leader and term
     const auto end = round(silent(), answered(health("LEADER", 4, 4200, 4200), coreMetrics(1)),
-        answered(health("FOLLOWER", 4, 4200, 4200), coreMetrics(2)), 4000);
+        answered(health("FOLLOWER", 4, 4200, 4200), coreMetrics(2)), 4'000'000);
     CHECK(1 == end.size());
     if (1 == end.size())
     {
         CHECK("end" == end[0].phase);
         CHECK(0 == end[0].previousLeaderId.value_or(-9) && 1 == end[0].leaderId.value_or(-9));
         CHECK(3 == end[0].previousTerm.value_or(-9) && 4 == end[0].term.value_or(-9));
-        CHECK(3000 == end[0].observedGapMs.value_or(-9)); // last round that saw the old leader (1000) to this one
+        CHECK(3000 == end[0].observedGapMs.value_or(-9)); // a duration in ms: the last round that saw the old leader to this one
         const json::object f = parsed(en::electionFrame("core", end[0]));
         CHECK(f.at("durationMs").is_null() && f.at("firstEntryPosition").is_null());
+        CHECK(4'000'000 == f.at("atUs").as_int64() && !f.contains("atMs")); // the time point: epoch microseconds
         // order entry reopened: no source in oe-stream (absent -> an explicit null, never a missing key)
         const json::value *reopened = f.if_contains("orderEntryReopened");
         CHECK_MSG(nullptr != reopened && reopened->is_null(), "election end without an explicit orderEntryReopened null");
@@ -514,16 +536,17 @@ TEST(engine_election_events)
     CHECK(1 == frame.at("core").at("lastElection").at("leaderId").as_int64());
     CHECK(0 == frame.at("core").at("lastElection").at("previousLeaderId").as_int64());
     CHECK(frame.at("core").at("lastElection").at("durationMs").is_null());
+    CHECK(4'000'000 == frame.at("core").at("lastElection").at("atUs").as_int64());
     // a change of leader seen with no start in between (the election fell between two rounds): end only
     const auto direct = round(answered(health("LEADER", 5, 5000, 5000), coreMetrics(0)),
         answered(health("FOLLOWER", 5, 5000, 5000), coreMetrics(1)), answered(health("FOLLOWER", 5, 5000, 5000), coreMetrics(2)),
-        5000);
+        5'000'000);
     CHECK(1 == direct.size() && "end" == direct[0].phase && 0 == direct[0].leaderId.value_or(-9) &&
         1 == direct[0].previousLeaderId.value_or(-9));
     // a follower that rejoins in an election state while the leader still leads is not an election
     CHECK(round(answered(health("LEADER", 5, 5000, 5000), coreMetrics(0)),
               answered(health("FOLLOWER", 5, 10, 10, "election"), coreMetrics(1)),
-              answered(health("FOLLOWER", 5, 5000, 5000), coreMetrics(2)), 6000)
+              answered(health("FOLLOWER", 5, 5000, 5000), coreMetrics(2)), 6'000'000)
               .empty());
 }
 

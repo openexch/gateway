@@ -49,9 +49,9 @@ using MeClient = cl::ClusterClient<at::AeronTransport>;
 constexpr int COMMANDS_PER_CYCLE = 512;
 constexpr int EGRESS_PER_CYCLE = 256;
 
-std::int64_t wallClockMs()
+std::int64_t wallClockUs()
 {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch())
         .count();
 }
 
@@ -92,8 +92,8 @@ public:
         m_trades(trades),
         m_transport(context.aeron),
         m_client(m_transport, meClientSettings(s)),
-        m_core(coreSettings(s), stats, &wallClockMs),
-        m_tradeCore(tradeCoreSettings(s), &wallClockMs, &monoNs),
+        m_core(coreSettings(s), stats, &wallClockUs),
+        m_tradeCore(tradeCoreSettings(s), &wallClockUs, &monoNs),
         m_follow(context, s, trades, [this] { m_client.doWork(); },
             [&stats] { return stats.schemaRefused.load(std::memory_order_relaxed); }, &m_tradeCore)
     {
@@ -525,7 +525,7 @@ int marketDataMain()
     // listener binds; an unreachable database only delays the trade path (the book path does not wait for it)
     TradeShared trades(static_cast<std::size_t>(s.pendingTrades));
     HistoryWriter writer(writerSettings(s), trades.ledger);
-    writer.arrivalClockMs = &wallClockMs;
+    writer.arrivalClockUs = &wallClockUs;
     if (const int code = writer.startCheck(); 0 != code)
     {
         std::fprintf(stderr, "oe-marketdata: refused to start (exit %d)\n", code);

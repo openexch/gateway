@@ -104,7 +104,7 @@ TEST(md_live_golden_frames)
     for (int round = 0; round < 2; ++round)
     {
         LiveRig rig;
-        rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
         rig.egress(JAVA_BOOK_SNAPSHOT_20x20); // market 3
         rig.start(seedTrades());
         auto c = rig.open(1);
@@ -155,7 +155,7 @@ TEST(md_live_golden_frames)
 TEST(md_live_subscribe_order_and_refresh)
 {
     LiveRig rig;
-    rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
     rig.start(seedTrades());
     auto c = rig.open(1);
@@ -194,7 +194,7 @@ TEST(md_live_history_down_at_start)
     for (int round = 0; round < 2; ++round)
     {
         LiveRig rig;
-        rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
         rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
         auto bare = rig.open(1);
         auto sub = rig.open(2);
@@ -235,7 +235,7 @@ TEST(md_live_history_down_at_start)
 TEST(md_live_each_trade_once)
 {
     LiveRig rig({ 1, 2, 3 }, 50, 200);
-    rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
     rig.start(seedTrades());
     auto early = rig.open(1);
@@ -287,7 +287,7 @@ TEST(md_live_ticker_window_and_scales)
     // stays in TICKERS; market 2 never traded: all zero and absent from TICKERS
     const std::string all = rig.trades.tickers().text->c_str();
     const std::string quiet1 = "\"marketId\":1,\"lastPrice\":\"20\",\"priceChange\":\"0\",\"priceChangePercent\":\"0\","
-        "\"high24h\":\"0\",\"low24h\":\"0\",\"volume24h\":\"0\",\"timestamp\":1699870440000";
+        "\"high24h\":\"0\",\"low24h\":\"0\",\"volume24h\":\"0\",\"timestamp\":1699870440000999";
     CHECK_MSG(std::string::npos != all.find("{" + quiet1 + "}"), "quiet market missing from TICKERS: " + all);
     CHECK(std::string::npos == all.find("\"marketId\":2,"));
     CHECK(std::string::npos != all.find("\"marketId\":3,"));
@@ -310,17 +310,17 @@ TEST(md_live_ticker_window_and_scales)
     auto c = rig.open(1);
     rig.cycle(1);
     const std::size_t before = c->frames.size();
-    rig.wallMs += 25 * 3'600'000LL;
+    rig.wallUs += 25 * 3'600'000'000LL;
     rig.cycle(1000);
     const std::string quiet3 = "{\"marketId\":3,\"lastPrice\":\"15000.5\",\"priceChange\":\"0\",\"priceChangePercent\":"
-        "\"0\",\"high24h\":\"0\",\"low24h\":\"0\",\"volume24h\":\"0\",\"timestamp\":1700000130000}";
+        "\"0\",\"high24h\":\"0\",\"low24h\":\"0\",\"volume24h\":\"0\",\"timestamp\":1700000130000999}";
     CHECK_MSG(c->frames.size() == before + 1 &&
             std::string::npos != c->frames.back().text.find("\"tickers\":[{" + quiet1 + "}," + quiet3 + "]"),
         "quiet markets in TICKERS: " + (c->frames.empty() ? std::string() : c->frames.back().text));
     rig.cycle(1000);
     CHECK(c->frames.size() == before + 1);
     // a live trade makes the market active again
-    rig.live(trade(105, 3, 1'501'000'000'000, 10'000'000, true, rig.wallMs));
+    rig.live(trade(105, 3, 1'501'000'000'000, 10'000'000, true, rig.wallUs / 1000));
     rig.cycle(25);
     CHECK(std::string::npos != rig.trades.tickerStats(3).text->find("\"volume24h\":\"1501\""));
 }
@@ -331,7 +331,7 @@ TEST(md_live_no_party_fields)
 {
     // a journal record 1 whose four order ids and two user ids carry marker values, taken as the follower takes it
     std::vector<std::uint8_t> b(117, 0);
-    const std::uint16_t header[4] = { 109, 1, 4, 1 };
+    const std::uint16_t header[4] = { 109, 1, 4, 2 };
     std::memcpy(b.data(), header, 8);
     auto put = [&](std::size_t at, std::int64_t v) { std::memcpy(b.data() + 8 + at, &v, 8); };
     const std::int32_t market = 3;
@@ -353,7 +353,7 @@ TEST(md_live_no_party_fields)
     TradeRow row;
     CHECK(Taken::TRADE == takeRecord(b.data(), b.size(), 1, { 1, 2, 3 }, row));
     LiveRig rig;
-    rig.egress(JAVA_CLUSTER_HEARTBEAT_V12);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
     std::vector<TradeRow> history = seedTrades();
     history.push_back(row);

@@ -69,7 +69,7 @@ CREATE TABLE oe_projection_replay (
     PRIMARY KEY (source, replay_session_id)
 );
 
--- Every journal record, append only, with its 216 message bytes (the duplicate check compares them).
+-- Every journal record, append only, with its 240 message bytes (order journal schema 5 version 2; the duplicate check compares them).
 CREATE TABLE oe_order_events (
     journal_seq           BIGINT      NOT NULL PRIMARY KEY CHECK (journal_seq > 0),
     order_id              BIGINT      NOT NULL CHECK (order_id > 0),
@@ -81,13 +81,13 @@ CREATE TABLE oe_order_events (
     me_epoch              BIGINT      NOT NULL,
     me_journal_seq        BIGINT      NOT NULL,
     me_log_position       BIGINT      NOT NULL,
-    me_timestamp_ms       BIGINT      NOT NULL,
+    me_timestamp_us       BIGINT      NOT NULL,
     trade_id              BIGINT      NOT NULL,
     last_price            BIGINT      NOT NULL,
     last_qty              BIGINT      NOT NULL,
     hold_remaining        BIGINT      NOT NULL,
-    at_ms                 BIGINT      NOT NULL,
-    payload               BYTEA       NOT NULL CHECK (octet_length(payload) = 216)
+    at_us                 BIGINT      NOT NULL,
+    payload               BYTEA       NOT NULL CHECK (octet_length(payload) = 240)
 );
 CREATE INDEX oe_order_events_order_key ON oe_order_events (order_id, journal_seq);
 
@@ -115,14 +115,14 @@ CREATE TABLE oe_orders (
     hold_asset_id         INTEGER     NOT NULL,
     hold_amount           BIGINT      NOT NULL,
     hold_remaining        BIGINT      NOT NULL,                     -- every record carries it: never NULL here
-    created_at_ms         BIGINT      NOT NULL,
-    updated_at_ms         BIGINT      NOT NULL,
+    created_at_us         BIGINT      NOT NULL,
+    updated_at_us         BIGINT      NOT NULL,
     last_event_seq        BIGINT      NOT NULL REFERENCES oe_order_events (journal_seq),
     last_log_position     BIGINT      NOT NULL
 );
-CREATE INDEX oe_orders_user_key ON oe_orders (user_id, updated_at_ms DESC, order_id DESC);
-CREATE INDEX oe_orders_user_market_key ON oe_orders (user_id, market_id, updated_at_ms DESC, order_id DESC);
-CREATE INDEX oe_orders_user_status_key ON oe_orders (user_id, status, updated_at_ms DESC, order_id DESC);
+CREATE INDEX oe_orders_user_key ON oe_orders (user_id, updated_at_us DESC, order_id DESC);
+CREATE INDEX oe_orders_user_market_key ON oe_orders (user_id, market_id, updated_at_us DESC, order_id DESC);
+CREATE INDEX oe_orders_user_status_key ON oe_orders (user_id, status, updated_at_us DESC, order_id DESC);
 
 -- One row per order side of a trade (a FILL record with tradeId > 0 and lastQty > 0).
 CREATE TABLE oe_fills (
@@ -134,37 +134,37 @@ CREATE TABLE oe_fills (
     price                 BIGINT      NOT NULL,
     quantity              BIGINT      NOT NULL,
     maker                 BOOLEAN     NOT NULL,
-    executed_at_ms        BIGINT      NOT NULL,
+    executed_at_us        BIGINT      NOT NULL,
     event_seq             BIGINT      NOT NULL REFERENCES oe_order_events (journal_seq),
     core_log_position     BIGINT      NOT NULL,
     me_epoch              BIGINT      NOT NULL,
     me_journal_seq        BIGINT      NOT NULL,
     me_log_position       BIGINT      NOT NULL,
-    me_timestamp_ms       BIGINT      NOT NULL,
+    me_timestamp_us       BIGINT      NOT NULL,
     PRIMARY KEY (trade_id, order_id)
 );
-CREATE INDEX oe_fills_user_key ON oe_fills (user_id, executed_at_ms DESC, trade_id DESC, order_id DESC);
-CREATE INDEX oe_fills_user_market_key ON oe_fills (user_id, market_id, executed_at_ms DESC, trade_id DESC, order_id DESC);
-CREATE INDEX oe_fills_user_order_key ON oe_fills (user_id, order_id, executed_at_ms DESC, trade_id DESC);
+CREATE INDEX oe_fills_user_key ON oe_fills (user_id, executed_at_us DESC, trade_id DESC, order_id DESC);
+CREATE INDEX oe_fills_user_market_key ON oe_fills (user_id, market_id, executed_at_us DESC, trade_id DESC, order_id DESC);
+CREATE INDEX oe_fills_user_order_key ON oe_fills (user_id, order_id, executed_at_us DESC, trade_id DESC);
 
 -- The read relations of sql/history_read_contract_v1.sql, as views.
 
 CREATE VIEW gateway_order_history_v1 AS
     SELECT order_id, user_id, client_order_id, market_id, side, type, time_in_force, price, stop_price, quantity,
            filled_quantity, remaining_quantity, status, reason, me_reason, me_order_id, hold_asset_id, hold_amount,
-           hold_remaining, created_at_ms, updated_at_ms
+           hold_remaining, created_at_us, updated_at_us
       FROM oe_orders;
 
 CREATE VIEW gateway_fills_v1 AS
-    SELECT trade_id, order_id, user_id, market_id, side, price, quantity, maker, executed_at_ms
+    SELECT trade_id, order_id, user_id, market_id, side, price, quantity, maker, executed_at_us
       FROM oe_fills;
 
 -- One row per journal record of an order, ordered by event_seq and by nothing else (core_log_position is not unique).
 -- oe_order_events_order_key (order_id, journal_seq) serves the gateway's trail read. me_log_position is the matching
--- engine's egress sequence of the causing record (the journal's field name), me_timestamp_ms that record's ME time.
+-- engine's egress sequence of the causing record (the journal's field name), me_timestamp_us that record's ME time.
 CREATE VIEW gateway_order_trail_v1 AS
     SELECT order_id, user_id, journal_seq AS event_seq, event, status, core_log_position, me_epoch, me_log_position,
-           me_journal_seq, liquidity, trade_id, last_price, last_qty, hold_remaining, at_ms, me_timestamp_ms
+           me_journal_seq, liquidity, trade_id, last_price, last_qty, hold_remaining, at_us, me_timestamp_us
       FROM oe_order_events;
 
 -- No row until this projection's first beat: the gateway answers 503 HISTORY_UNAVAILABLE while there is none (also

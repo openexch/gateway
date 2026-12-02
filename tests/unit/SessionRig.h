@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <tuple>
 #include <functional>
 #include <map>
 #include <random>
@@ -36,6 +37,7 @@
 #include "com_openexchange_core_infrastructure_generated/OrderAck.h"
 #include "com_openexchange_core_infrastructure_generated/OrderFault.h"
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
+#include "com_openexchange_core_infrastructure_generated/OrderSnapshotBatch.h"
 #include "com_openexchange_core_infrastructure_generated/OrderSnapshotEnd.h"
 #include "com_openexchange_core_infrastructure_generated/RegisterSession.h"
 #include "com_openexchange_core_infrastructure_generated/RequestCoreConfig.h"
@@ -184,6 +186,22 @@ public:
         held.clear();
     }
     void dropHeld() { held.clear(); }
+    // the replies held while muted, released now stamped with an earlier leadership term (frames of that term arriving
+    // late, after a leader change)
+    void releaseHeldAtTerm(std::int64_t oldTerm)
+    {
+        for (auto &b : held)
+        {
+            dueAtTerm.emplace_back(cycles + 1, oldTerm, std::move(b));
+        }
+        held.clear();
+    }
+    // one frame pushed now (next cycle), unmuted
+    void pushNow(std::vector<std::uint8_t> bytes) { due.emplace_back(cycles + 1, std::move(bytes)); }
+    void pushNowAtTerm(std::vector<std::uint8_t> bytes, std::int64_t atTerm)
+    {
+        dueAtTerm.emplace_back(cycles + 1, atTerm, std::move(bytes));
+    }
 
     std::vector<std::uint8_t> adminAck(std::int64_t correlationId, money::AdminResult::Value result)
     {
@@ -203,7 +221,7 @@ public:
         a.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
             .correlationId(correlationId).requestIdHigh(rh).requestIdLow(rl).orderId(orderId).userId(1001).marketId(1)
             .status(money::OrderStatus::PENDING_NEW).duplicate(duplicate ? money::BoolFlag::TRUE : money::BoolFlag::FALSE)
-            .holdAssetId(0).holdAmount(100).acceptedAtMs(1).eventSeq(orderId);
+            .holdAssetId(0).holdAmount(100).acceptedAtUs(1).eventSeq(orderId);
         b.resize(money::MessageHeader::encodedLength() + a.encodedLength());
         return b;
     }
@@ -215,7 +233,7 @@ public:
         money::OrderReject r;
         r.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
             .correlationId(correlationId).requestIdHigh(rh).requestIdLow(rl).userId(1001).orderId(0).marketId(1)
-            .refTemplateId(refTemplateId).reason(reason).meReason(255).detail(0).rejectedAtMs(1);
+            .refTemplateId(refTemplateId).reason(reason).meReason(255).detail(0).rejectedAtUs(1);
         b.resize(money::MessageHeader::encodedLength() + r.encodedLength());
         return b;
     }
@@ -260,13 +278,38 @@ public:
         return b;
     }
 
+    // one OrderSnapshotBatch (106) with one open order of `userId`, for the RequestOrderSnapshot `correlationId`
+    std::vector<std::uint8_t> snapshotBatch(std::int64_t correlationId, std::int64_t userId, std::int64_t orderId)
+    {
+        std::vector<std::uint8_t> b(512, 0);
+        money::OrderSnapshotBatch m;
+        m.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size()).correlationId(correlationId);
+        m.ordersCount(1).next().orderId(orderId).userId(userId).marketId(1).status(money::OrderStatus::NEW)
+            .side(money::Side::BUY).orderType(money::OrderType::LIMIT).timeInForce(money::TimeInForce::GTC).price(100)
+            .quantity(10).filledQty(0).remainingQty(10).stopPrice(0).displayQty(0).expiresAtUs(0).holdAssetId(0)
+            .holdAmount(1000).clientOrderIdHigh(0).clientOrderIdLow(0).meOrderId(0).trailingArm(0).hiddenQty(0)
+            .sliceSeq(0).budget(0).createdAtUs(1).updatedAtUs(1).cumQuoteQty(0);
+        b.resize(money::MessageHeader::encodedLength() + m.encodedLength());
+        return b;
+    }
+
+    std::vector<std::uint8_t> snapshotEnd(std::int64_t correlationId, std::int32_t entryCount)
+    {
+        std::vector<std::uint8_t> b(64, 0);
+        money::OrderSnapshotEnd m;
+        m.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
+            .correlationId(correlationId).entryCount(entryCount).nextOrderId(0).asOfLogPosition(logPosition);
+        b.resize(money::MessageHeader::encodedLength() + m.encodedLength());
+        return b;
+    }
+
     std::vector<std::uint8_t> admission(std::int32_t marketId, money::GateState::Value state, std::int64_t position)
     {
         std::vector<std::uint8_t> b(128, 0);
         money::AdmissionState a;
         a.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
             .marketId(marketId).gateState(state).gateReason(money::GateReason::ADMIN).circuitBreaker(money::BoolFlag::FALSE)
-            .atMs(1).logPosition(position);
+            .atUs(1).logPosition(position);
         a.gateReasons().clear().admin(money::GateState::SUSPENDED == state);
         b.resize(money::MessageHeader::encodedLength() + a.encodedLength());
         return b;
@@ -347,6 +390,9 @@ public:
     bool muted = false;                 // replies are held (released or dropped by the test)
     int registerAcksToDrop = 0;         // the next N AdminAcks of RegisterSession are lost
     bool answerRegistrations = true;
+    std::int64_t snapshotOrderBase = 7000;  // a snapshot answer holds order snapshotOrderBase + userId
+    std::int32_t snapshotEndCount = -1;     // >= 0: the End's entryCount (the batch still holds one row)
+    std::int64_t lastQueryCorrelation = 0;  // of the last 53 or 55 the core saw
     money::AdminResult::Value registrationResult = money::AdminResult::ACCEPTED;
     bool answerCreates = true;
     bool dropCreateAcks = false;        // a create is applied (its order exists) but its ack is lost
@@ -380,6 +426,18 @@ private:
                 }
                 fake.pushAppMessage(sessionId, it->second, image, term);
                 it = due.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        for (auto it = dueAtTerm.begin(); it != dueAtTerm.end();)
+        {
+            if (std::get<0>(*it) <= cycles)
+            {
+                fake.pushAppMessage(sessionId, std::get<2>(*it), image, std::get<1>(*it));
+                it = dueAtTerm.erase(it);
             }
             else
             {
@@ -496,10 +554,24 @@ private:
             }
             return;
         }
+        if (53 == t)
+        {
+            // one open order of the asking user (order id 7000 + userId) per snapshot
+            queryTimesNs.push_back(fake.now);
+            auto q = decodeAs<money::RequestOrderSnapshot>(o.bytes);
+            lastQueryCorrelation = q.correlationId();
+            if (answerQueries)
+            {
+                push(snapshotBatch(q.correlationId(), q.userId(), snapshotOrderBase + q.userId()), replyDelay());
+                push(snapshotEnd(q.correlationId(), snapshotEndCount < 0 ? 1 : snapshotEndCount), replyDelay());
+            }
+            return;
+        }
         if (55 == t)
         {
             queryTimesNs.push_back(fake.now);
             auto q = decodeAs<money::RequestUserBalances>(o.bytes);
+            lastQueryCorrelation = q.correlationId();
             if (answerQueries)
             {
                 push(userBalances(q.correlationId(), q.userId()), replyDelay());
@@ -511,6 +583,7 @@ private:
     std::map<std::size_t, std::size_t> cursor;
     std::deque<std::pair<std::int64_t, std::vector<std::uint8_t>>> due;
     std::vector<std::vector<std::uint8_t>> held;
+    std::deque<std::tuple<std::int64_t, std::int64_t, std::vector<std::uint8_t>>> dueAtTerm; // cycle, term, frame
 };
 
 inline openexchange::gateway::wire::CreateOrder create(std::int64_t keyLow, std::int64_t userId = 1001)

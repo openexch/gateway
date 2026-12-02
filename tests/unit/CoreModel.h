@@ -88,8 +88,8 @@ public:
         e.holdAssetId = 0;
         e.holdAmount = quantity;
         e.holdRemaining = quantity;
-        e.createdAtMs = position;
-        e.updatedAtMs = position;
+        e.createdAtUs = timeBaseUs + position;
+        e.updatedAtUs = timeBaseUs + position;
         e.meReason = 255;
         open[e.orderId] = e;
         emit(e);
@@ -106,7 +106,7 @@ public:
         e.lastPrice = e.price;
         e.tradeId = ++nextTradeId;
         e.status = 0 == e.remainingQty ? money::OrderStatus::FILLED : money::OrderStatus::PARTIALLY_FILLED;
-        e.updatedAtMs = position;
+        e.updatedAtUs = timeBaseUs + position;
         fills[e.userId].push_back(e.tradeId);
         if (0 == e.remainingQty)
         {
@@ -131,7 +131,7 @@ public:
         e.filledQty = e.quantity;
         e.remainingQty = 0;
         e.status = money::OrderStatus::FILLED;
-        e.updatedAtMs = position;
+        e.updatedAtUs = timeBaseUs + position;
         open.erase(orderId);
         emit(e);
     }
@@ -141,7 +141,7 @@ public:
         wire::OrderEvent e = open.at(orderId);
         e.eventKind = money::EventKind::CANCELLED;
         e.status = money::OrderStatus::CANCELLED;
-        e.updatedAtMs = position;
+        e.updatedAtUs = timeBaseUs + position;
         open.erase(orderId);
         emit(e);
     }
@@ -195,6 +195,22 @@ public:
                 }
                 r.entries.push_back(entryOf(e));
                 last = id;
+            }
+            if (0 != foreignRowUser)
+            {
+                // a misattributed reply (a defect upstream of the stream): a row of another user in this page
+                wire::OrderSnapshotEntry f;
+                f.orderId = 999'999;
+                f.userId = foreignRowUser;
+                f.marketId = 1;
+                f.status = money::OrderStatus::NEW;
+                f.side = money::Side::BUY;
+                f.orderType = money::OrderType::LIMIT;
+                f.timeInForce = money::TimeInForce::GTC;
+                f.price = 100 * SCALE;
+                f.quantity = SCALE;
+                f.remainingQty = SCALE;
+                r.entries.push_back(f);
             }
             r.end.entryCount = static_cast<std::int32_t>(r.entries.size());
             r.end.nextOrderId = more ? last : 0;
@@ -336,15 +352,17 @@ public:
         s.remainingQty = e.remainingQty;
         s.holdAssetId = e.holdAssetId;
         s.holdAmount = e.holdAmount;
-        s.createdAtMs = e.createdAtMs;
-        s.updatedAtMs = e.updatedAtMs;
+        s.createdAtUs = e.createdAtUs;
+        s.updatedAtUs = e.updatedAtUs;
         return s;
     }
 
     std::int64_t position = 1000;
+    std::int64_t timeBaseUs = 0; // added to the position for an event's times (epoch microseconds)
     std::int64_t seq = 0;
     std::int64_t ringCapacity = 1 << 20;
     int pageSize = 3;
+    std::int64_t foreignRowUser = 0; // non-zero: every snapshot page also carries an order of this user
     bool dropLive = false;
     bool dropBalances = false;
     std::vector<wire::OrderEvent> events;

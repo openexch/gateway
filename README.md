@@ -10,7 +10,7 @@ feed.
 
 ## Build
 
-Requirements: a C++20 compiler, CMake 3.30 or later (the Aeron 1.53 floor), Java 21 (SBE code generation
+Requirements: a C++20 compiler, CMake 3.30 or later (the Aeron 1.54 floor), Java 21 (SBE code generation
 inside cluster-tools), `uuid-dev`, `python3`, `curl`.
 
 ```
@@ -91,7 +91,7 @@ exits 70, so the service manager restarts it.
 
 ## Wire
 
-Both binaries speak exactly the money schema `dependencies.lock` pins (id 2, version 10), through the
+Both binaries speak exactly the money schema `dependencies.lock` pins (id 2, version 11), through the
 cluster-tools codecs. Every egress frame is checked before any field is read. A wrong schema, any other
 version, an unknown template, wrong lengths, trailing bytes and unnamed enum values are refused. Refusals
 are counted in `gateway_decode_refused_total` and logged rate-limited (the first, then every 1000th, with
@@ -167,10 +167,10 @@ their own with their own queue (sized by `GATEWAY_PG_QUEUE`), so a history storm
 No order-path request touches PostgreSQL.
 
 History retention. Nothing in this repo deletes history on its own: kept forever by default. When the operator runs
-an age-based retention job, history older than the retention window is removed: `gateway_history_prune_v1(before_ms,
+an age-based retention job, history older than the retention window is removed: `gateway_history_prune_v2(before_us,
 max_orders)` (`sql/history_projection_v2.sql`) deletes old terminal orders (`FILLED`, `CANCELLED`, `REJECTED`,
-`EXPIRED`, `updatedAt` before the cutoff) whole, with their fills and their trail, and never touches an open order;
-`market_trades_prune_v1(before_ms, max_rows)` (`sql/market_history_retention_v1.sql`) deletes the oldest trades of
+`EXPIRED`, `updatedAt` before the cutoff; every cutoff is epoch microseconds of cluster time, like the stored times) whole, with their fills and their trail, and never touches an open order;
+`market_trades_prune_v2(before_us, max_rows)` (`sql/market_history_retention_v1.sql`) deletes the oldest trades of
 `oe-marketdata`'s tape, market by market, and always keeps the newest 1000 trades of every market however old (the
 cold start reads the newest `MD_RECENT_TRADES`, which may not exceed 1000). A removed order reads like an unknown one:
 `GET /orders/{orderId}` and its trail answer 404, the pages just hold fewer rows. Both functions run as their owner
@@ -181,8 +181,9 @@ oe_history_pruner NOLOGIN`), or `oe-projector` and `oe-marketdata` refuse to sta
 later (tested with 16.9).
 
 Balance movements. `GET /balances/movements` reads the core money database, never the history projection: the one
-view `gateway_balance_movements_v1` (reference copy `sql/money_read_contract_v1.sql`), which the core projector's
-migration V002 creates with the role `oe_money_reader` (SELECT on that view only). Make the gateway's login role for
+view `gateway_balance_movements_v2` (reference copy `sql/money_read_contract_v2.sql`), which the core projector's
+migration V002 creates with the role `oe_money_reader` (SELECT on that view only; V005 renamed it from v1 when the
+cluster time moved to microseconds: `at_us`). Make the gateway's login role for
 that database a member (`GRANT oe_money_reader TO <gateway role>`) and set `GATEWAY_MONEY_PG_URL`; it is read on
 `GATEWAY_PG_MONEY_POOL` (2) read-only connections with a queue of their own. Unset, the route answers 503
 MOVEMENTS_UNAVAILABLE; no other database stands in for it. Display only: nothing replays settlement from it.

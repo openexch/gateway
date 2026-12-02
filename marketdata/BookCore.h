@@ -126,7 +126,7 @@ struct BookCoreSettings
 class BookCore
 {
 public:
-    BookCore(BookCoreSettings settings, MdStats &stats, std::function<std::int64_t()> wallClockMs);
+    BookCore(BookCoreSettings settings, MdStats &stats, std::function<std::int64_t()> wallClockUs);
     // The trade side (the duty thread's). Null: no trade path (the initial state is the book and HISTORY_UNAVAILABLE).
     void attachTrades(TradeCore *trades) noexcept { m_trades = trades; }
 
@@ -194,7 +194,7 @@ private:
 
     BookCoreSettings m_settings;
     MdStats &m_stats;
-    std::function<std::int64_t()> m_wallClockMs;
+    std::function<std::int64_t()> m_wallClockUs;
     cluster_tools::domain::forwarder::BookStitcher m_stitcher;
     cluster_tools::domain::forwarder::BookFrame m_frame; // decode scratch (large: kept out of the stack)
     std::array<Market, MD_MARKET_SLOTS> m_markets{};
@@ -208,7 +208,7 @@ private:
 };
 
 // The 22 / 25 root fields the library's BookFrame does not carry, read at their schema offsets from a frame the codec
-// accepted (order schema v12: marketId 0, timestamp 4, bidVersion 12, askVersion 20, bookVersion 28).
+// accepted (order schema v13: marketId 0, sentAtUs 4, bidVersion 12, askVersion 20, bookVersion 28).
 BookStamps readBookStamps(const std::uint8_t *payload, std::size_t length) noexcept;
 
 }}}

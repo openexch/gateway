@@ -77,7 +77,7 @@ std::size_t encode(const CreateOrder &c, std::uint8_t *buffer, std::size_t capac
         .stopPrice(c.stopPrice)
         .trailingDelta(c.trailingDelta)
         .displayQty(c.displayQty)
-        .expiresAtMs(c.expiresAtMs);
+        .expiresAtUs(c.expiresAtUs);
     e.flags().rawValue(c.flags);
     return lengthOf(e);
 }
@@ -112,7 +112,9 @@ std::size_t encode(const AmendOrder &c, std::uint8_t *buffer, std::size_t capaci
         .requestIdHigh(c.requestIdHigh)
         .requestIdLow(c.requestIdLow)
         .newPrice(c.newPrice)
-        .newQuantity(c.newQuantity);
+        .newQuantity(c.newQuantity)
+        .newClientOrderIdHigh(c.newClientOrderIdHigh)
+        .newClientOrderIdLow(c.newClientOrderIdLow);
     return lengthOf(e);
 }
 

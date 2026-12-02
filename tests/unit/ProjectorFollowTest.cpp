@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <optional>
 #include <random>
@@ -64,8 +65,8 @@ JournalRecord base(std::int64_t seq, std::int64_t orderId)
     e.holdAssetId = 2;
     e.holdAmount = 202'00000000;
     e.holdRemaining = 202'00000000;
-    e.createdAtMs = 1'700'000'000'000 + orderId;
-    e.updatedAtMs = e.createdAtMs + seq;
+    e.createdAtUs = 1'700'000'000'000'000 + orderId;
+    e.updatedAtUs = e.createdAtUs + seq;
     e.meReason = 255;
     return r;
 }
@@ -88,11 +89,14 @@ std::vector<JournalRecord> story()
     f.event.tradeId = 900;
     f.event.meOrderId = 5555;
     f.event.holdRemaining = 101'00000000;
-    f.liquidity = Liquidity::MAKER;
     f.meEpoch = 7;
     f.meJournalSeq = 31;
     f.meLogPosition = 4096;
-    f.meTimestampMs = 1'700'000'000'500;
+    f.meTimestampUs = 1'700'000'000'500'123;
+    f.event.liquidity = money::Liquidity::MAKER;
+    f.event.cumQuoteQty = 100'50000000; // order journal v2: the sum of price x filled quantity
+    f.event.replaceClientOrderIdHigh = 0x1111222233334444LL;
+    f.event.replaceClientOrderIdLow = 0x5555666677778888LL;
     out.push_back(f);
     JournalRecord m = base(3, 11); // a market order: no price
     m.event.orderType = money::OrderType::MARKET;
@@ -138,7 +142,7 @@ history::Row orderRow(const JournalRecord &r)
 history::Row fillRow(const JournalRecord &r)
 {
     const Columns c = fillColumns(r);
-    // trade_id, order_id, market_id, side, price, quantity, maker, executed_at_ms
+    // trade_id, order_id, market_id, side, price, quantity, maker, executed_at_us
     return { c[0], c[1], c[3], c[4], c[5], c[6], std::string("true" == *c[7] ? "t" : "f"), c[8] };
 }
 
@@ -178,8 +182,8 @@ TEST(record_round_trip)
         expected.eventSeq = r.seq;
         expected.logPosition = r.logPosition;
         CHECK(back.event == expected);
-        CHECK(back.liquidity == r.liquidity && back.meEpoch == r.meEpoch && back.meJournalSeq == r.meJournalSeq);
-        CHECK(back.meLogPosition == r.meLogPosition && back.meTimestampMs == r.meTimestampMs);
+        CHECK(back.meEpoch == r.meEpoch && back.meJournalSeq == r.meJournalSeq);
+        CHECK(back.meLogPosition == r.meLogPosition && back.meTimestampUs == r.meTimestampUs);
         CHECK(back.payload == p);
     }
     JournalRecord e = base(1, 10);
@@ -195,7 +199,29 @@ TEST(record_round_trip)
     p = encodeRecord(base(1, 10));
     p[4] = 4; // schema 4 (the ME journal)
     CHECK(!decodeRecord(p.data(), p.size(), out, why) && std::string::npos != why.find("schema 4"));
-    CHECK(!decodeRecord(p.data(), 215, out, why));
+    CHECK(!decodeRecord(p.data(), RECORD_LENGTH - 1, out, why));
+}
+
+// The order journal v2 layout, byte for byte at the schema's offsets (header 8 + block 232): version 2 in the header,
+// meTimestampUs at 208, cumQuoteQty at 216, the replace id at 224 and 232, liquidity at 183.
+TEST(record_v2_layout)
+{
+    const JournalRecord f = story()[1];
+    const Payload p = encodeRecord(f);
+    auto le = [&](std::size_t at) {
+        std::int64_t v = 0;
+        std::memcpy(&v, p.data() + at, 8);
+        return v;
+    };
+    CHECK(240 == p.size() && 232 == (p[0] | p[1] << 8) && 1 == p[2] && 5 == p[4] && 2 == p[6]);
+    CHECK(2 == p[183]); // MAKER
+    CHECK(f.meTimestampUs == le(208) && f.event.cumQuoteQty == le(216));
+    CHECK(f.event.replaceClientOrderIdHigh == le(224) && f.event.replaceClientOrderIdLow == le(232));
+    Payload v1 = p;
+    v1[6] = 1; // a version 1 record (milliseconds) is refused by name, never read
+    JournalRecord out;
+    std::string why;
+    CHECK_MSG(!decodeRecord(v1.data(), v1.size(), out, why) && std::string::npos != why.find("version 1"), why);
 }
 
 TEST(record_refuses_unnamed_enums)
@@ -254,7 +280,7 @@ TEST(one_mapping_order_and_fill_json)
             std::string fill;
             CHECK_MSG(history::fillJson(fillRow(d), fill, key, problem), problem);
             std::string liveFill = rest::fillJson(d.event);
-            const std::string maker = Liquidity::MAKER == d.liquidity ? "true" : "false";
+            const std::string maker = money::Liquidity::MAKER == d.event.liquidity ? "true" : "false";
             liveFill.replace(liveFill.find("\"maker\":null"), 12, "\"maker\":" + maker);
             if (fill != liveFill)
             {

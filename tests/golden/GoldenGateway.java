@@ -58,7 +58,7 @@ public final class GoldenGateway {
                 .clientOrderIdLow(v(50, 0, 4)).requestIdHigh(v(50, 0, 5)).requestIdLow(v(50, 0, 6))
                 .marketId(i(50, 0, 7)).side(Side.SELL).orderType(OrderType.STOP_LIMIT).timeInForce(TimeInForce.GTD)
                 .price(v(50, 0, 11)).quantity(v(50, 0, 12)).budget(v(50, 0, 13)).stopPrice(v(50, 0, 14))
-                .trailingDelta(v(50, 0, 15)).displayQty(v(50, 0, 16)).expiresAtMs(v(50, 0, 17));
+                .trailingDelta(v(50, 0, 15)).displayQty(v(50, 0, 16)).expiresAtUs(v(50, 0, 17));
         create.flags().clear();
         print("JAVA_CREATE_ORDER", create.encodedLength());
 
@@ -69,7 +69,8 @@ public final class GoldenGateway {
 
         final AmendOrderEncoder amend = new AmendOrderEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
                 .correlationId(v(52, 0, 1)).userId(v(52, 0, 2)).orderId(v(52, 0, 3)).requestIdHigh(v(52, 0, 4))
-                .requestIdLow(v(52, 0, 5)).newPrice(v(52, 0, 6)).newQuantity(v(52, 0, 7));
+                .requestIdLow(v(52, 0, 5)).newPrice(v(52, 0, 6)).newQuantity(v(52, 0, 7))
+                .newClientOrderIdHigh(v(52, 0, 8)).newClientOrderIdLow(v(52, 0, 9));
         print("JAVA_AMEND_ORDER", amend.encodedLength());
 
         final RequestOrderSnapshotEncoder snapshot = new RequestOrderSnapshotEncoder()
@@ -123,7 +124,9 @@ public final class GoldenGateway {
                 .filledQty(v(t, e, 15)).remainingQty(v(t, e, 16)).lastPrice(v(t, e, 17)).lastQty(v(t, e, 18))
                 .tradeId(v(t, e, 19)).meOrderId(v(t, e, 20)).holdAssetId(i(t, e, 21)).holdAmount(v(t, e, 22))
                 .holdRemaining(v(t, e, 23)).clientOrderIdHigh(v(t, e, 24)).clientOrderIdLow(v(t, e, 25))
-                .createdAtMs(v(t, e, 26)).updatedAtMs(v(t, e, 27)).meReason((short) (200 + e));
+                .createdAtUs(v(t, e, 26)).updatedAtUs(v(t, e, 27)).meReason((short) (200 + e))
+                .liquidity(Liquidity.MAKER).cumQuoteQty(v(t, e, 30)).replaceClientOrderIdHigh(v(t, e, 31))
+                .replaceClientOrderIdLow(v(t, e, 32));
     }
 
     private static void batchEvent(final int t, final int e, final OrderEventBatchEncoder.EventsEncoder enc) {
@@ -134,7 +137,9 @@ public final class GoldenGateway {
                 .filledQty(v(t, e, 15)).remainingQty(v(t, e, 16)).lastPrice(v(t, e, 17)).lastQty(v(t, e, 18))
                 .tradeId(v(t, e, 19)).meOrderId(v(t, e, 20)).holdAssetId(i(t, e, 21)).holdAmount(v(t, e, 22))
                 .holdRemaining(v(t, e, 23)).clientOrderIdHigh(v(t, e, 24)).clientOrderIdLow(v(t, e, 25))
-                .createdAtMs(v(t, e, 26)).updatedAtMs(v(t, e, 27)).meReason((short) (200 + e));
+                .createdAtUs(v(t, e, 26)).updatedAtUs(v(t, e, 27)).meReason((short) (200 + e))
+                .liquidity(Liquidity.TAKER).cumQuoteQty(v(t, e, 30)).replaceClientOrderIdHigh(v(t, e, 31))
+                .replaceClientOrderIdLow(v(t, e, 32));
     }
 
     private static void pageEvent(final int t, final int e, final OrderEventsPageEncoder.EventsEncoder enc) {
@@ -145,7 +150,9 @@ public final class GoldenGateway {
                 .filledQty(v(t, e, 15)).remainingQty(v(t, e, 16)).lastPrice(v(t, e, 17)).lastQty(v(t, e, 18))
                 .tradeId(v(t, e, 19)).meOrderId(v(t, e, 20)).holdAssetId(i(t, e, 21)).holdAmount(v(t, e, 22))
                 .holdRemaining(v(t, e, 23)).clientOrderIdHigh(v(t, e, 24)).clientOrderIdLow(v(t, e, 25))
-                .createdAtMs(v(t, e, 26)).updatedAtMs(v(t, e, 27)).meReason((short) (200 + e));
+                .createdAtUs(v(t, e, 26)).updatedAtUs(v(t, e, 27)).meReason((short) (200 + e))
+                .liquidity(Liquidity.NONE).cumQuoteQty(v(t, e, 30)).replaceClientOrderIdHigh(v(t, e, 31))
+                .replaceClientOrderIdLow(v(t, e, 32));
     }
 
     private static void replies() {
@@ -156,7 +163,7 @@ public final class GoldenGateway {
 
         final AdmissionStateEncoder admission = new AdmissionStateEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
                 .marketId(i(109, 0, 1)).gateState(GateState.SUSPENDED).gateReason(GateReason.RECOVERY)
-                .circuitBreaker(BoolFlag.TRUE).atMs(v(109, 0, 5)).logPosition(v(109, 0, 6));
+                .circuitBreaker(BoolFlag.TRUE).atUs(v(109, 0, 5)).logPosition(v(109, 0, 6));
         admission.gateReasons().clear().recovery(true).meBehavior(true);
         print("JAVA_ADMISSION_STATE", admission.encodedLength());
 
@@ -168,14 +175,15 @@ public final class GoldenGateway {
                 .correlationId(v(100, 0, 1)).requestIdHigh(v(100, 0, 2)).requestIdLow(v(100, 0, 3))
                 .orderId(v(100, 0, 4)).userId(v(100, 0, 5)).marketId(i(100, 0, 6)).status(OrderStatus.PENDING_NEW)
                 .duplicate(BoolFlag.TRUE).holdAssetId(i(100, 0, 9)).holdAmount(v(100, 0, 10))
-                .acceptedAtMs(v(100, 0, 11)).eventSeq(v(100, 0, 12));
+                .acceptedAtUs(v(100, 0, 11)).eventSeq(v(100, 0, 12)).filledQty(v(100, 0, 13))
+                .remainingQty(v(100, 0, 14)).cumQuoteQty(v(100, 0, 15));
         print("JAVA_ORDER_ACK", orderAck.encodedLength());
 
         final OrderRejectEncoder reject = new OrderRejectEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
                 .correlationId(v(101, 0, 1)).requestIdHigh(v(101, 0, 2)).requestIdLow(v(101, 0, 3))
                 .userId(v(101, 0, 4)).orderId(v(101, 0, 5)).marketId(i(101, 0, 6)).refTemplateId(50)
                 .reason(CoreRejectReason.REQUEST_ID_PAYLOAD_MISMATCH).meReason((short) 255).detail(v(101, 0, 10))
-                .rejectedAtMs(v(101, 0, 11));
+                .rejectedAtUs(v(101, 0, 11));
         print("JAVA_ORDER_REJECT", reject.encodedLength());
 
         final OrderEventEncoder orderEvent = new OrderEventEncoder().wrapAndApplyHeader(BUF, 0, HEADER);
@@ -193,7 +201,8 @@ public final class GoldenGateway {
         emptyBatch.eventsCount(0);
         print("JAVA_ORDER_EVENT_BATCH_EMPTY", emptyBatch.encodedLength());
 
-        final OrderSnapshotBatchEncoder snapshot = new OrderSnapshotBatchEncoder().wrapAndApplyHeader(BUF, 0, HEADER);
+        final OrderSnapshotBatchEncoder snapshot = new OrderSnapshotBatchEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
+                .correlationId(v(106, 0, 1));
         final OrderSnapshotBatchEncoder.OrdersEncoder orders = snapshot.ordersCount(2);
         for (int e = 0; e < 2; e++) {
             final int t = 106;
@@ -201,10 +210,10 @@ public final class GoldenGateway {
                     .status(OrderStatus.PENDING_TRIGGER).side(Side.BUY).orderType(OrderType.STOP_LOSS)
                     .timeInForce(TimeInForce.IOC).price(v(t, e, 8)).quantity(v(t, e, 9)).filledQty(v(t, e, 10))
                     .remainingQty(v(t, e, 11)).stopPrice(v(t, e, 12)).displayQty(v(t, e, 13))
-                    .expiresAtMs(v(t, e, 14)).holdAssetId(i(t, e, 15)).holdAmount(v(t, e, 16))
+                    .expiresAtUs(v(t, e, 14)).holdAssetId(i(t, e, 15)).holdAmount(v(t, e, 16))
                     .clientOrderIdHigh(v(t, e, 17)).clientOrderIdLow(v(t, e, 18)).meOrderId(v(t, e, 19))
                     .trailingArm(v(t, e, 20)).hiddenQty(v(t, e, 21)).sliceSeq(i(t, e, 22)).budget(v(t, e, 23))
-                    .createdAtMs(v(t, e, 24)).updatedAtMs(v(t, e, 25));
+                    .createdAtUs(v(t, e, 24)).updatedAtUs(v(t, e, 25)).cumQuoteQty(v(t, e, 26));
         }
         print("JAVA_ORDER_SNAPSHOT_BATCH", snapshot.encodedLength());
 

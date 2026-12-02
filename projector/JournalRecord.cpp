@@ -24,15 +24,23 @@ constexpr std::size_t OFF_ME_EPOCH = 184;
 constexpr std::size_t OFF_ME_JOURNAL_SEQ = 192;
 constexpr std::size_t OFF_ME_LOG_POSITION = 200;
 constexpr std::size_t OFF_ME_TIMESTAMP = 208;
+constexpr std::size_t OFF_CUM_QUOTE = 216;
+constexpr std::size_t OFF_REPLACE_HIGH = 224;
+constexpr std::size_t OFF_REPLACE_LOW = 232;
 
-// The OrderEvent block the middle bytes come from: eventSeq at 0, logPosition at 8, orderId .. meReason from 16.
+// The OrderEvent block (money schema 11) the record is rebuilt into: eventSeq at 0, logPosition at 8, orderId ..
+// meReason from 16 (the 151 middle bytes), then liquidity, cumQuoteQty and the replace id.
 constexpr std::size_t EVENT_BODY_OFFSET = 16;
 static_assert(money::OrderEvent::eventSeqEncodingOffset() == 0);
 static_assert(money::OrderEvent::logPositionEncodingOffset() == 8);
 static_assert(money::OrderEvent::orderIdEncodingOffset() == EVENT_BODY_OFFSET);
-static_assert(money::OrderEvent::sbeBlockLength() == EVENT_BODY_OFFSET + BODY_LENGTH);
-static_assert(money::OrderEvent::meReasonEncodingOffset() == money::OrderEvent::sbeBlockLength() - 1);
-static_assert(OFF_ME_TIMESTAMP + 8 == RECORD_LENGTH);
+static_assert(money::OrderEvent::meReasonEncodingOffset() == EVENT_BODY_OFFSET + BODY_LENGTH - 1);
+static_assert(money::OrderEvent::liquidityEncodingOffset() == EVENT_BODY_OFFSET + BODY_LENGTH);
+static_assert(money::OrderEvent::cumQuoteQtyEncodingOffset() == 168);
+static_assert(money::OrderEvent::replaceClientOrderIdHighEncodingOffset() == 176);
+static_assert(money::OrderEvent::replaceClientOrderIdLowEncodingOffset() == 184);
+static_assert(money::OrderEvent::sbeBlockLength() == 192);
+static_assert(OFF_REPLACE_LOW + 8 == RECORD_LENGTH);
 static_assert(wire::HEADER_LENGTH + RECORD_BLOCK_LENGTH == RECORD_LENGTH);
 
 std::int64_t le64(const std::uint8_t *at)
@@ -85,17 +93,6 @@ std::string num(std::int64_t v)
 
 }
 
-const char *nameOf(Liquidity l) noexcept
-{
-    switch (l)
-    {
-        case Liquidity::NONE: return "NONE";
-        case Liquidity::TAKER: return "TAKER";
-        case Liquidity::MAKER: return "MAKER";
-    }
-    return "?";
-}
-
 bool decodeRecord(const std::uint8_t *bytes, std::size_t length, JournalRecord &out, std::string &why)
 {
     if (nullptr == bytes || RECORD_LENGTH != length)
@@ -134,21 +131,11 @@ bool decodeRecord(const std::uint8_t *bytes, std::size_t length, JournalRecord &
         why = "epoch 0 (a record without a genesis)";
         return false;
     }
-    const std::uint8_t liquidity = bytes[OFF_LIQUIDITY];
-#ifdef PROJ_NC_NO_ENUM_CHECK
-    if (false) // test build only: an unnamed value is not refused
-#else
-    if (liquidity > static_cast<std::uint8_t>(Liquidity::MAKER))
-#endif
-    {
-        why = "liquidity " + std::to_string(liquidity) + " has no name";
-        return false;
-    }
-    r.liquidity = static_cast<Liquidity>(liquidity);
+    const std::uint8_t liquidity = bytes[OFF_LIQUIDITY]; // the OrderEvent decoder below names it (money::Liquidity)
     r.meEpoch = le64(bytes + OFF_ME_EPOCH);
     r.meJournalSeq = le64(bytes + OFF_ME_JOURNAL_SEQ);
     r.meLogPosition = le64(bytes + OFF_ME_LOG_POSITION);
-    r.meTimestampMs = le64(bytes + OFF_ME_TIMESTAMP);
+    r.meTimestampUs = le64(bytes + OFF_ME_TIMESTAMP);
 
     // the OrderEvent frame the middle bytes came from: the gateway's own decoder reads it, enum rules included
     std::uint8_t frame[wire::HEADER_LENGTH + money::OrderEvent::sbeBlockLength()];
@@ -159,6 +146,12 @@ bool decodeRecord(const std::uint8_t *bytes, std::size_t length, JournalRecord &
     put64(frame + wire::HEADER_LENGTH, r.seq);
     put64(frame + wire::HEADER_LENGTH + 8, r.logPosition);
     std::memcpy(frame + wire::HEADER_LENGTH + EVENT_BODY_OFFSET, bytes + OFF_BODY, BODY_LENGTH);
+    frame[wire::HEADER_LENGTH + money::OrderEvent::liquidityEncodingOffset()] = liquidity;
+    std::memcpy(frame + wire::HEADER_LENGTH + money::OrderEvent::cumQuoteQtyEncodingOffset(), bytes + OFF_CUM_QUOTE, 8);
+    std::memcpy(frame + wire::HEADER_LENGTH + money::OrderEvent::replaceClientOrderIdHighEncodingOffset(),
+        bytes + OFF_REPLACE_HIGH, 8);
+    std::memcpy(frame + wire::HEADER_LENGTH + money::OrderEvent::replaceClientOrderIdLowEncodingOffset(),
+        bytes + OFF_REPLACE_LOW, 8);
     wire::Decoder decoder;
     Capture capture;
     const wire::Refusal refusal = decoder.decode(frame, sizeof frame, capture);
@@ -199,8 +192,8 @@ Payload encodeRecord(const JournalRecord &record)
     enc.timeInForce(e.timeInForce).price(e.price).stopPrice(e.stopPrice).quantity(e.quantity).filledQty(e.filledQty);
     enc.remainingQty(e.remainingQty).lastPrice(e.lastPrice).lastQty(e.lastQty).tradeId(e.tradeId);
     enc.meOrderId(e.meOrderId).holdAssetId(e.holdAssetId).holdAmount(e.holdAmount).holdRemaining(e.holdRemaining);
-    enc.clientOrderIdHigh(e.clientOrderIdHigh).clientOrderIdLow(e.clientOrderIdLow).createdAtMs(e.createdAtMs);
-    enc.updatedAtMs(e.updatedAtMs).meReason(e.meReason);
+    enc.clientOrderIdHigh(e.clientOrderIdHigh).clientOrderIdLow(e.clientOrderIdLow).createdAtUs(e.createdAtUs);
+    enc.updatedAtUs(e.updatedAtUs).meReason(e.meReason);
     put16(out.data(), RECORD_BLOCK_LENGTH);
     put16(out.data() + 2, RECORD_TEMPLATE_ID);
     put16(out.data() + 4, RECORD_SCHEMA_ID);
@@ -209,11 +202,14 @@ Payload encodeRecord(const JournalRecord &record)
     put64(out.data() + OFF_EPOCH, record.epoch);
     put64(out.data() + OFF_LOG_POSITION, record.logPosition);
     std::memcpy(out.data() + OFF_BODY, frame + wire::HEADER_LENGTH + EVENT_BODY_OFFSET, BODY_LENGTH);
-    out[OFF_LIQUIDITY] = static_cast<std::uint8_t>(record.liquidity);
+    out[OFF_LIQUIDITY] = static_cast<std::uint8_t>(e.liquidity);
     put64(out.data() + OFF_ME_EPOCH, record.meEpoch);
     put64(out.data() + OFF_ME_JOURNAL_SEQ, record.meJournalSeq);
     put64(out.data() + OFF_ME_LOG_POSITION, record.meLogPosition);
-    put64(out.data() + OFF_ME_TIMESTAMP, record.meTimestampMs);
+    put64(out.data() + OFF_ME_TIMESTAMP, record.meTimestampUs);
+    put64(out.data() + OFF_CUM_QUOTE, e.cumQuoteQty);
+    put64(out.data() + OFF_REPLACE_HIGH, e.replaceClientOrderIdHigh);
+    put64(out.data() + OFF_REPLACE_LOW, e.replaceClientOrderIdLow);
     return out;
 }
 
@@ -231,9 +227,9 @@ Columns eventColumns(const JournalRecord &r)
 {
     const wire::OrderEvent &e = r.event;
     return { num(r.seq), num(e.orderId), num(e.userId), std::string(rest::nameOf(e.eventKind)),
-        std::string(rest::nameOf(e.status)), num(r.logPosition), std::string(nameOf(r.liquidity)), num(r.meEpoch),
-        num(r.meJournalSeq), num(r.meLogPosition), num(r.meTimestampMs), num(e.tradeId), num(e.lastPrice),
-        num(e.lastQty), num(e.holdRemaining), num(e.updatedAtMs),
+        std::string(rest::nameOf(e.status)), num(r.logPosition), std::string(money::Liquidity::c_str(e.liquidity)),
+        num(r.meEpoch), num(r.meJournalSeq), num(r.meLogPosition), num(r.meTimestampUs), num(e.tradeId), num(e.lastPrice),
+        num(e.lastQty), num(e.holdRemaining), num(e.updatedAtUs),
         "\\x" + hexOf(r.payload.data(), r.payload.size()) };
 }
 
@@ -268,8 +264,8 @@ Columns orderColumns(const JournalRecord &r)
     c.push_back(num(e.holdAssetId));
     c.push_back(num(e.holdAmount));
     c.push_back(num(e.holdRemaining));
-    c.push_back(num(e.createdAtMs));
-    c.push_back(num(e.updatedAtMs));
+    c.push_back(num(e.createdAtUs));
+    c.push_back(num(e.updatedAtUs));
     c.push_back(num(r.seq));
     c.push_back(num(r.logPosition));
     return c;
@@ -289,9 +285,9 @@ Columns fillColumns(const JournalRecord &r)
 {
     const wire::OrderEvent &e = r.event;
     return { num(e.tradeId), num(e.orderId), num(e.userId), num(e.marketId), std::string(rest::nameOf(e.side)),
-        num(e.lastPrice), num(e.lastQty), std::string(Liquidity::MAKER == r.liquidity ? "true" : "false"),
-        num(e.updatedAtMs), num(r.seq), num(r.logPosition), num(r.meEpoch), num(r.meJournalSeq), num(r.meLogPosition),
-        num(r.meTimestampMs) };
+        num(e.lastPrice), num(e.lastQty), std::string(money::Liquidity::MAKER == e.liquidity ? "true" : "false"),
+        num(e.updatedAtUs), num(r.seq), num(r.logPosition), num(r.meEpoch), num(r.meJournalSeq), num(r.meLogPosition),
+        num(r.meTimestampUs) };
 }
 
 }}}

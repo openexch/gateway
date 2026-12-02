@@ -30,7 +30,7 @@
 // CANDLE_UPDATE per 1m bucket the batch touched, oldest first, with the bucket's whole value.
 //
 // The ticker is tickerOf (Candles.h) over the memory 1m candles, as of max(the wall clock, the newest trade's journal
-// timestamp): a trade stamped ahead of this host's clock still counts. A market with trades and none in the window keeps
+// clusterTimeUs), in epoch microseconds (the wall clock is read in microseconds too): a trade stamped ahead of this host's clock still counts. A market with trades and none in the window keeps
 // its newest trade's price with every 24 h value 0 and stays in TICKERS; a market that never traded is absent. TICKERS is sent every MD_TICKERS_INTERVAL_MS
 // when its entries changed (the entries are compared, not the frame's timestamp). The memory keeps the newest
 // MD_RECENT_TRADES trades per market, and the newest MD_CANDLE_HISTORY 1m buckets plus every bucket the 24 h window
@@ -50,7 +50,7 @@ struct TradeCoreSettings
 class TradeCore final : public LiveTrades
 {
 public:
-    TradeCore(TradeCoreSettings settings, std::function<std::int64_t()> wallClockMs,
+    TradeCore(TradeCoreSettings settings, std::function<std::int64_t()> wallClockUs,
         std::function<std::int64_t()> monoNs);
 
     // ---- the journal follower (LiveTrades)
@@ -79,25 +79,25 @@ private:
     {
         std::deque<TradeRow> tape;
         std::deque<CandleRow> candles; // 1m, ascending by bucket
-        std::int64_t lastTradeMs = 0;
+        std::int64_t lastTradeUs = 0;
     };
 
     std::int64_t asOf() const;
-    std::optional<Ticker> tickerOf(int marketId, std::int64_t asOfMs) const;
-    std::string tickerEntries(std::int64_t asOfMs) const;
-    void prune(Market &m, std::int64_t asOfMs);
+    std::optional<Ticker> tickerOf(int marketId, std::int64_t asOfUs) const;
+    std::string tickerEntries(std::int64_t asOfUs) const;
+    void prune(Market &m, std::int64_t asOfUs);
     Market *market(int marketId);
     const Market *market(int marketId) const;
 
     TradeCoreSettings m_settings;
-    std::function<std::int64_t()> m_wallClockMs;
+    std::function<std::int64_t()> m_wallClockUs;
     std::function<std::int64_t()> m_monoNs;
     std::map<int, Market> m_markets;
     bool m_started = false;
     bool m_startTaken = false;
     std::vector<TradeRow> m_buffer;
     std::int64_t m_firstBufferedNs = -1;
-    std::int64_t m_maxTradeMs = 0;
+    std::int64_t m_maxTradeUs = 0;
     std::int64_t m_nextTickersNs = -1;
     std::string m_lastTickers;
 };

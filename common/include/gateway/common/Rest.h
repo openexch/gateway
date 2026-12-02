@@ -30,6 +30,14 @@ namespace money = wire::money;
 
 inline constexpr std::int64_t SCALE = 100'000'000; // 10^8: the money scale on the wire
 
+// Times. Every absolute time of the API is a JSON integer of epoch microseconds, the engines' own unit (money schema
+// 11, the order journal 2, the ME journal 2): the edge renders the engines' values as they are and passes a sent time
+// (GTD expiresAt) through unchanged. Durations and settings keep their own units (*Ms, *_MS). A sent time must lie in
+// [MIN_API_TIME_US, MAX_API_TIME_US]: below is seconds or milliseconds (10^15 us is 2001-09-09), above is nanoseconds
+// or a value a JavaScript number cannot hold exactly (2^53 - 1). createShapeProblem holds the rule for every entry path.
+inline constexpr std::int64_t MIN_API_TIME_US = 1'000'000'000'000'000;
+inline constexpr std::int64_t MAX_API_TIME_US = 9'007'199'254'740'991; // 2^53 - 1
+
 std::optional<std::int64_t> parseMoney(std::string_view text);
 std::string formatMoney(std::int64_t units);
 
@@ -69,8 +77,10 @@ const char *nameOf(money::OrderStatus::Value v);
 bool priceLess(money::OrderType::Value type);
 
 // The shape rules the core applies to a CreateOrder before it looks at anything else (OrderEngine's structural and
-// per-type field checks), mirrored so a shape error is a 400 here and never a stored decision there. Empty = valid,
-// else the field and the rule. Business rules (tick, lot, band, balance, risk) are the core's alone.
+// per-type field checks), mirrored so a shape error is a 400 here and never a stored decision there; plus the
+// gateway's own API rule on a sent time (expiresAt within [MIN_API_TIME_US, MAX_API_TIME_US]: the unit check of this
+// API, not a rule the core applies). Empty = valid, else the field and the rule. Business rules (tick, lot, band,
+// balance, risk) are the core's alone.
 std::string createShapeProblem(const wire::CreateOrder &c);
 
 // A fixed-width wire string (symbol, asset code): the bytes up to the first NUL.

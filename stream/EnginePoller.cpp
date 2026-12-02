@@ -298,9 +298,9 @@ std::vector<HttpAnswer> fetchAll(const std::vector<std::pair<NodeAddress *, std:
     return answers;
 }
 
-std::int64_t wallMs()
+std::int64_t wallUs()
 {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch())
         .count();
 }
 
@@ -387,7 +387,7 @@ void EnginePoller::run()
     for (;;)
     {
         const auto started = Clock::now();
-        roundOnce(wallMs(), steadyMs());
+        roundOnce(wallUs(), steadyMs());
         m_stats.lastRoundMs.store(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count(),
             std::memory_order_relaxed);
         const auto nextRound = started + std::chrono::milliseconds(m_settings.pollMs);
@@ -426,7 +426,7 @@ void EnginePoller::releaseHeld(std::int64_t nowSteadyMs)
     flush();
 }
 
-void EnginePoller::roundOnce(std::int64_t nowWallMs, std::int64_t nowSteadyMs)
+void EnginePoller::roundOnce(std::int64_t nowWallUs, std::int64_t nowSteadyMs)
 {
     std::vector<std::pair<NodeAddress *, std::string>> requests;
     for (const std::unique_ptr<NodeAddress> &a : m_addresses)
@@ -477,7 +477,7 @@ void EnginePoller::roundOnce(std::int64_t nowWallMs, std::int64_t nowSteadyMs)
     for (auto &[model, round] : { std::pair<engine::ClusterModel *, const std::vector<engine::NodeSample> *>{ &m_core, &coreRound },
              std::pair<engine::ClusterModel *, const std::vector<engine::NodeSample> *>{ &m_me, &meRound } })
     {
-        for (const engine::Election &e : model->ingest(*round, nowWallMs))
+        for (const engine::Election &e : model->ingest(*round, nowWallUs))
         {
             m_stats.electionEvents.fetch_add(1, std::memory_order_relaxed);
             hand(EngineOut{ EngineOut::Kind::EVENT,

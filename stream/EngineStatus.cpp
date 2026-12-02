@@ -10,6 +10,12 @@ namespace openexchange { namespace gateway { namespace stream { namespace engine
 
 namespace {
 
+constexpr std::int64_t MICROS_PER_MILLI = 1000;
+constexpr std::int64_t MICROS_PER_SECOND = 1'000'000;
+// A snapshot's age is whole seconds and moves while the snapshot does not: two rounds name the same snapshot when
+// their derived times are within 2 s of each other (the age's truncation and the poll's jitter).
+constexpr std::int64_t AGE_SLACK_US = 1'999'000;
+
 bool parseInt(std::string_view text, std::int64_t &out)
 {
     if (text.empty())
@@ -246,7 +252,7 @@ const NodeView *ClusterModel::leader() const noexcept
     return nullptr;
 }
 
-NodeView ClusterModel::readNode(const NodeEndpointSpec &spec, const NodeSample &s, std::int64_t nowMs,
+NodeView ClusterModel::readNode(const NodeEndpointSpec &spec, const NodeSample &s, std::int64_t nowUs,
     const NodeView *before)
 {
     NodeView v;
@@ -323,14 +329,16 @@ NodeView ClusterModel::readNode(const NodeEndpointSpec &spec, const NodeSample &
         v.nextJournalSeq = next && *next > 0 ? next : std::nullopt;
     }
     const std::optional<std::int64_t> age = metricInt(m, m_prefix + "snapshot_age_seconds");
-    if (age && *age >= 0)
+    // an age older than the epoch is no time (and would overflow age x 10^6): the snapshot's time stays null
+    if (age && *age >= 0 && *age <= nowUs / MICROS_PER_SECOND)
     {
         // the time is fixed when the snapshot is first seen (the age moves every second; the snapshot does not)
-        const bool same = nullptr != before && before->snapshot.atMs &&
+        const std::int64_t takenUs = nowUs - *age * MICROS_PER_SECOND;
+        const bool same = nullptr != before && before->snapshot.atUs &&
             (v.snapshot.position ? before->snapshot.position == v.snapshot.position
-                                 : !before->snapshot.position && *before->snapshot.atMs <= nowMs - *age * 1000 + 1999 &&
-                                       *before->snapshot.atMs >= nowMs - *age * 1000 - 1999);
-        v.snapshot.atMs = same ? before->snapshot.atMs : std::optional<std::int64_t>(nowMs - *age * 1000);
+                                 : !before->snapshot.position && *before->snapshot.atUs <= takenUs + AGE_SLACK_US &&
+                                       *before->snapshot.atUs >= takenUs - AGE_SLACK_US);
+        v.snapshot.atUs = same ? before->snapshot.atUs : std::optional<std::int64_t>(takenUs);
     }
     const auto hash = m.find(m_prefix + "snapshot_state_hash");
     if (hash != m.end() && isDigits(hash->second))
@@ -396,7 +404,7 @@ void ClusterModel::deriveSnapshot()
         if (n.snapshot.position && (!m_snapshot.position || *n.snapshot.position > *m_snapshot.position))
         {
             m_snapshot.position = n.snapshot.position;
-            m_snapshot.atMs = n.snapshot.atMs;
+            m_snapshot.atUs = n.snapshot.atUs;
         }
     }
     if (!m_snapshot.position)
@@ -404,9 +412,9 @@ void ClusterModel::deriveSnapshot()
         // an engine without snapshot positions (the matching engine): the newest snapshot time any node reports
         for (const NodeView &n : m_nodes)
         {
-            if (n.snapshot.atMs && (!m_snapshot.atMs || *n.snapshot.atMs > *m_snapshot.atMs))
+            if (n.snapshot.atUs && (!m_snapshot.atUs || *n.snapshot.atUs > *m_snapshot.atUs))
             {
-                m_snapshot.atMs = n.snapshot.atMs;
+                m_snapshot.atUs = n.snapshot.atUs;
             }
         }
         return;
@@ -424,14 +432,14 @@ void ClusterModel::deriveSnapshot()
     }
 }
 
-std::vector<Election> ClusterModel::ingest(const std::vector<NodeSample> &round, std::int64_t nowMs)
+std::vector<Election> ClusterModel::ingest(const std::vector<NodeSample> &round, std::int64_t nowUs)
 {
     std::vector<NodeView> next;
     next.reserve(m_specs.size());
     for (std::size_t i = 0; i < m_specs.size(); ++i)
     {
         const NodeView *before = i < m_nodes.size() ? &m_nodes[i] : nullptr;
-        next.push_back(readNode(m_specs[i], i < round.size() ? round[i] : NodeSample{}, nowMs, before));
+        next.push_back(readNode(m_specs[i], i < round.size() ? round[i] : NodeSample{}, nowUs, before));
     }
     m_nodes = std::move(next);
 #ifdef GW_NC_ENGINE_INFER_FROM_LEADER
@@ -502,12 +510,12 @@ std::vector<Election> ClusterModel::ingest(const std::vector<NodeSample> &round,
         {
             Election e;
             e.phase = "end";
-            e.observedAtMs = nowMs;
+            e.observedAtUs = nowUs;
             e.previousTerm = m_knownTerm;
             e.previousLeaderId = m_knownLeader;
             e.term = m_term;
             e.leaderId = m_leaderId;
-            e.observedGapMs = nowMs - m_knownLeaderSeenMs;
+            e.observedGapMs = (nowUs - m_knownLeaderSeenUs) / MICROS_PER_MILLI; // a duration: milliseconds
             events.push_back(e);
             m_lastElection = e;
             m_electionOpen = false;
@@ -515,7 +523,7 @@ std::vector<Election> ClusterModel::ingest(const std::vector<NodeSample> &round,
         m_knownLeader = m_leaderId;
         m_knownTerm = m_term;
         m_knownLeaderCommit = nullptr != lead ? lead->commitPosition : std::nullopt;
-        m_knownLeaderSeenMs = nowMs;
+        m_knownLeaderSeenUs = nowUs;
     }
     else if (m_knownLeader && !m_electionOpen && !conflict)
     {
@@ -533,7 +541,7 @@ std::vector<Election> ClusterModel::ingest(const std::vector<NodeSample> &round,
         if (electing)
         {
             e.phase = "start";
-            e.observedAtMs = nowMs;
+            e.observedAtUs = nowUs;
             e.previousTerm = m_knownTerm;
             e.previousLeaderId = m_knownLeader;
             e.lastCommitPosition = m_knownLeaderCommit;
@@ -556,7 +564,7 @@ std::string ClusterModel::json() const
             ",\"recovery\":" + str(n.recovery) + ",\"term\":" + num(n.term) + ",\"commitPosition\":" +
             num(n.commitPosition) + ",\"appliedPosition\":" + num(n.appliedPosition) + ",\"behindBytes\":" +
             num(n.behindBytes) + ",\"entriesBehind\":null,\"snapshot\":{\"position\":" + num(n.snapshot.position) +
-            ",\"atMs\":" + num(n.snapshot.atMs) + ",\"stateHash\":" + str(n.snapshot.stateHash) + ",\"agreement\":" +
+            ",\"atUs\":" + num(n.snapshot.atUs) + ",\"stateHash\":" + str(n.snapshot.stateHash) + ",\"agreement\":" +
             str(n.snapshot.agreement) + "},\"version\":" + str(n.version) + ",\"buildCommit\":" + str(n.buildCommit) +
             ",\"error\":" +
 #ifdef GW_NC_ENGINE_ERROR_TEXT
@@ -569,7 +577,7 @@ std::string ClusterModel::json() const
     if (m_lastElection)
     {
         const Election &e = *m_lastElection;
-        out += "{\"atMs\":" + std::to_string(e.observedAtMs) + ",\"previousLeaderId\":" + num(e.previousLeaderId) +
+        out += "{\"atUs\":" + std::to_string(e.observedAtUs) + ",\"previousLeaderId\":" + num(e.previousLeaderId) +
             ",\"leaderId\":" + num(e.leaderId) + ",\"previousTerm\":" + num(e.previousTerm) + ",\"term\":" + num(e.term) +
             ",\"durationMs\":null,\"observedGapMs\":" + num(e.observedGapMs) + "}";
     }
@@ -577,7 +585,7 @@ std::string ClusterModel::json() const
     {
         out += "null";
     }
-    out += ",\"snapshot\":{\"position\":" + num(m_snapshot.position) + ",\"atMs\":" + num(m_snapshot.atMs) +
+    out += ",\"snapshot\":{\"position\":" + num(m_snapshot.position) + ",\"atUs\":" + num(m_snapshot.atUs) +
         ",\"agreement\":" + str(m_snapshot.agreement) + ",\"divergedNodes\":" + ids(m_diverged) + "}}";
     return out;
 }
@@ -607,7 +615,7 @@ std::string engineFrame(const ClusterModel &core, const ClusterModel &me, const 
 std::string electionFrame(const char *clusterKey, const Election &e)
 {
     std::string out = "{\"type\":\"election\",\"cluster\":" + api::quote(clusterKey) + ",\"phase\":" + api::quote(e.phase) +
-        ",\"atMs\":" + std::to_string(e.observedAtMs) + ",\"previousTerm\":" + num(e.previousTerm) +
+        ",\"atUs\":" + std::to_string(e.observedAtUs) + ",\"previousTerm\":" + num(e.previousTerm) +
         ",\"previousLeaderId\":" + num(e.previousLeaderId);
     if ("start" == e.phase)
     {
