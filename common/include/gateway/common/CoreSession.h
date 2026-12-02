@@ -562,6 +562,13 @@ private:
                 ++it;
                 continue;
             }
+            if (now - e.deadlineNs >= 0)
+            {
+                // past its deadline: never offered now (its answer could not come back in time); expire() below ends it
+                // in this same cycle, OVERLOADED when it waited for the query budget
+                ++it;
+                continue;
+            }
             bool tookToken = false;
             if (e.query)
             {
