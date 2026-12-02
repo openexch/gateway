@@ -157,7 +157,7 @@ jobs:
       contents: read
       packages: read # the core build resolves cluster-kit and match-common from GitHub Packages
     env:
-      T1_SHARDS: 8
+      T1_SHARDS: 6
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
     steps:
@@ -360,14 +360,18 @@ jobs:
       - name: T1 cases of shard ${{ matrix.shard }}
         # bounded below the job timeout, so that the reports and the work directories are still uploaded
         timeout-minutes: 30
-        run: >-
-          ctest --test-dir build --tests-from-file "${GITHUB_WORKSPACE}/build/t1-plan/shard-${{ matrix.shard }}.txt"
-          --no-tests=error --output-on-failure --output-junit "${GITHUB_WORKSPACE}/t1-junit-${{ matrix.shard }}.xml"
+        run: |
+          set -euo pipefail
+          # the host's load, one line a second, kept with the work directories of a failed case
+          mkdir -p build/tests/it-work
+          vmstat -t -w 1 > build/tests/it-work/host-vmstat.log &
+          ctest --test-dir build --tests-from-file "${GITHUB_WORKSPACE}/build/t1-plan/shard-${{ matrix.shard }}.txt" \
+            --no-tests=error --output-on-failure --output-junit "${GITHUB_WORKSPACE}/t1-junit-${{ matrix.shard }}.xml"
 
       - name: Tails of the process logs of the failed cases
         if: failure()
         run: |
-          for f in $(find build/tests/it-work -name '*.log' -o -name '*.stderr' | sort); do
+          for f in $(find build/tests/it-work -mindepth 2 \( -name '*.log' -o -name '*.stderr' \) | sort); do
             echo "::group::$f"; tail -n 60 "$f"; echo "::endgroup::"
           done
 
