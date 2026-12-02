@@ -320,9 +320,21 @@ std::string createShapeProblem(const wire::CreateOrder &c)
     {
         return "displayQuantity must be below quantity";
     }
-    if (money::TimeInForce::GTD == c.timeInForce ? c.expiresAtUs <= 0 : 0 != c.expiresAtUs)
+    if (money::TimeInForce::GTD != c.timeInForce)
     {
-        return money::TimeInForce::GTD == c.timeInForce ? "expiresAt is required with GTD" : "expiresAt is only part of a GTD order";
+        if (0 != c.expiresAtUs)
+        {
+            return "expiresAt is only part of a GTD order";
+        }
+    }
+    else if (0 == c.expiresAtUs)
+    {
+        return "expiresAt is required with GTD";
+    }
+    else if (c.expiresAtUs < MIN_API_TIME_US || c.expiresAtUs > MAX_API_TIME_US)
+    {
+        return "expiresAt must be epoch microseconds between " + std::to_string(MIN_API_TIME_US) + " and " +
+            std::to_string(MAX_API_TIME_US);
     }
     return {};
 }

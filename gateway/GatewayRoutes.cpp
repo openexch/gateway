@@ -176,9 +176,9 @@ public:
         return v;
     }
 
-    // epoch microseconds (the API's time unit): a JSON integer from MIN_API_TIME_US that fits an int64; 0 when absent.
-    // A positive value below it is refused by name: it is a time in milliseconds (or seconds), never read as 1970.
-    static constexpr std::int64_t MIN_API_TIME_US = 1'000'000'000'000'000; // 2001-09-09 in epoch microseconds
+    // a time: a JSON integer that fits an int64, returned as sent (epoch microseconds; rest::createShapeProblem holds the
+    // range rule for every entry path); 0 when absent. A sent 0 is refused here: 0 is the wire's "absent", and a time
+    // the client sent must never read as no time at all.
     std::int64_t time(const char *key)
     {
         const json::value *v = m_o.if_contains(key);
@@ -186,26 +186,16 @@ public:
         {
             return 0;
         }
-        std::optional<std::int64_t> t;
-        if (v->is_int64())
+        if (v->is_int64() && 0 != v->as_int64())
         {
-            t = v->as_int64();
+            return v->as_int64();
         }
-        else if (v->is_uint64() && v->as_uint64() <= static_cast<std::uint64_t>(INT64_MAX))
+        if (v->is_uint64() && v->as_uint64() <= static_cast<std::uint64_t>(INT64_MAX))
         {
-            t = static_cast<std::int64_t>(v->as_uint64());
+            return static_cast<std::int64_t>(v->as_uint64());
         }
-        if (t && *t >= MIN_API_TIME_US)
-        {
-            return *t;
-        }
-        if (t && *t > 0)
-        {
-            fail(key, "must be epoch microseconds; " + std::to_string(*t) + " looks like milliseconds (the least is " +
-                std::to_string(MIN_API_TIME_US) + ")");
-            return 0;
-        }
-        fail(key, "must be a positive integer (epoch microseconds)");
+        fail(key, "must be an integer of epoch microseconds between " + std::to_string(rest::MIN_API_TIME_US) + " and " +
+            std::to_string(rest::MAX_API_TIME_US));
         return 0;
     }
 

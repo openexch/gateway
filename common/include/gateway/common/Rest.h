@@ -32,7 +32,11 @@ inline constexpr std::int64_t SCALE = 100'000'000; // 10^8: the money scale on t
 
 // Times. Every absolute time of the API is a JSON integer of epoch microseconds, the engines' own unit (money schema
 // 11, the order journal 2, the ME journal 2): the edge renders the engines' values as they are and passes a sent time
-// (GTD expiresAt) through unchanged. Durations and settings keep their own units (*Ms, *_MS).
+// (GTD expiresAt) through unchanged. Durations and settings keep their own units (*Ms, *_MS). A sent time must lie in
+// [MIN_API_TIME_US, MAX_API_TIME_US]: below is seconds or milliseconds (10^15 us is 2001-09-09), above is nanoseconds
+// or a value a JavaScript number cannot hold exactly (2^53 - 1). createShapeProblem holds the rule for every entry path.
+inline constexpr std::int64_t MIN_API_TIME_US = 1'000'000'000'000'000;
+inline constexpr std::int64_t MAX_API_TIME_US = 9'007'199'254'740'991; // 2^53 - 1
 
 std::optional<std::int64_t> parseMoney(std::string_view text);
 std::string formatMoney(std::int64_t units);

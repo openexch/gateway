@@ -22,7 +22,8 @@ on the admin bind lists every setting in force with its source. The values in th
 - **Times** (`acceptedAt`, `createdAt`, `updatedAt`, `executedAt`, `expiresAt`, `at`; the market data `timestamp` and candle `time`; the
   engine frame `atUs`) are JSON integers, epoch microseconds (about 1.8 x 10^15, below 2^53, so exact in a JavaScript
   number). A cluster time is the engine's own value, never rounded; a sent `expiresAt` reaches the core unchanged.
-  A sent time below 1000000000000000 (2001-09-09) is refused with 400 `VALIDATION` as a likely millisecond value.
+  A sent time must lie between 1000000000000000 (2001-09-09) and 9007199254740991 (2^53 - 1): below is seconds or
+  milliseconds, above is nanoseconds; either is refused with 400 `VALIDATION`.
   Durations and settings keep their own units: a name ending in `Ms` or `_MS` is milliseconds.
 - **Sequence numbers and log positions** (`eventSeq`, `asOf.logPosition`) are JSON integers.
 - **Strict input.** A body field, query parameter or client frame key that the route does not name is refused with
@@ -419,7 +420,7 @@ Headers: credential, `Idempotency-Key` (required), `Content-Type: application/js
 | `stopPrice` | money | required on `STOP_LOSS` and `STOP_LIMIT`, refused otherwise |
 | `trailingDelta` | money | required on `TRAILING_STOP`, refused otherwise |
 | `displayQuantity` | money | required on `ICEBERG` and below `quantity`, refused otherwise |
-| `expiresAt` | integer, epoch µs | required with `GTD`, refused otherwise; from 1000000000000000 to 9223372036854775807 |
+| `expiresAt` | integer, epoch µs | required with `GTD`, refused otherwise; from 1000000000000000 to 9007199254740991 |
 | `clientOrderId` | UUID string | optional, not the nil UUID |
 
 The gateway checks shape only. Tick, lot, band, balance, risk and market existence are the core's decisions.
@@ -448,9 +449,11 @@ MARKET, STOP_LOSS or TRAILING_STOP order`, `stopPrice is required and positive f
 part of a STOP_LOSS or STOP_LIMIT order`, `trailingDelta is required and positive for a TRAILING_STOP order`,
 `trailingDelta is only part of a TRAILING_STOP order`, `displayQuantity is required and positive for an ICEBERG order`,
 `displayQuantity is only part of an ICEBERG order`, `displayQuantity must be below quantity`, `expiresAt is required
-with GTD`, `expiresAt is only part of a GTD order`; `invalid field` for `side` (`must be BUY or SELL`), `type`,
-`timeInForce`, `clientOrderId` (`must be a UUID other than the nil UUID`), `expiresAt` (`must be a positive integer
-(epoch microseconds)`, or below 1000000000000000 `must be epoch microseconds; <value> looks like milliseconds`); 400 `MISSING_IDEMPOTENCY_KEY`; 400 `VALIDATION` `invalid Idempotency-Key`.
+with GTD`, `expiresAt is only part of a GTD order`, `expiresAt must be epoch microseconds between 1000000000000000 and
+9007199254740991`; `invalid field` for `side` (`must be BUY or SELL`), `type`, `timeInForce`, `clientOrderId` (`must
+be a UUID other than the nil UUID`), `expiresAt` (`must be an integer of epoch microseconds between 1000000000000000
+and 9007199254740991`: not an integer, above an int64, or 0); 400 `MISSING_IDEMPOTENCY_KEY`; 400 `VALIDATION`
+`invalid Idempotency-Key`.
 
 #### GET /api/v2/orders?marketId=
 
