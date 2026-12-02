@@ -10,7 +10,7 @@ feed.
 
 ## Build
 
-Requirements: a C++20 compiler, CMake 3.30 or later (the Aeron 1.53 floor), Java 21 (SBE code generation
+Requirements: a C++20 compiler, CMake 3.30 or later (the Aeron 1.54 floor), Java 21 (SBE code generation
 inside cluster-tools), `uuid-dev`, `python3`, `curl`.
 
 ```

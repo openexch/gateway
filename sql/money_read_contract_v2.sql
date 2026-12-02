@@ -12,7 +12,7 @@
 --
 -- Types: amounts BIGINT integer units at the wire's scale 10^8, rendered as signed REST decimal strings; ids BIGINT
 -- (asset and market ids INTEGER) rendered as decimal strings; times BIGINT epoch microseconds of core cluster time
--- (the core projector's V005 renamed v1's at_ms; the gateway renders them as epoch milliseconds).
+-- (the core projector's V005 renamed v1's at_ms; the gateway renders them as epoch microseconds, as stored).
 -- Paging is keyset only, newest first by (journal_seq, leg_no), the caller's rows only (user_id in the statement).
 
 CREATE TABLE gateway_balance_movements_v2 (
@@ -30,4 +30,4 @@ CREATE TABLE gateway_balance_movements_v2 (
     PRIMARY KEY (journal_seq, leg_no)
 );
 
-CREATE INDEX gateway_balance_movements_v1_user_key ON gateway_balance_movements_v2 (user_id, journal_seq, leg_no);
+CREATE INDEX gateway_balance_movements_v2_user_key ON gateway_balance_movements_v2 (user_id, journal_seq, leg_no);

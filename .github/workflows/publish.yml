@@ -47,7 +47,7 @@ jobs:
       # (scripts/build-deps.sh) and Aeron statically from the pinned cluster-tools package, so the closure check below
       # admits stock system libraries only.
       BINARIES: oe-gateway oe-stream oe-projector oe-marketdata
-      # Aeron 1.53.1 (inside the cluster-tools package) and this repository's cmake_minimum_required need cmake >= 3.30;
+      # Aeron 1.54.3 (inside the cluster-tools package) and this repository's cmake_minimum_required need cmake >= 3.30;
       # ubuntu 24.04's apt ships 3.28. The same pinned Kitware tarball the cluster-tools publish job installs.
       CMAKE_VERSION: 3.31.6
     steps:

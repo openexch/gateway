@@ -48,7 +48,7 @@
 //                          A latch (the console's marketdata-reset is the exit; the history then starts partial)
 //   EPOCH_MISMATCH         above; a latch
 //   SOURCE_SCHEMA          a frame of another journal schema (the archive gate refuses it: schema 4 version 2 only) or
-//                          another order schema on the ME egress (12 only); never decoded by guess; a latch
+//                          another order schema on the ME egress (13 only); never decoded by guess; a latch
 //   UNKNOWN_MARKET         above; a latch
 // A halt stops the whole trade path: no trade is handed to the live path while one is set. The book path serves under
 // every halt. Records taken before the halt still commit.

@@ -670,7 +670,7 @@ TEST(md_trades_prune)
         StartVerdict v;
         std::string detail;
         CHECK_MSG(open(c, url, st, v, detail), detail);
-        CHECK_MSG(std::string::npos != detail.find("retention function version 1"), detail);
+        CHECK_MSG(std::string::npos != detail.find("retention function market_trades_prune_v2"), detail);
     }
     const std::vector<PendingEntry> j = journal(41, 200);
     const std::vector<PendingEntry> first(j.begin(), j.begin() + 150);

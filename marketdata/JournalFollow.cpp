@@ -220,7 +220,8 @@ public:
 #endif
             m_view.refusals++;
             m_leave = LeaveRequest{ frame.sourceIndex, Mark::SCHEMA, std::string("frame refused by the journal gate: ") +
-                ar::refusalLabel(frame.reason) + " (the ME journal is schema 4 version 2 only; never decoded by guess)" };
+                ar::refusalLabel(frame.reason) + " (the ME journal is schema " + std::to_string(ar::JOURNAL_SCHEMA_ID) +
+                " version " + std::to_string(ar::JOURNAL_SCHEMA_VERSION) + " only; never decoded by guess)" };
         }
         catch (...)
         {

@@ -309,8 +309,9 @@ StartVerdict startHistory(PgConn &conn, std::int64_t timeoutMs, MdState &state, 
     {
         return failed("COMMIT");
     }
-    detail = std::string(applied ? "schema version 1 applied" : "schema version 1 present") + " (sha256 " +
-        MARKET_HISTORY_SCHEMA_SHA256 + "), retention function version 1 (sha256 " + MARKET_RETENTION_SHA256 + ")";
+    detail = "schema version " + std::to_string(MARKET_HISTORY_SCHEMA_VERSION) + (applied ? " applied" : " present") +
+        " (sha256 " + MARKET_HISTORY_SCHEMA_SHA256 + "), retention function market_trades_prune_v2 (sha256 " +
+        MARKET_RETENTION_SHA256 + ")";
     return StartVerdict::READY;
 }
 

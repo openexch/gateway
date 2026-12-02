@@ -4,7 +4,7 @@
 -- (an empty database) or after checking that the relations are the ones that file creates (a database it wrote
 -- before): CREATE OR REPLACE, so a database written by an older build gets the function in place, with no change to
 -- md_trades, md_candles or md_state. The function's body never changes under this name: a different delete gets a new
--- name (market_trades_prune_v2).
+-- name (market_trades_prune_v3; v2 is the microsecond cutoff, v1 the millisecond one before it).
 --
 -- market_trades_prune_v2(before_us, max_rows) deletes at most max_rows trades, market by market, from the head of
 -- each market's tape in journal order: the trades older than before_us (executed_at_us, the journal's own time) that

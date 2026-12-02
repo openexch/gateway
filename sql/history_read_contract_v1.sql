@@ -11,7 +11,7 @@
 --   amounts        BIGINT integer units at the wire's fixed-point scale 10^8 (1.5 is 150000000); the gateway renders
 --                  them as the REST decimal strings ("1.5"). Never NUMERIC, never a float
 --   times          BIGINT epoch microseconds of cluster time (*_us), rendered as JSON integers of epoch
---                  milliseconds (floor)
+--                  microseconds, as stored
 --   enums          TEXT holding the core's names (the money schema's)
 --   NULL           the REST null of that field; a column marked NOT NULL never holds one
 --

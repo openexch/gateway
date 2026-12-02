@@ -116,7 +116,7 @@ const SettingRecord *recordOf(const std::vector<SettingRecord> &records, const s
 
 // ---- hand-built ME frames (order schema id 1 v13, the layouts the library's codec static_asserts). The `timestamp`
 // argument is the frame's sentAtUs in milliseconds: the frame carries it in microseconds plus 999 (a sub-millisecond
-// part the rendered timestamp floors away); clusterTimeUs closes the root block.
+// part the rendered timestamp keeps: every frame time is epoch microseconds); clusterTimeUs closes the root block.
 constexpr std::int64_t SUB_MS_US = 999;
 
 template<typename T>
