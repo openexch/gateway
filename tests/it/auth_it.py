@@ -153,12 +153,15 @@ def main():
             time.sleep(0.5)
         if not session_it.check(ready_session(), "oe-gateway registered with the core (/ready/session 200)"):
             return 1
-        rc, _ = session_it.probe(args, "core-config", version=1, behavior=1, genesis=7, tick=1, min=1,
-                                 max=1_000_000_000_000_000, lot=1)
+        rc, _ = session_it.probe(args, "core-config", version=1, behavior=session_it.GENESIS_BEHAVIOR,
+                                 genesis=7, tick=1, min=1, max=1_000_000_000_000_000, lot=1, wire=session_it.MONEY_WIRE)
+        bind_dir = driver_dir if args.mode == "external" else driver_parent
+        bound = session_it.bind_me(args, args.mode, bind_dir, ingress, 7, args.work)
         rc2, _ = session_it.probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
         # the core knows user 100000: the first id demo_user_seq hands out (a users database reset behind the core)
         rc3, _ = session_it.probe(args, "deposit", user=100000, asset=0, amount=10 ** 8, rh=9, rl=2)
-        session_it.check(rc == 0 and rc2 == 0 and rc3 == 0, "core configured, gate open, user 100000 funded")
+        session_it.check(bound and rc == 0 and rc2 == 0 and rc3 == 0,
+                         "core configured, ME feed bound, gate open, user 100000 funded")
 
         # ---- identity
         status, body, raw = http(public, "/api/v2/auth/register", "POST", {"username": "alice", "password": "secret-1"})

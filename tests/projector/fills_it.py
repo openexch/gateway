@@ -3,7 +3,7 @@
 
 Starts, on this host: three core members (as follow_it.py), a throwaway PostgreSQL container, oe-projector writing the
 projection, oe-gateway (dev principals) reading history from it, oe-stream (dev principals), gw_session_it for the
-orders and gw_stream_it_bridge for the trades (the core runs behaviour 2: a trade is applied as it comes).
+orders and gw_stream_it_bridge for the trades (the feed bound to the genesis first: core behaviour 4).
 
 The client rule: a client keeps the last eventSeq of any frame. After a `resync` its anchor E is the eventSeq of the
 first frame that follows: the orders snapshot for a connection with `orders`, the first `heartbeat` for a fills-only
@@ -193,6 +193,7 @@ def run(args, cluster, pg, orders, procs):
     procs.append(start(args, "gateway", args.gateway_binary, env))
     bridge = fi.Bridge(args)
     check(bridge.wait_line("REGISTERED", 60), "the test bridge registered (BRIDGE session)")
+    check(bridge.bind(), "the test bridge sent the ME's genesis record")
     rc, _ = fi.probe(args, "deposit", user=SELLER, asset=1, amount=10**6 * FP, rh=9, rl=2)
     check(rc == 0, "the seller funded")
     check(fi.wait_for(lambda: admin(st_admin, "/ready") == 200, 60, 0.3), "the stream is ready")

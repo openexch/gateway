@@ -3,9 +3,10 @@
 
 Starts, on this host: three core members (production Main, the real authenticator), oe-gateway (dev principals, the
 treasury lane on: it funds the users and carries the order flow), oe-stream (dev principals), and gw_stream_it_bridge, a
-BRIDGE session that sends MeJournalTrade frames so that orders fill with no matching engine (the core runs behaviour 2,
-where a trade is applied as it comes). The ADMIN side (CoreConfig, risk, the gate, the limits record, the oracle dumps)
-goes through CoreProbe. The WebSocket clients are a minimal client of this file (no dependency), all on one asyncio loop.
+BRIDGE session that sends MeJournalTrade frames so that orders fill with no matching engine (core behaviour 4:
+the bridge first binds the feed to the genesis, then each trade applies in journal order). The ADMIN side
+(CoreConfig, risk, the gate, the limits record, the oracle dumps) goes through CoreProbe. The WebSocket clients are
+a minimal client of this file (no dependency), all on one asyncio loop.
 
 Rows:
   readiness  /ready 200 with the global gate still SUSPENDED; every core member stopped -> 503 head_probe_fresh; an
@@ -58,12 +59,11 @@ import session_it  # noqa: E402  (the core cluster, the probe and the check help
 check = session_it.check
 FP = session_it.FP
 SECRET_TREASURY = "66" * 32  # obviously fake fixture keys
-SECRET_BRIDGE = "77" * 32
 SECRET_STREAM = "88" * 32
-session_it.CORE_KEYS = session_it.CORE_KEYS + (f";6:TREASURY:{SECRET_TREASURY}::users=*;7:BRIDGE:{SECRET_BRIDGE}::users=*"
+session_it.CORE_KEYS = session_it.CORE_KEYS + (f";6:TREASURY:{SECRET_TREASURY}::users=*"
                                                f";8:GATEWAY:{SECRET_STREAM}::users=*")
 TREASURY_KEY = f"6:TREASURY:{SECRET_TREASURY}"
-BRIDGE_KEY = f"7:BRIDGE:{SECRET_BRIDGE}"
+BRIDGE_KEY = session_it.BRIDGE_KEY
 STREAM_KEY = f"8:GATEWAY:{SECRET_STREAM}"
 PRICE = 100  # whole units; FP-scaled on the wire
 STITCH_CLIENTS = 200
@@ -239,6 +239,18 @@ class Bridge:
         while time.time() < end:
             with self.lock:
                 if "REGISTERED" in self.lines:
+                    return True
+            time.sleep(0.2)
+        return False
+
+    def bind(self, genesis, timeout):
+        """The ME's genesis record (behaviour 4: the gate opens and trades apply only once the feed is bound)."""
+        self.p.stdin.write(f"bind {genesis}\n")
+        self.p.stdin.flush()
+        end = time.time() + timeout
+        while time.time() < end:
+            with self.lock:
+                if "SENT bind" in self.lines:
                     return True
             time.sleep(0.2)
         return False
@@ -716,8 +728,8 @@ def run(args, cluster, procs):
     check(ok, "readiness: stream /ready 200 with the global gate SUSPENDED (genesis)", st.ready()[1])
 
     for version in (1, 2):
-        rc, _ = session_it.probe(args, "core-config", version=version, behavior=version, genesis=7, tick=1, min=1,
-                                 max=1_000_000_000_000_000, lot=1)
+        rc, _ = session_it.probe(args, "core-config", version=version, behavior=session_it.GENESIS_BEHAVIOR,
+                                 genesis=7, tick=1, min=1, max=1_000_000_000_000_000, lot=1, wire=session_it.MONEY_WIRE)
         check(rc == 0, f"CoreConfig {version}")
     rc, _ = session_it.probe(args, "risk", version=1, market=1, min_qty=1, max_qty=10**6 * FP, collar_bps=5000,
                              per_sec=100000, max_open=100000, slippage_bps=100)
@@ -725,9 +737,10 @@ def run(args, cluster, procs):
     # the per-user request cap above this run's keyed creates of one user (the big user's, the slow client's)
     rc, _ = session_it.probe(args, "core-limits", version=1, ttl_ms=900000, cap=100000, ring=65536)
     check(rc == 0, "CoreLimitsSet: the per-user request cap at 100000")
+    check(bridge.registered(60), "the test bridge registered (BRIDGE session)")
+    check(bridge.bind(7, 30), "the test bridge bound the ME feed to genesis 7")
     rc, _ = session_it.probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
     check(rc == 0 and wait_until(lambda: admin_get(gw.admin, "/ready")[0] == 200, 30), "gate OPEN, gateway ready")
-    check(bridge.registered(60), "the test bridge registered (BRIDGE session)")
 
     buyers = list(range(2001, 2041))
     sellers = list(range(3001, 3041))
