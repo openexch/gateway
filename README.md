@@ -280,7 +280,11 @@ New settings with defaults: `STREAM_REQUEST_TIMEOUT_MS` 5000, `STREAM_WS_MAX_MES
 `STREAM_WS_SEND_BUFFER_BYTES` (default: the OS buffer), `STREAM_ENGINE_POLL_MS` 1000,
 `STREAM_ENGINE_POLL_TIMEOUT_MS` 500, `STREAM_ENGINE_FRAME_MIN_MS` 1000, `STREAM_ENGINE_MAX_BODY_BYTES` 1048576.
 
-T1: `ctest -L t1` with `-DGW_IT_CORE_JAR` and `-DGW_IT_PROBE_JAR`. `GW_IT_STREAM_CONNECTIONS` sets the storm
+T1: `ctest -L t1` with `-DGW_IT_CORE_JAR` and `-DGW_IT_PROBE_JAR`. CI runs them on every pull request (jobs
+`t1-build` and `t1`): the core jar is built at the commit of `tests/it/t1-inputs.lock` (the `money_schema_ref` of
+`dependencies.lock`) and checked by sha256, CoreProbe is compiled from its pinned source, and the cases are split over
+runners by `tests/it/t1_shards.py`. A money schema repin also moves `core_jar_ref` and `core_jar_sha256` there (the
+t1-build job prints the sha256 of the jar it built). `GW_IT_STREAM_CONNECTIONS` sets the storm
 size (default 2000). Each T1 case takes its own block of GW_IT_PORT_SPAN (300) ports from GW_IT_PORT_BASE (9800), all below the usual Linux ephemeral range (configure warns about a block that reaches this host's range); a control test build of oe-projector for a fixture slot is configured with -DOE_PROJECTOR_CONTROL=<PROJ_NC_...> and installs oe-projector alone, and
 `it.stream` fails at start if a core node's endpoint does not answer.
 
