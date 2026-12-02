@@ -351,9 +351,19 @@ jobs:
         run: tar --zstd -xf "${RUNNER_TEMP}/t1-build.tar.zst"
 
       - name: T1 cases of shard ${{ matrix.shard }}
+        # bounded below the job timeout, so that the reports and the work directories are still uploaded
+        timeout-minutes: 30
         run: >-
           ctest --test-dir build --tests-from-file "${GITHUB_WORKSPACE}/build/t1-plan/shard-${{ matrix.shard }}.txt"
           --no-tests=error --output-on-failure --output-junit "${GITHUB_WORKSPACE}/t1-junit-${{ matrix.shard }}.xml"
+          --stop-on-failure
+
+      - name: Tails of the process logs of the failed cases
+        if: failure()
+        run: |
+          for f in $(find build/tests/it-work -name '*.log' -o -name '*.stderr' | sort); do
+            echo "::group::$f"; tail -n 60 "$f"; echo "::endgroup::"
+          done
 
       - name: Check that the shard ran its plan
         if: ${{ !cancelled() }}
@@ -369,7 +379,7 @@ jobs:
           retention-days: 14
 
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: ${{ failure() || cancelled() }}
         with:
           name: t1-work-${{ matrix.shard }}
           path: build/tests/it-work
