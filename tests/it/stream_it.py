@@ -976,6 +976,9 @@ def run(args, cluster, procs):
     if check(leader is not None, "gap: the core leader found and killed"):
         check(live.resyncs == [] and live2.resyncs == [], "gap: leader change: no client resyncs", f"{live.resyncs}")
         converged([live, live2], oracle, "gap: leader change: the hole is filled by replay")
+        with bridge.lock:
+            resent = sum(1 for line in bridge.lines if line.startswith("RESENT "))
+        print(f"gap: leader change: the test bridge offered {resent} frame(s) again in the new term", flush=True)
     else:
         print("SKIP gap: leader change rows: no leader was killed", flush=True)
 
