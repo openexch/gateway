@@ -115,7 +115,7 @@ JournalRecord rec(std::int64_t seq, std::int64_t orderId, money::EventKind::Valu
 }
 
 JournalRecord fill(std::int64_t seq, std::int64_t orderId, std::int64_t tradeId, std::int64_t qty, std::int64_t filled,
-    Liquidity liquidity)
+    money::Liquidity::Value liquidity)
 {
     JournalRecord r = rec(seq, orderId, money::EventKind::FILL, filled >= 5'00000000 ? money::OrderStatus::FILLED
                                                                                    : money::OrderStatus::PARTIALLY_FILLED);
@@ -126,7 +126,7 @@ JournalRecord fill(std::int64_t seq, std::int64_t orderId, std::int64_t tradeId,
     r.event.remainingQty = 5'00000000 - filled;
     r.event.holdRemaining = 500'00000000 - filled * 100;
     r.event.meOrderId = 9000 + orderId;
-    r.liquidity = liquidity;
+    r.event.liquidity = liquidity;
     r.meEpoch = 3;
     r.meJournalSeq = 70 + tradeId;
     r.meLogPosition = 65536 + tradeId;
@@ -154,8 +154,8 @@ std::vector<JournalRecord> story()
     std::int64_t q = 0;
     s.push_back(rec(++q, 1, money::EventKind::ACCEPTED, money::OrderStatus::NEW));         // create
     s.push_back(rec(++q, 1, money::EventKind::ACK_NEW, money::OrderStatus::NEW));
-    s.push_back(fill(++q, 1, 100, 2'00000000, 2'00000000, Liquidity::TAKER));               // partial fill
-    s.push_back(fill(++q, 1, 101, 3'00000000, 5'00000000, Liquidity::MAKER));               // fill
+    s.push_back(fill(++q, 1, 100, 2'00000000, 2'00000000, money::Liquidity::TAKER));               // partial fill
+    s.push_back(fill(++q, 1, 101, 3'00000000, 5'00000000, money::Liquidity::MAKER));               // fill
     s.push_back(rec(++q, 2, money::EventKind::ACCEPTED, money::OrderStatus::NEW));
     JournalRecord c = rec(++q, 2, money::EventKind::CANCELLED, money::OrderStatus::CANCELLED); // cancel
     c.event.holdRemaining = 0;
@@ -182,10 +182,10 @@ std::vector<JournalRecord> story()
     const std::int64_t batchLog = 900'000;
     for (int k = 0; k < 64; ++k)
     {
-        JournalRecord t = fill(++q, 10, 1000 + k, 1'000000, 1'000000 * (k + 1), Liquidity::TAKER);
+        JournalRecord t = fill(++q, 10, 1000 + k, 1'000000, 1'000000 * (k + 1), money::Liquidity::TAKER);
         t.logPosition = batchLog;
         s.push_back(t);
-        JournalRecord m = fill(++q, 20 + k, 1000 + k, 1'000000, 1'000000, Liquidity::MAKER);
+        JournalRecord m = fill(++q, 20 + k, 1000 + k, 1'000000, 1'000000, money::Liquidity::MAKER);
         m.logPosition = batchLog;
         s.push_back(m);
     }
@@ -561,13 +561,13 @@ TEST(fk_order_first_records)
     };
     std::vector<Case> cases;
     cases.push_back({ "accepted first", { journaled(rec(1, 1, money::EventKind::ACCEPTED, money::OrderStatus::NEW)),
-                                            journaled(fill(2, 1, 50, 1'00000000, 1'00000000, Liquidity::TAKER)) } });
+                                            journaled(fill(2, 1, 50, 1'00000000, 1'00000000, money::Liquidity::TAKER)) } });
     JournalRecord rej = rec(1, 1, money::EventKind::REJECTED, money::OrderStatus::REJECTED);
     rej.event.reason = money::CoreRejectReason::INVALID;
     cases.push_back({ "rejected first", { journaled(rej) } });
     // a FILL as the first record a source delivers after a memo start: its full state makes the order row first
-    cases.push_back({ "fill first", { journaled(fill(1, 1, 51, 2'00000000, 2'00000000, Liquidity::MAKER)),
-                                        journaled(fill(2, 1, 52, 3'00000000, 5'00000000, Liquidity::MAKER)) } });
+    cases.push_back({ "fill first", { journaled(fill(1, 1, 51, 2'00000000, 2'00000000, money::Liquidity::MAKER)),
+                                        journaled(fill(2, 1, 52, 3'00000000, 5'00000000, money::Liquidity::MAKER)) } });
     int n = 0;
     for (const Case &c : cases)
     {
@@ -884,7 +884,7 @@ TEST(one_mapping_from_postgres)
         {
             std::string j = rest::fillJson(f->event);
             j.replace(j.find("\"maker\":null"), 12, std::string("\"maker\":") +
-                (Liquidity::MAKER == f->liquidity ? "true" : "false"));
+                (money::Liquidity::MAKER == f->event.liquidity ? "true" : "false"));
             live += (live.empty() ? "" : "\n") + j;
         }
         const std::string fromPg = rowJson(url, false, list.front()->event.userId, order);
@@ -1026,7 +1026,7 @@ TEST(read_contract_compat)
         {
             std::string j = rest::fillJson(userFills[i]->event);
             j.replace(j.find("\"maker\":null"), 12, std::string("\"maker\":") +
-                (Liquidity::MAKER == userFills[i]->liquidity ? "true" : "false"));
+                (money::Liquidity::MAKER == userFills[i]->event.liquidity ? "true" : "false"));
             differs = differs || fills.items[i] != j;
         }
     }
@@ -1559,9 +1559,9 @@ std::vector<JournalRecord> pruneStory()
     std::vector<JournalRecord> s;
     s.push_back(rec(1, 1, money::EventKind::ACCEPTED, money::OrderStatus::NEW));
     s.push_back(rec(2, 7, money::EventKind::ACCEPTED, money::OrderStatus::NEW));
-    s.push_back(fill(3, 1, 101, 2'00000000, 2'00000000, Liquidity::TAKER));       // order 1 and order 7 share trade 101
-    s.push_back(fill(4, 7, 101, 2'00000000, 2'00000000, Liquidity::MAKER));       // order 7 stays PARTIALLY_FILLED
-    s.push_back(fill(5, 1, 102, 3'00000000, 5'00000000, Liquidity::TAKER));       // order 1 FILLED
+    s.push_back(fill(3, 1, 101, 2'00000000, 2'00000000, money::Liquidity::TAKER));       // order 1 and order 7 share trade 101
+    s.push_back(fill(4, 7, 101, 2'00000000, 2'00000000, money::Liquidity::MAKER));       // order 7 stays PARTIALLY_FILLED
+    s.push_back(fill(5, 1, 102, 3'00000000, 5'00000000, money::Liquidity::TAKER));       // order 1 FILLED
     s.push_back(rec(6, 2, money::EventKind::ACCEPTED, money::OrderStatus::NEW));   // order 2 stays open
     s.push_back(rec(7, 3, money::EventKind::ACCEPTED, money::OrderStatus::NEW));
     s.push_back(rec(8, 3, money::EventKind::CANCELLED, money::OrderStatus::CANCELLED));

@@ -89,7 +89,6 @@ std::vector<JournalRecord> story()
     f.event.tradeId = 900;
     f.event.meOrderId = 5555;
     f.event.holdRemaining = 101'00000000;
-    f.liquidity = Liquidity::MAKER;
     f.meEpoch = 7;
     f.meJournalSeq = 31;
     f.meLogPosition = 4096;
@@ -182,9 +181,8 @@ TEST(record_round_trip)
         wire::OrderEvent expected = r.event;
         expected.eventSeq = r.seq;
         expected.logPosition = r.logPosition;
-        expected.liquidity = static_cast<money::Liquidity::Value>(r.liquidity); // one byte, read once
         CHECK(back.event == expected);
-        CHECK(back.liquidity == r.liquidity && back.meEpoch == r.meEpoch && back.meJournalSeq == r.meJournalSeq);
+        CHECK(back.meEpoch == r.meEpoch && back.meJournalSeq == r.meJournalSeq);
         CHECK(back.meLogPosition == r.meLogPosition && back.meTimestampUs == r.meTimestampUs);
         CHECK(back.payload == p);
     }
@@ -282,7 +280,7 @@ TEST(one_mapping_order_and_fill_json)
             std::string fill;
             CHECK_MSG(history::fillJson(fillRow(d), fill, key, problem), problem);
             std::string liveFill = rest::fillJson(d.event);
-            const std::string maker = Liquidity::MAKER == d.liquidity ? "true" : "false";
+            const std::string maker = money::Liquidity::MAKER == d.event.liquidity ? "true" : "false";
             liveFill.replace(liveFill.find("\"maker\":null"), 12, "\"maker\":" + maker);
             if (fill != liveFill)
             {

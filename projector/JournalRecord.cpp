@@ -93,17 +93,6 @@ std::string num(std::int64_t v)
 
 }
 
-const char *nameOf(Liquidity l) noexcept
-{
-    switch (l)
-    {
-        case Liquidity::NONE: return "NONE";
-        case Liquidity::TAKER: return "TAKER";
-        case Liquidity::MAKER: return "MAKER";
-    }
-    return "?";
-}
-
 bool decodeRecord(const std::uint8_t *bytes, std::size_t length, JournalRecord &out, std::string &why)
 {
     if (nullptr == bytes || RECORD_LENGTH != length)
@@ -142,17 +131,7 @@ bool decodeRecord(const std::uint8_t *bytes, std::size_t length, JournalRecord &
         why = "epoch 0 (a record without a genesis)";
         return false;
     }
-    const std::uint8_t liquidity = bytes[OFF_LIQUIDITY];
-#ifdef PROJ_NC_NO_ENUM_CHECK
-    if (false) // test build only: an unnamed value is not refused
-#else
-    if (liquidity > static_cast<std::uint8_t>(Liquidity::MAKER))
-#endif
-    {
-        why = "liquidity " + std::to_string(liquidity) + " has no name";
-        return false;
-    }
-    r.liquidity = static_cast<Liquidity>(liquidity);
+    const std::uint8_t liquidity = bytes[OFF_LIQUIDITY]; // the OrderEvent decoder below names it (money::Liquidity)
     r.meEpoch = le64(bytes + OFF_ME_EPOCH);
     r.meJournalSeq = le64(bytes + OFF_ME_JOURNAL_SEQ);
     r.meLogPosition = le64(bytes + OFF_ME_LOG_POSITION);
@@ -223,7 +202,7 @@ Payload encodeRecord(const JournalRecord &record)
     put64(out.data() + OFF_EPOCH, record.epoch);
     put64(out.data() + OFF_LOG_POSITION, record.logPosition);
     std::memcpy(out.data() + OFF_BODY, frame + wire::HEADER_LENGTH + EVENT_BODY_OFFSET, BODY_LENGTH);
-    out[OFF_LIQUIDITY] = static_cast<std::uint8_t>(record.liquidity);
+    out[OFF_LIQUIDITY] = static_cast<std::uint8_t>(e.liquidity);
     put64(out.data() + OFF_ME_EPOCH, record.meEpoch);
     put64(out.data() + OFF_ME_JOURNAL_SEQ, record.meJournalSeq);
     put64(out.data() + OFF_ME_LOG_POSITION, record.meLogPosition);
@@ -248,8 +227,8 @@ Columns eventColumns(const JournalRecord &r)
 {
     const wire::OrderEvent &e = r.event;
     return { num(r.seq), num(e.orderId), num(e.userId), std::string(rest::nameOf(e.eventKind)),
-        std::string(rest::nameOf(e.status)), num(r.logPosition), std::string(nameOf(r.liquidity)), num(r.meEpoch),
-        num(r.meJournalSeq), num(r.meLogPosition), num(r.meTimestampUs), num(e.tradeId), num(e.lastPrice),
+        std::string(rest::nameOf(e.status)), num(r.logPosition), std::string(money::Liquidity::c_str(e.liquidity)),
+        num(r.meEpoch), num(r.meJournalSeq), num(r.meLogPosition), num(r.meTimestampUs), num(e.tradeId), num(e.lastPrice),
         num(e.lastQty), num(e.holdRemaining), num(e.updatedAtUs),
         "\\x" + hexOf(r.payload.data(), r.payload.size()) };
 }
@@ -306,7 +285,7 @@ Columns fillColumns(const JournalRecord &r)
 {
     const wire::OrderEvent &e = r.event;
     return { num(e.tradeId), num(e.orderId), num(e.userId), num(e.marketId), std::string(rest::nameOf(e.side)),
-        num(e.lastPrice), num(e.lastQty), std::string(Liquidity::MAKER == r.liquidity ? "true" : "false"),
+        num(e.lastPrice), num(e.lastQty), std::string(money::Liquidity::MAKER == e.liquidity ? "true" : "false"),
         num(e.updatedAtUs), num(r.seq), num(r.logPosition), num(r.meEpoch), num(r.meJournalSeq), num(r.meLogPosition),
         num(r.meTimestampUs) };
 }

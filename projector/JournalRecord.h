@@ -44,14 +44,6 @@ inline constexpr std::uint16_t RECORD_SCHEMA_VERSION = 2;
 inline constexpr std::uint16_t RECORD_TEMPLATE_ID = 1;
 inline constexpr std::uint16_t RECORD_BLOCK_LENGTH = 232;
 
-enum class Liquidity : std::uint8_t
-{
-    NONE = 0,
-    TAKER = 1,
-    MAKER = 2
-};
-const char *nameOf(Liquidity l) noexcept;
-
 using Payload = std::array<std::uint8_t, RECORD_LENGTH>;
 
 struct JournalRecord
@@ -59,8 +51,7 @@ struct JournalRecord
     std::int64_t seq = 0;
     std::int64_t epoch = 0;
     std::int64_t logPosition = 0;
-    wire::OrderEvent event; // eventSeq == seq, logPosition == logPosition
-    Liquidity liquidity = Liquidity::NONE;
+    wire::OrderEvent event; // eventSeq == seq, logPosition == logPosition; event.liquidity is the record's liquidity
     std::int64_t meEpoch = 0;
     std::int64_t meJournalSeq = 0;
     std::int64_t meLogPosition = 0;
@@ -70,7 +61,7 @@ struct JournalRecord
 
 // Decodes one record. False with `why` for anything the projector refuses to write: a wrong header, length, schema,
 // version, template or block length; a sequence below 1; epoch 0; an enum value the projector has no name for
-// (eventKind, status, reason, side, orderType, timeInForce: the field is named; liquidity above 2); an order id below 1.
+// (eventKind, status, reason, side, orderType, timeInForce, liquidity: the field is named); an order id below 1.
 bool decodeRecord(const std::uint8_t *bytes, std::size_t length, JournalRecord &out, std::string &why);
 
 // The bytes of a record (the inverse of decodeRecord): the test stories and the fixtures write records with it.
