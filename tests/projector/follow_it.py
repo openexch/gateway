@@ -87,6 +87,9 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "it"))
+import session_it  # noqa: E402  (the money wire ceiling and the core profile settings, one copy)
+
 SECRET_ADMIN = "11" * 32
 SECRET_GATEWAY = "55" * 32
 SECRET_BRIDGE = "77" * 32  # obviously fake fixture keys
@@ -95,8 +98,7 @@ CORE_KEYS = (f"1:ADMIN:{SECRET_ADMIN}::users=*;5:GATEWAY:{SECRET_GATEWAY}::users
 GATEWAY_KEY = f"5:GATEWAY:{SECRET_GATEWAY}"
 ADMIN_KEY = f"1:ADMIN:{SECRET_ADMIN}"
 BRIDGE_KEY = f"7:BRIDGE:{SECRET_BRIDGE}"
-JAVA_OPTS = ["--add-opens", "java.base/jdk.internal.misc=ALL-UNNAMED", "--add-opens", "java.base/java.nio=ALL-UNNAMED",
-             "--add-opens", "java.base/sun.nio.ch=ALL-UNNAMED", "-Xms128m", "-Xmx512m", "-XX:+UseZGC"]
+JAVA_OPTS = session_it.JAVA_OPTS
 FP = 100_000_000
 GENESIS = 7
 REPLAY_STREAM = 4302
@@ -212,7 +214,8 @@ class Cluster:
             env = dict(os.environ, CLUSTER_NODE=str(m), CLUSTER_ADDRESSES="localhost,localhost,localhost",
                        CLUSTER_PORT_BASE=str(self.args.port_base), CLUSTER_PORT_STRIDE="100", BASE_DIR=d,
                        CORE_AUTH_KEYS=CORE_KEYS, CORE_NODE_PORT=str(self.node_port(m)),
-                       CORE_ARCHIVE_REPLAY_PROBE_STREAM=str(REPLAY_STREAM), **self.extra)
+                       CORE_ARCHIVE_REPLAY_PROBE_STREAM=str(REPLAY_STREAM), **session_it.CORE_PROFILE_ENV,
+                       **self.extra)
             aeron_dir = f"{self.shm}/core{m}"
             if self.args.core_driver == "external":
                 # the member's own external driver (its host's aeronmd): it outlives a member crash, like on a host
@@ -353,7 +356,8 @@ class Orders:
 
 class Bridge:
     """gw_stream_it_bridge: a BRIDGE session that sends MeJournalTrade frames, so two orders fill with no matching
-    engine (the core runs behaviour 2, where a trade is applied as it comes)."""
+    engine. The feed is bound by genesis() (bind_me); this session sends the same FRESH record again (a DUPLICATE) so
+    that its trades carry the bound epoch."""
 
     def __init__(self, args):
         self.log = open(os.path.join(args.work, "bridge.stderr"), "a")
@@ -378,6 +382,11 @@ class Bridge:
             except queue.Empty:
                 pass
         return False
+
+    def bind(self, genesis_id=GENESIS):
+        self.p.stdin.write(f"bind {genesis_id}\n")
+        self.p.stdin.flush()
+        return self.wait_line("SENT bind", 30)
 
     def trade(self, trade_id, taker, taker_user, maker, maker_user, qty, taker_is_buy):
         self.p.stdin.write(f"trade {trade_id} 1 {taker} {taker_user} {maker} {maker_user} {100 * FP} {qty} "
@@ -511,15 +520,16 @@ def dense(pg, db):
 
 def genesis(args, genesis_id=GENESIS):
     rc1 = 0
-    for version in (1, 2):  # CoreConfig 1 (behaviour 1) records the genesis, CoreConfig 2 moves to behaviour 2
-        rc, _ = probe(args, "core-config", version=version, behavior=version, genesis=genesis_id, tick=1, min=1,
-                      max=1_000_000_000_000_000, lot=1)
+    for version in (1, 2):  # CoreConfig 1 (behaviour 4) records the genesis, CoreConfig 2 at the same behaviour
+        rc, _ = probe(args, "core-config", version=version, behavior=session_it.GENESIS_BEHAVIOR,
+                      genesis=genesis_id, tick=1, min=1, max=1_000_000_000_000_000, lot=1, wire=session_it.MONEY_WIRE)
         rc1 = rc1 or rc
     rc2, _ = probe(args, "risk", version=1, market=1, min_qty=1, max_qty=10**6 * FP, collar_bps=5000, per_sec=1000,
                    max_open=5000, slippage_bps=100)
+    bound = session_it.bind_me(args, args.mode, args.driver_dir, args.ingress, genesis_id, args.work)
     rc3, _ = probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
     rc4, _ = probe(args, "deposit", user=1001, asset=0, amount=10**7 * FP, rh=9, rl=1)
-    return rc1 == rc2 == rc3 == rc4 == 0
+    return bound and rc1 == rc2 == rc3 == rc4 == 0
 
 
 def head_now(pj):
@@ -581,6 +591,7 @@ def case_follow(args, cluster, pg, orders):
     bridge = Bridge(args)
     try:
         check(bridge.wait_line("REGISTERED", 60), "the test bridge registered (BRIDGE session)")
+        check(bridge.bind(), "the test bridge sent the ME's genesis record")
         rc, _ = probe(args, "deposit", user=1002, asset=1, amount=10**6 * FP, rh=9, rl=2)
         check(rc == 0, "the seller holds the base asset")
         before = head_now(pj)

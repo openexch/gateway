@@ -43,9 +43,12 @@ import time
 
 SECRET_ADMIN = "11" * 32
 SECRET_GATEWAY = "55" * 32
-CORE_KEYS = f"1:ADMIN:{SECRET_ADMIN}::users=*;5:GATEWAY:{SECRET_GATEWAY}::users=*"
+SECRET_BRIDGE = "77" * 32
+CORE_KEYS = (f"1:ADMIN:{SECRET_ADMIN}::users=*;5:GATEWAY:{SECRET_GATEWAY}::users=*;"
+             f"7:BRIDGE:{SECRET_BRIDGE}::users=*")
 GATEWAY_KEY = f"5:GATEWAY:{SECRET_GATEWAY}"
 ADMIN_KEY = f"1:ADMIN:{SECRET_ADMIN}"
+BRIDGE_KEY = f"7:BRIDGE:{SECRET_BRIDGE}"
 # A core member's HTTP endpoint (/health, /ready, /metrics): CLUSTER_PORT_BASE + node x CLUSTER_PORT_STRIDE + 6
 NODE_ENDPOINT_OFFSET = 6
 PORT_STRIDE = 100
@@ -56,8 +59,21 @@ def node_port(base, node):
 
 
 JAVA_OPTS = ["--add-opens", "java.base/jdk.internal.misc=ALL-UNNAMED", "--add-opens", "java.base/java.nio=ALL-UNNAMED",
-             "--add-opens", "java.base/sun.nio.ch=ALL-UNNAMED", "-Xms128m", "-Xmx512m", "-XX:+UseZGC"]
+             "--add-opens", "java.base/sun.nio.ch=ALL-UNNAMED",
+             # the archive boot reads record checksums through java.util.zip.CRC32C (core deploy/bin/core-launch)
+             "--add-opens", "java.base/java.util.zip=ALL-UNNAMED", "-Xms128m", "-Xmx512m", "-XX:+UseZGC"]
 FP = 100_000_000  # 10^8: the money scale
+# the CoreConfig wire ceiling (wire=, required by CoreProbe since money v10): the money schema version the gateway
+# pins, which is the schema of the core jar these cases run against
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "dependencies.lock")) as _lock:
+    MONEY_WIRE = json.load(_lock)["money_schema_version"]
+# the core profile settings that have no default (core README: required, a missing one exits 78): the cluster time
+# unit and the four archive durability settings, at the values of the shipped profile (deploy/env/cluster.env.example)
+# the one behaviour a genesis records (core CoreConfigStateMachine.GENESIS_BEHAVIOR_VERSION; behaviours 1 to 3 are
+# retired): CoreConfig 1 adopts it, a later CoreConfig at the same behaviour is an ACCEPT
+GENESIS_BEHAVIOR = 4
+CORE_PROFILE_ENV = {"CLUSTER_TIME_UNIT": "us", "ARCHIVE_FILE_SYNC_LEVEL": "0", "ARCHIVE_HOST_RESTART_VERIFY": "recent",
+                    "ARCHIVE_HOST_RESTART_MIN_SEGMENTS": "2", "ARCHIVE_EVIDENCE_MAX_BYTES": "268435456"}
 
 FAILED = []
 
@@ -183,7 +199,7 @@ class Cluster:
             os.makedirs(d, exist_ok=True)
             env = dict(os.environ, CLUSTER_NODE=str(i), CLUSTER_ADDRESSES="localhost,localhost,localhost",
                        CLUSTER_PORT_BASE=str(base), CLUSTER_PORT_STRIDE="100", BASE_DIR=d, CORE_AUTH_KEYS=CORE_KEYS,
-                       CORE_NODE_PORT=str(node_port(base, i)))
+                       CORE_NODE_PORT=str(node_port(base, i)), **CORE_PROFILE_ENV)
             log = open(os.path.join(self.work, f"core{i}.log"), "w")
             p = subprocess.Popen(["java"] + JAVA_OPTS + [f"-Daeron.dir={self.shm}/core{i}", "-jar", self.args.core_jar],
                                  env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -218,6 +234,40 @@ def probe(args, verb, **kv):
     answer = [line for line in r.stdout.splitlines() if line.startswith("{")]
     print(f"probe {verb} {kv}: exit {r.returncode} {answer[-1] if answer else r.stderr[-400:]}", flush=True)
     return r.returncode, (json.loads(answer[-1]) if answer else None)
+
+
+def bind_me(args, mode, driver_dir, ingress, genesis, work):
+    """The ME's genesis record through a BRIDGE session (gw_stream_it_bridge `bind`): under core behaviour 4 an ADMIN
+    gate OPEN is refused (ME_LANE_INACTIVE) and every trade refused (FEED_UNBOUND) until the feed is bound to the epoch
+    of the genesis. True once the core reports that epoch bound (money-dump meEpoch)."""
+    log = open(os.path.join(work, "bind.stderr"), "a")
+    p = subprocess.Popen([os.path.join(args.bin_dir, "gw_stream_it_bridge"), "--mode", mode, "--dir", driver_dir,
+                          "--ingress", ingress, "--host", "127.0.0.1", "--instance", "79"],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True,
+                         env=dict(os.environ, CORE_AUTH_CREDENTIAL=BRIDGE_KEY))
+    try:
+        p.stdin.write(f"bind {genesis}\n")
+        p.stdin.flush()
+        sent = False
+        end = time.time() + 60
+        while not sent and time.time() < end:
+            line = p.stdout.readline()
+            if not line:
+                break
+            sent = line.strip() == "SENT bind"
+        p.stdin.write("quit\n")
+        p.stdin.flush()
+        p.wait(timeout=15)
+    except Exception:
+        p.kill()
+        raise
+    end = time.time() + 30
+    while sent and time.time() < end:
+        _, money = probe(args, "money-dump")
+        if money and money.get("meEpoch") == genesis:
+            return True
+        time.sleep(0.5)
+    return False
 
 
 def holds_of(args, user):
@@ -286,17 +336,18 @@ def run(args, cluster):
           and s["sessionNotReady"] == [], "genesis: /ready fails config_loaded and gate_open, /ready/session holds",
           json.dumps(s))
 
-    # CoreConfig 1 (genesis, behaviour 1), then 2 (behaviour 2): each ConfigApplied replaces the config read (twice)
+    # CoreConfig 1 (genesis, behaviour 4), then 2 (behaviour 4): each ConfigApplied replaces the config read (twice)
     for version in (1, 2):
         reads = s["configReads"]
-        rc, _ = probe(args, "core-config", version=version, behavior=version, genesis=7, tick=1, min=1,
-                      max=1_000_000_000_000_000, lot=1)
+        rc, _ = probe(args, "core-config", version=version, behavior=GENESIS_BEHAVIOR, genesis=7, tick=1, min=1,
+                      max=1_000_000_000_000_000, lot=1, wire=MONEY_WIRE)
         s = a.wait_status(lambda s: s["configLoaded"] and s["configVersion"] == version, 15)
         check(rc == 0 and s["configLoaded"] and s["configVersion"] == version and s["configReads"] > reads,
               f"config read again on ConfigApplied (CoreConfig {version} loaded)", json.dumps(s))
     rc, _ = probe(args, "risk", version=1, market=1, min_qty=1, max_qty=10**6 * FP, collar_bps=5000, per_sec=1000,
                   max_open=5000, slippage_bps=100)
     check(rc == 0, "risk row for market 1 accepted")
+    check(bind_me(args, args.mode, args.driver_dir, args.ingress, 7, args.work), "the ME feed bound to genesis 7")
     rc, _ = probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
     s = a.wait_status(lambda s: s["notReady"] == [], 15)
     check(rc == 0 and s["gateOpen"] and s["notReady"] == [], "gate OPEN with config and keepalive: ready",

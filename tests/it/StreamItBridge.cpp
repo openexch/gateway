@@ -1,14 +1,17 @@
 // gw_stream_it_bridge - test-only (never installed): stands in for the matching engine's settlement bridge in the
 // stream's T1 rows, so that orders fill against a real core with no matching engine. One BRIDGE session registers and
-// sends MeJournalTrade (61) frames from stdin; the core (behaviour 1 or 2, where a trade is applied as it comes) settles
-// the trade against the two orders' holds and emits ACK_NEW and FILL events for both orders.
+// sends MeJournalTrade (61) frames from stdin; the core settles the trade against the two orders' holds and emits
+// ACK_NEW and FILL events for both orders. Under core behaviour 4 the feed is admitted only once bound: `bind` sends the
+// ME's FRESH MeEngineConfig (68, journalSeq 1, meEpoch = the core's genesisId), which binds the epoch and activates the
+// ME lane (an ADMIN gate OPEN is refused before it); each trade then carries that epoch and journalSeq tradeId + 1.
 //
 // usage: gw_stream_it_bridge --mode embedded|external --dir <driver parent dir | AERON_DIR> --ingress <id=host:port,...>
 //            --host <response host> [--instance N]
 //        credential: CORE_AUTH_CREDENTIAL (a BRIDGE key)
-// stdin:  trade <tradeId> <market> <takerOrderId> <takerUser> <makerOrderId> <makerUser> <price> <qty> <takerIsBuy 0|1>
+// stdin:  bind <genesisId>
+//         | trade <tradeId> <market> <takerOrderId> <takerUser> <makerOrderId> <makerUser> <price> <qty> <takerIsBuy 0|1>
 //         | status | quit
-// stdout: "REGISTERED", "SENT <tradeId>", "STATUS registered=<0|1>", "ERROR ..."
+// stdout: "REGISTERED", "SENT bind", "SENT <tradeId>", "STATUS registered=<0|1>", "ERROR ..."
 #include <poll.h>
 #include <unistd.h>
 
@@ -31,6 +34,8 @@
 #include "cluster_tools/runtime/EmbeddedDriver.h"
 
 #include "com_openexchange_core_infrastructure_generated/BoolFlag.h"
+#include "com_openexchange_core_infrastructure_generated/ConfigDecision.h"
+#include "com_openexchange_core_infrastructure_generated/MeEngineConfig.h"
 #include "com_openexchange_core_infrastructure_generated/MeJournalTrade.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
 
@@ -138,7 +143,8 @@ int main(int argc, char **argv)
             return 78;
         }
         std::deque<std::vector<std::uint8_t>> queue;
-        std::deque<std::int64_t> queueIds;
+        std::deque<std::string> queueIds;
+        std::int64_t meEpoch = 0;  // the bound epoch (bind), 0 before: a trade is refused here, never sent unbound
         bool announced = false;
         std::string pendingLine;
         bool quit = false;
@@ -164,7 +170,7 @@ int main(int argc, char **argv)
                 {
                     break;
                 }
-                out("SENT " + std::to_string(queueIds.front()));
+                out("SENT " + queueIds.front());
                 queue.pop_front();
                 queueIds.pop_front();
             }
@@ -194,6 +200,35 @@ int main(int argc, char **argv)
                     {
                         out(std::string("STATUS registered=") + (registrar.isRegistered() ? "1" : "0"));
                     }
+                    else if ("bind" == verb && (!(in >> meEpoch) || meEpoch <= 0))
+                    {
+                        meEpoch = 0;
+                        out("ERROR bind needs a genesisId above 0");
+                    }
+                    else if ("bind" == verb)
+                    {
+                        // the ME's genesis record as the ME journals it: config 1, ME behaviour 2 and wire ceiling 13
+                        // (the release genesis of the matching engine; the core records it, it does not gate on it), a
+                        // ledger capacity above any run's orders; FRESH at journalSeq 1 under meEpoch = genesisId
+                        std::vector<std::uint8_t> b(256, 0);
+                        money::MeEngineConfig c;
+                        c.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
+                            .egressSeq(1)
+                            .journalSeq(1)
+                            .meEpoch(meEpoch)
+                            .configVersion(1)
+                            .behaviorVersion(2)
+                            .ledgerCapacity(1'000'000)
+                            .maxWireVersion(13)
+                            .decision(money::ConfigDecision::FRESH);
+                        b.resize(money::MessageHeader::encodedLength() + c.encodedLength());
+                        queue.push_back(std::move(b));
+                        queueIds.push_back("bind");
+                    }
+                    else if ("trade" == verb && 0 == meEpoch)
+                    {
+                        out("ERROR trade before bind");
+                    }
                     else if ("trade" == verb)
                     {
                         std::int64_t tradeId, takerOrder, takerUser, makerOrder, makerUser, price, qty;
@@ -206,7 +241,7 @@ int main(int argc, char **argv)
                             std::chrono::system_clock::now().time_since_epoch()).count();
                         money::MeJournalTrade t;
                         t.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
-                            .egressSeq(tradeId)
+                            .egressSeq(tradeId + 1)
                             .tradeId(tradeId)
                             .marketId(market)
                             .takerOrderId(1'000'000 + takerOrder)
@@ -219,11 +254,11 @@ int main(int argc, char **argv)
                             .meTimestampUs(meNowUs)
                             .takerOmsOrderId(takerOrder)
                             .makerOmsOrderId(makerOrder)
-                            .meEpoch(1)
-                            .journalSeq(tradeId);
+                            .meEpoch(meEpoch)
+                            .journalSeq(tradeId + 1);
                         b.resize(money::MessageHeader::encodedLength() + t.encodedLength());
                         queue.push_back(std::move(b));
-                        queueIds.push_back(tradeId);
+                        queueIds.push_back(std::to_string(tradeId));
                     }
                     else if (!verb.empty())
                     {

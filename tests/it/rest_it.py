@@ -195,19 +195,22 @@ def run(args, gateways):
     gateways.append(a)
     if not check(a.wait_ready("/ready/session", 120), "gateway A registered with the core (/ready/session 200)"):
         return
-    rc1, _ = session_it.probe(args, "core-config", version=1, behavior=1, genesis=7, tick=1, min=1,
-                              max=1_000_000_000_000_000, lot=1)
-    rc2, _ = session_it.probe(args, "core-config", version=2, behavior=2, genesis=7, tick=1, min=1,
-                              max=1_000_000_000_000_000, lot=1)
+    rc1, _ = session_it.probe(args, "core-config", version=1, behavior=session_it.GENESIS_BEHAVIOR,
+                              genesis=7, tick=1, min=1, max=1_000_000_000_000_000, lot=1, wire=session_it.MONEY_WIRE)
+    rc2, _ = session_it.probe(args, "core-config", version=2, behavior=session_it.GENESIS_BEHAVIOR,
+                              genesis=7, tick=1, min=1, max=1_000_000_000_000_000, lot=1, wire=session_it.MONEY_WIRE)
     rc3, _ = session_it.probe(args, "risk", version=1, market=1, min_qty=1, max_qty=10**6 * FP, collar_bps=5000,
                               per_sec=1000, max_open=5000, slippage_bps=100)
+    ingress = f"0=localhost:{args.port_base + 2},1=localhost:{args.port_base + 102},2=localhost:{args.port_base + 202}"
+    bound = session_it.bind_me(args, args.mode, args.driver_dir if args.mode == "external" else args.driver_parent,
+                               ingress, 7, args.work)
     rc4, _ = session_it.probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
     rc5, _ = session_it.probe(args, "deposit", user=1001, asset=0, amount=10**7 * FP, rh=9, rl=11)
     rc6, _ = session_it.probe(args, "deposit", user=1002, asset=0, amount=10**7 * FP, rh=9, rl=12)
     rc7, _ = session_it.probe(args, "deposit", user=1004, asset=0, amount=10**7 * FP, rh=9, rl=13)
     rc8, _ = session_it.probe(args, "deposit", user=1005, asset=0, amount=10**7 * FP, rh=9, rl=14)
-    check(all(rc == 0 for rc in (rc1, rc2, rc3, rc4, rc5, rc6, rc7, rc8)),
-          "core configured, gate open, users 1001, 1002, 1004 and 1005 funded")
+    check(bound and all(rc == 0 for rc in (rc1, rc2, rc3, rc4, rc5, rc6, rc7, rc8)),
+          "core configured, ME feed bound, gate open, users 1001, 1002, 1004 and 1005 funded")
     check(a.wait_ready("/ready", 30), "gateway A ready")
 
     # ---- markets and status
