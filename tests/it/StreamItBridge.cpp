@@ -207,9 +207,9 @@ int main(int argc, char **argv)
                     }
                     else if ("bind" == verb)
                     {
-                        // the ME's genesis record as the ME journals it: config 1, ME behaviour 2 and wire ceiling 12 as
-                        // in the core's own feed rigs, a ledger capacity above any run's orders; FRESH at journalSeq 1
-                        // under meEpoch = genesisId
+                        // the ME's genesis record as the ME journals it: config 1, ME behaviour 2 and wire ceiling 13
+                        // (the release genesis of the matching engine; the core records it, it does not gate on it), a
+                        // ledger capacity above any run's orders; FRESH at journalSeq 1 under meEpoch = genesisId
                         std::vector<std::uint8_t> b(256, 0);
                         money::MeEngineConfig c;
                         c.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
@@ -219,7 +219,7 @@ int main(int argc, char **argv)
                             .configVersion(1)
                             .behaviorVersion(2)
                             .ledgerCapacity(1'000'000)
-                            .maxWireVersion(12)
+                            .maxWireVersion(13)
                             .decision(money::ConfigDecision::FRESH);
                         b.resize(money::MessageHeader::encodedLength() + c.encodedLength());
                         queue.push_back(std::move(b));
