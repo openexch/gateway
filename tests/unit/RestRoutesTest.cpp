@@ -585,7 +585,9 @@ TEST(routes_create_shape_refusals)
             KEY_A, "VALIDATION", "price" },
         { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1"})", KEY_A,
             "VALIDATION", "expiresAt" },
-        // not an int64 integer, or a sent 0 (the wire's "absent"): refused by the reader
+        // not an int64 integer, or a sent 0 (the wire's "absent"): refused by the reader, whatever the time in force
+        { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTC","price":"1","quantity":"1",)"
+          R"("expiresAt":0})", KEY_A, "VALIDATION", "must be an integer of epoch microseconds" },
         { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"
           R"("expiresAt":9223372036854775808})", KEY_A, "VALIDATION", "expiresAt" },
         { R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTD","price":"1","quantity":"1",)"

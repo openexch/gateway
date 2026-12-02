@@ -38,7 +38,8 @@
 //   node.entriesBehind       null: no node reports a count of entries, only byte positions
 //   node.snapshot.position   <p>snapshot_last_log_position, for both engines (-1 or absent = never -> null)
 //   node.snapshot.atUs       the poll time minus <p>snapshot_age_seconds, fixed when the snapshot is first seen
-//                            (epoch microseconds, like every time point of the frames; durations stay *Ms)
+//                            (epoch microseconds, like every time point of the frames; durations stay *Ms); null when
+//                            the age reaches before the epoch (no time, never an overflowed one)
 //   node.snapshot.stateHash  <p>snapshot_state_hash, taken only when it is all decimal digits; absent, negative or any
 //                            other text is null, so an engine that cannot name its hash never reads as "matched"
 //   node.version             /health version= (the build's release version, as the engine wrote it; absent = null)

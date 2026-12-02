@@ -343,6 +343,114 @@ TEST(session_late_snapshot_batch_never_reaches_another_query)
         "late frames counted: " + std::to_string(rig.session.counters().lateReplies - lateBefore)); // A's 106 and End
 }
 
+// After a leader change the session registers again and requeues the snapshot query A offered in the old term. Until A
+// is offered again (here it waits for a query token), the old term's batch and End that arrive late are not its reply:
+// dropped and counted. The re-offer in the new term gets the new term's rows only (no old row appended, none doubled).
+TEST(session_requeued_snapshot_drops_frames_of_the_old_term)
+{
+    gs::SessionSettings settings = sessionSettings();
+    settings.requestTimeoutMs = 10'000;
+    settings.queryRateCount = 1;
+    settings.queryRatePeriodMs = 2000;
+    settings.queryBurst = 2; // the config read and A take both tokens; the requeued A waits about 2 s for the next
+    Rig rig(settings);
+    rig.connect();
+    rig.muted = true;
+    const gs::SubmitResult a = rig.session.submit(gs::Command{ wire::RequestOrderSnapshot{ 0, 1, 0 } });
+    CHECK(a.accepted);
+    rig.cycle(2); // A is offered in the old term; its reply (order 7001) is held
+    const std::int64_t oldTerm = rig.term;
+    const std::uint64_t staleBefore = rig.session.counters().staleTermFrames;
+    rig.muted = false;
+    rig.newLeader(1);
+    rig.cycle(20); // registered again: A is requeued and waits for a query token
+    CHECK_MSG(nullptr == rig.outcomeOf(a.ticket), "A ended before its re-offer");
+    rig.releaseHeldAtTerm(oldTerm); // the old term's batch and End, late
+    rig.cycle(3);
+    CHECK_MSG(nullptr == rig.outcomeOf(a.ticket), "the old term's End completed the requeued A");
+    CHECK_MSG(rig.session.counters().staleTermFrames - staleBefore == 2,
+        "stale frames counted: " + std::to_string(rig.session.counters().staleTermFrames - staleBefore));
+    rig.snapshotOrderBase = 8000; // the new term's answer: order 8001
+    rig.cycle(2500);
+    const gs::Outcome *o = rig.outcomeOf(a.ticket);
+    CHECK(nullptr != o && gs::OutcomeKind::REPLY == o->kind && 2 == o->offers);
+    const auto *page = nullptr == o ? nullptr : std::get_if<gs::SnapshotReply>(&o->reply);
+    CHECK(nullptr != page);
+    if (nullptr != page)
+    {
+        CHECK_MSG(1 == page->entries.size() && 8001 == page->entries[0].orderId,
+            std::to_string(page->entries.size()) + " rows, first " +
+                (page->entries.empty() ? std::string("none") : std::to_string(page->entries[0].orderId)));
+    }
+}
+
+// A snapshot whose End counts other rows than the batches delivered for that request is never served mixed or
+// truncated: the request fails (INTERNAL) and is counted.
+TEST(session_snapshot_entry_count_mismatch_fails)
+{
+    Rig rig;
+    rig.connect();
+    rig.snapshotEndCount = 2; // one row delivered, the End says two
+    const gs::SubmitResult a = rig.session.submit(gs::Command{ wire::RequestOrderSnapshot{ 0, 1, 0 } });
+    CHECK(a.accepted);
+    rig.cycle(10);
+    const gs::Outcome *o = rig.outcomeOf(a.ticket);
+    CHECK_MSG(nullptr != o && gs::OutcomeKind::INTERNAL == o->kind,
+        nullptr == o ? std::string("no outcome") : std::string(gs::nameOf(o->kind)));
+    CHECK(1 == rig.session.counters().snapshotCountMismatch);
+    rig.snapshotEndCount = -1; // the counts agree: served
+    const gs::SubmitResult b = rig.session.submit(gs::Command{ wire::RequestOrderSnapshot{ 0, 1, 0 } });
+    rig.cycle(10);
+    CHECK(nullptr != rig.outcomeOf(b.ticket) && gs::OutcomeKind::REPLY == rig.outcomeOf(b.ticket)->kind);
+    CHECK(1 == rig.session.counters().snapshotCountMismatch);
+}
+
+// A 106 stamped with another leadership term than the one its query was offered in is dropped; the query's own reply
+// still completes it.
+TEST(session_snapshot_batch_of_another_term_dropped)
+{
+    Rig rig;
+    rig.connect();
+    rig.muted = true;
+    const gs::SubmitResult a = rig.session.submit(gs::Command{ wire::RequestOrderSnapshot{ 0, 1, 0 } });
+    rig.cycle(2);
+    const std::uint64_t staleBefore = rig.session.counters().staleTermFrames;
+    // a batch for A's correlation id, stamped with an earlier term
+    rig.dropHeld();
+    rig.muted = false;
+    rig.pushNowAtTerm(rig.snapshotBatch(rig.lastQueryCorrelation, 1, 9001), rig.term - 1);
+    rig.cycle(2);
+    CHECK(1 == rig.session.counters().staleTermFrames - staleBefore);
+    rig.pushNow(rig.snapshotBatch(rig.lastQueryCorrelation, 1, 7001));
+    rig.pushNow(rig.snapshotEnd(rig.lastQueryCorrelation, 1));
+    rig.cycle(3);
+    const gs::Outcome *o = rig.outcomeOf(a.ticket);
+    const auto *page = nullptr == o ? nullptr : std::get_if<gs::SnapshotReply>(&o->reply);
+    CHECK(nullptr != page && 1 == page->entries.size() && 7001 == page->entries[0].orderId);
+}
+
+// A 106 whose correlation id names a request that is not a snapshot query (a balance read in flight) is dropped and
+// counted; that request's own reply still completes it.
+TEST(session_snapshot_batch_naming_another_request_dropped)
+{
+    Rig rig;
+    rig.connect();
+    rig.muted = true;
+    const gs::SubmitResult q = rig.session.submit(gs::Command{ wire::RequestUserBalances{ 0, 1001 } });
+    CHECK(q.accepted);
+    rig.cycle(2);
+    const std::uint64_t lateBefore = rig.session.counters().lateReplies;
+    rig.pushNow(rig.snapshotBatch(rig.lastQueryCorrelation, 1001, 7001));
+    rig.cycle(2);
+    CHECK(1 == rig.session.counters().lateReplies - lateBefore);
+    CHECK(nullptr == rig.outcomeOf(q.ticket));
+    rig.releaseHeld();
+    rig.muted = false;
+    rig.cycle(3);
+    const gs::Outcome *o = rig.outcomeOf(q.ticket);
+    CHECK(nullptr != o && gs::OutcomeKind::REPLY == o->kind && nullptr != std::get_if<gs::BalancesReply>(&o->reply));
+}
+
 // ---- query budget
 
 TEST(session_query_budget)

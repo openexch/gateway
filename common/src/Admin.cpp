@@ -250,6 +250,9 @@ std::string renderMetrics(const AdminView &v)
         counter("query_budget_wait_seconds", "Total time core queries waited for a query budget token.",
             std::to_string(static_cast<double>(s.queryBudgetWaitNs) / 1e9));
         counter("decode_refused_total", "Egress frames the money-frame decoder refused.", std::to_string(s.decodeRefused));
+        counter("snapshot_count_mismatch_total",
+            "Order snapshot replies whose End counted other rows than arrived, failed INTERNAL (expected 0).",
+            std::to_string(s.snapshotCountMismatch));
         out += "# HELP " + p + "wire_ignored_total Egress frames of a template the core sends on a subscribed channel " +
             "and the gateway does not read (counted, not refused, not logged).\n# TYPE " + p +
             "wire_ignored_total counter\n";

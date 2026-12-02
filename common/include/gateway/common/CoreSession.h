@@ -53,7 +53,10 @@
 // RequestOrderSnapshot replies (106, money schema 11) carry the request's correlation id, like the OrderSnapshotEnd: every
 // batch and its entries go to the request that id names, and only from the leadership term it was offered in; a batch
 // for an id the table no longer holds (a query that timed out) is dropped and counted as a late reply, never added to
-// another query. One 53 is in flight at a time (pacing: a user's pages are asked one after the other).
+// another query. A requeued request takes no frame until it is offered again (its old offer's late frames are dropped),
+// and every offer starts its reply empty. The End's entryCount must equal the rows the batches delivered for that
+// request: otherwise the request ends INTERNAL (snapshot_count_mismatch_total), never served mixed or truncated. One
+// 53 is in flight at a time (pacing: a user's pages are asked one after the other).
 //
 // Config. After every registration, and after every ConfigApplied newer than the report held, the session reads
 // CoreConfigReport (56, through the query bucket) into its ConfigCache; AdmissionState frames move the gate states in
@@ -122,6 +125,7 @@ struct SessionCounters
     std::uint64_t configReports = 0;
     std::uint64_t reconnects = 0;
     std::uint64_t staleTermFrames = 0;   // snapshot frames of another leadership term, dropped
+    std::uint64_t snapshotCountMismatch = 0; // snapshot replies whose End counted other rows than arrived (INTERNAL)
     std::uint64_t commandsOfferedUnregistered = 0; // stays 0: no command before the registration ack; counted where that rule would break
     std::uint64_t refusalWarnings = 0;   // WARN lines written for refused egress frames (rate limited)
 };
@@ -232,6 +236,7 @@ public:
         s.inflight = static_cast<std::uint64_t>(m_entries.size());
         s.reoffers = m_counters.reoffers;
         s.lateReplies = m_counters.lateReplies;
+        s.snapshotCountMismatch = m_counters.snapshotCountMismatch;
         s.outcomeUnknown = m_counters.outcomeUnknown;
         s.queryBudgetWaitNs = m_counters.budgetWaitNs;
         s.registrations = m_counters.registrations;
@@ -246,6 +251,7 @@ public:
     }
 
     const SessionCounters &counters() const { return m_counters; }
+    static constexpr std::int64_t NO_TERM = INT64_MIN; // a leadership term no egress frame carries
     const Registrar &registrar() const { return m_registrar; }
     const wire::Decoder &decoder() const { return m_decoder; }
     const CoreConfig &config() const { return m_config.current(); }
@@ -287,7 +293,7 @@ private:
         State state = State::WAITING;
         std::uint32_t offers = 0;
         std::uint64_t offeredEpoch = 0;
-        std::int64_t offeredTerm = -1;
+        std::int64_t offeredTerm = NO_TERM; // the term of the offer in flight; NO_TERM while not offered
         std::int64_t submittedNs = 0;
         std::int64_t deadlineNs = 0;
         std::int64_t budgetWaitStartNs = -1; // -1 = not waiting for a token now
@@ -484,6 +490,7 @@ private:
     void requeue(Entry &e)
     {
         e.state = State::WAITING;
+        e.offeredTerm = NO_TERM; // no frame carries it: nothing of the old offer is this request's until it is re-offered
         e.partial = Reply{};
         if (m_snapshotSeq == e.ticket)
         {
@@ -597,6 +604,7 @@ private:
             {
                 case cl::OfferStatus::OK:
                     e.state = State::IN_FLIGHT;
+                    e.partial = Reply{}; // every (re)offer starts its reply empty
                     e.offers++;
                     e.offeredEpoch = m_client.sessionEpoch();
                     e.offeredTerm = m_client.leadershipTermId();
@@ -909,6 +917,13 @@ private:
         complete(it, OutcomeKind::REPLY, Reply{ reject }, m_client.nanoTime());
     }
 
+    // A snapshot frame (106 or 107) of the egress message being decoded is this request's only while the request is in
+    // flight and was offered in the message's own leadership term (rule S): a requeued request waits for its re-offer.
+    bool snapshotFrameFor(const Entry &e) const
+    {
+        return State::IN_FLIGHT == e.state && nullptr != m_message && m_message->leadershipTermId == e.offeredTerm;
+    }
+
     void onOrderSnapshotBatch(std::int64_t correlationId, std::uint16_t) override
     {
         m_snapshotFrameSeq = 0;
@@ -919,9 +934,9 @@ private:
             m_counters.lateReplies++; // no query of ours holds this id (it timed out): never another query's rows
             return;
         }
-        if (nullptr != m_message && m_message->leadershipTermId != it->second.offeredTerm)
+        if (!snapshotFrameFor(it->second))
         {
-            m_counters.staleTermFrames++; // rule S: a frame of another term is not this request's
+            m_counters.staleTermFrames++; // of another term, or for a request requeued and not yet offered again
             return;
         }
         if (!std::holds_alternative<SnapshotReply>(it->second.partial))
@@ -951,7 +966,12 @@ private:
         {
             return;
         }
-        if (nullptr != m_message && m_message->leadershipTermId != it->second.offeredTerm)
+        if (wire::tid::REQUEST_ORDER_SNAPSHOT != it->second.templateId)
+        {
+            m_counters.lateReplies++; // the id names a request that is not a snapshot query: never its answer
+            return;
+        }
+        if (!snapshotFrameFor(it->second))
         {
             m_counters.staleTermFrames++;
             return;
@@ -960,6 +980,16 @@ private:
         if (std::holds_alternative<SnapshotReply>(it->second.partial))
         {
             reply = std::move(std::get<SnapshotReply>(it->second.partial));
+        }
+        if (end.entryCount < 0 || reply.entries.size() != static_cast<std::size_t>(end.entryCount))
+        {
+            // a page that is not whole (or holds rows that are not its own) is never served mixed or truncated
+            m_counters.snapshotCountMismatch++;
+            logLine(cluster_tools::runtime::LogLevel::WARN,
+                "session: RequestOrderSnapshot (correlation %" PRId64 ") ended with entryCount %d after %zu rows: INTERNAL",
+                end.correlationId, end.entryCount, reply.entries.size());
+            complete(it, OutcomeKind::INTERNAL, Reply{}, m_client.nanoTime());
+            return;
         }
         reply.end = end;
         complete(it, OutcomeKind::REPLY, Reply{ std::move(reply) }, m_client.nanoTime());

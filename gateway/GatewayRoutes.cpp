@@ -186,13 +186,10 @@ public:
         {
             return 0;
         }
+        // the parser keeps every integer up to INT64_MAX as an int64 (only a larger one is a uint64): one branch
         if (v->is_int64() && 0 != v->as_int64())
         {
             return v->as_int64();
-        }
-        if (v->is_uint64() && v->as_uint64() <= static_cast<std::uint64_t>(INT64_MAX))
-        {
-            return static_cast<std::int64_t>(v->as_uint64());
         }
         fail(key, "must be an integer of epoch microseconds between " + std::to_string(rest::MIN_API_TIME_US) + " and " +
             std::to_string(rest::MAX_API_TIME_US));

@@ -77,8 +77,10 @@ const char *nameOf(money::OrderStatus::Value v);
 bool priceLess(money::OrderType::Value type);
 
 // The shape rules the core applies to a CreateOrder before it looks at anything else (OrderEngine's structural and
-// per-type field checks), mirrored so a shape error is a 400 here and never a stored decision there. Empty = valid,
-// else the field and the rule. Business rules (tick, lot, band, balance, risk) are the core's alone.
+// per-type field checks), mirrored so a shape error is a 400 here and never a stored decision there; plus the
+// gateway's own API rule on a sent time (expiresAt within [MIN_API_TIME_US, MAX_API_TIME_US]: the unit check of this
+// API, not a rule the core applies). Empty = valid, else the field and the rule. Business rules (tick, lot, band,
+// balance, risk) are the core's alone.
 std::string createShapeProblem(const wire::CreateOrder &c);
 
 // A fixed-width wire string (symbol, asset code): the bytes up to the first NUL.

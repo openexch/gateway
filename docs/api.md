@@ -999,7 +999,7 @@ of `config`, `storage` and `treasuryLane`. Secrets in `settings` are redacted.
 
 Prometheus text, prefix `gateway_` or `stream_`. Among them: `requests_total{route,code}`, `principal_rate_limited_total`,
 `read_cache_hits_total`, `cancel_reoffered_not_open_total`, `outcome_unknown_total`, `reoffers_total`,
-`late_replies_total`, `history_reads_total{query,result,cause}` (query adds `trail` and `movements`; causes add `epoch`, `stale`), `history_age_ms`, `user_id_conflict_total`, `inflight`, `ready`,
+`late_replies_total`, `snapshot_count_mismatch_total`, `history_reads_total{query,result,cause}` (query adds `trail` and `movements`; causes add `epoch`, `stale`), `history_age_ms`, `user_id_conflict_total`, `inflight`, `ready`,
 `ready_condition{name}`; for the stream `resync_total{reason}`, `ws_closed_total{code}`, `ws_closed_at_bound_total`,
 `ws_queue_high_water`, `watermark`, `window_first_seq`, `users_cached`.
 
