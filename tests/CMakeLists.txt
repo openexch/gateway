@@ -116,7 +116,8 @@ set(GW_SESSION_CONTROLS
     "GW_NC_LATE_REPLY_BY_KEY|session_504_and_the_late_reply|reply delivered to the wrong request"
     "GW_NC_NO_QUERY_BUDGET|session_query_budget|query rate above the bound"
     "GW_NC_ADMINACK_ANY_VERSION|session_adminack_of_another_version_never_registers|registered on a v7 AdminAck"
-    "GW_NC_NO_STORAGE_STARVATION|session_storage_starvation_exits_70|storage starvation retried forever")
+    "GW_NC_NO_STORAGE_STARVATION|session_storage_starvation_exits_70|storage starvation retried forever"
+    "GW_NC_OFFER_PAST_DEADLINE|session_nothing_offered_in_its_deadline_cycle|offered in its deadline cycle")
 foreach(control IN LISTS GW_SESSION_CONTROLS)
     string(REPLACE "|" ";" parts "${control}")
     list(GET parts 0 define)

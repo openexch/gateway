@@ -185,8 +185,10 @@ jobs:
           for key in ("core_jar_ref", "probe_ref"):
               if not re.fullmatch(r"[0-9a-f]{40}", t1[key]):
                   raise SystemExit(f"t1-inputs.lock: {key} must be a full commit sha, got {t1[key]!r}")
+          # core_jar_sha256 may be empty right after a repin (scripts/repin-cluster-tools.sh): the jar is built, its
+          # sha256 printed, and the job fails until it is pinned
           for key in ("core_jar_sha256", "probe_source_sha256"):
-              if not re.fullmatch(r"[0-9a-f]{64}", t1[key]):
+              if not re.fullmatch(r"[0-9a-f]{64}", t1[key]) and not (key == "core_jar_sha256" and t1[key] == ""):
                   raise SystemExit(f"t1-inputs.lock: {key} must be a sha256, got {t1[key]!r}")
           if t1["core_jar_ref"] != lock["money_schema_ref"]:
               raise SystemExit(f"t1-inputs.lock: core_jar_ref {t1['core_jar_ref']} is not the money_schema_ref "
@@ -238,6 +240,10 @@ jobs:
           have=$(sha256sum "${RUNNER_TEMP}/t1-core/core-cluster.jar" | cut -d' ' -f1)
           want=${{ steps.pins.outputs.core_jar_sha256 }}
           echo "core-cluster.jar at ${{ steps.pins.outputs.core_jar_ref }}: sha256 $have"
+          if [ -z "$want" ]; then
+            echo "::error::tests/it/t1-inputs.lock has no core_jar_sha256 for ${{ steps.pins.outputs.core_jar_ref }}: pin $have"
+            exit 1
+          fi
           if [ "$have" != "$want" ]; then
             echo "::error::core-cluster.jar built at ${{ steps.pins.outputs.core_jar_ref }} has sha256 $have; tests/it/t1-inputs.lock pins $want"
             exit 1

@@ -39,8 +39,12 @@
 //                                          then the request is offered on the new session inside its deadline
 //   TRANSPORT_ERROR                        not retried: INTERNAL, counted (the frames are fixed length and short, so
 //                                          this is a defect)
-// After a new registration on another session or term every request still in flight is offered once more, in its
-// original order, with the same correlation id and the same request id: a keyed command replays its stored decision.
+// A request is offered only before its deadline: in the cycle its deadline comes it is never offered (its answer could
+// not come back in time) and ends as "At the deadline" says, in that same cycle. The offer pass and the deadline pass
+// of a cycle read one clock, so no request is offered by the one and expired by the other.
+// After a new registration on another session or term every request still in flight is offered once more, inside its
+// deadline, in its original order, with the same correlation id and the same request id: a keyed command replays its
+// stored decision. One whose deadline has come is not offered again and ends OUTCOME_UNKNOWN.
 // A core reject UNREGISTERED_SESSION or NOT_RESUMABLE is never an answer: the session registers again and the command
 // is offered again inside its deadline. The first reply for a correlation id completes the request; a reply for a
 // correlation id the table no longer holds is dropped and counted (late replies).
@@ -84,8 +88,7 @@
 //
 // Test-only controls (never in a published build): GW_NC_NOT_CONNECTED_FATAL, GW_NC_REGISTERED_AT_OFFER,
 // GW_NC_NO_REOFFER, GW_NC_LATE_REPLY_BY_KEY, GW_NC_FRESH_KEY, GW_NC_NO_QUERY_BUDGET, GW_NC_ADMINACK_ANY_VERSION,
-// GW_NC_NO_STORAGE_STARVATION each
-// switch one rule off; tests/CMakeLists.txt names the failure text each must produce.
+// GW_NC_NO_STORAGE_STARVATION, GW_NC_OFFER_PAST_DEADLINE each switch one rule off; tests/CMakeLists.txt names the failure text each must produce.
 
 namespace openexchange { namespace gateway { namespace session {
 
@@ -214,8 +217,9 @@ public:
         }
         noteKeepalive();
         work += registrationRound();
-        work += offerPass();
-        work += expire();
+        const std::int64_t now = m_client.nanoTime(); // one clock for both passes (see "Requests")
+        work += offerPass(now);
+        work += expire(now);
         return work;
     }
 
@@ -545,13 +549,12 @@ private:
 
     // ---- offers
 
-    int offerPass()
+    int offerPass(const std::int64_t now)
     {
         if (!registeredNow())
         {
             return 0;
         }
-        const std::int64_t now = m_client.nanoTime();
         int work = 0;
         bool queriesWait = false;
         for (auto it = m_entries.begin(); it != m_entries.end();)
@@ -562,13 +565,16 @@ private:
                 ++it;
                 continue;
             }
+#ifndef GW_NC_OFFER_PAST_DEADLINE
             if (now - e.deadlineNs >= 0)
             {
-                // past its deadline: never offered now (its answer could not come back in time); expire() below ends it
-                // in this same cycle, OVERLOADED when it waited for the query budget
+                // its deadline has come: never offered (its answer could not come back in time); expire(), at the same
+                // clock, ends it in this cycle: OUTCOME_UNKNOWN when it was offered before, OVERLOADED when it waited
+                // for the query budget, CORE_UNAVAILABLE otherwise
                 ++it;
                 continue;
             }
+#endif
             bool tookToken = false;
             if (e.query)
             {
@@ -677,9 +683,8 @@ private:
 
     // ---- deadlines
 
-    int expire()
+    int expire(const std::int64_t now)
     {
-        const std::int64_t now = m_client.nanoTime();
         int work = 0;
         for (auto it = m_entries.begin(); it != m_entries.end();)
         {
