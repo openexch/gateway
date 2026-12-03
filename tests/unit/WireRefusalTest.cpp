@@ -346,9 +346,9 @@ TEST(wire_an_ignored_template_is_still_checked)
         putU16(v9, 6, 9);
         expectRefused(name + " v9", v9, Refusal::WRONG_VERSION,
             "template " + std::to_string(getU16(*g.frame, 2)) + " " + name);
-        std::vector<std::uint8_t> v12 = *g.frame;
-        putU16(v12, 6, 12);
-        expectRefused(name + " v12", v12, Refusal::WRONG_VERSION);
+        std::vector<std::uint8_t> v13 = *g.frame;
+        putU16(v13, 6, 13);
+        expectRefused(name + " v13", v13, Refusal::WRONG_VERSION);
         std::vector<std::uint8_t> schema = *g.frame;
         putU16(schema, 4, 1);
         expectRefused(name + " schema 1", schema, Refusal::WRONG_SCHEMA);
