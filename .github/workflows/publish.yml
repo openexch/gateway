@@ -3,10 +3,10 @@
 #
 #   S3 (push to main, v* tag): arm64 only, under the commit sha or releases/<tag>. Same bucket, OIDC role, prefix
 #      discipline and manifest as the cluster-tools publish job. The console reads it until its GHCR side is live.
-#   GHCR edge (workflow_dispatch ONLY): ghcr.io/openexch/gateway:<full sha>, one OCI artifact holding every file and
+#   GHCR edge (workflow_dispatch ONLY): ghcr.io/openexch/gateway-package:<full sha>, one OCI artifact holding every file and
 #      manifest.json. A merge is never a deploy: dispatching this workflow is the deliberate act that makes a main commit
 #      deployable on the edge channel. Input `ref` (default main) resolves to a full sha that must be on main's history;
-#      `dry_run` builds, tests and packages into a local OCI layout and pushes nothing.
+#      `dry_run` builds and tests both architectures, packages them into a local OCI layout and pushes nothing.
 #   Release (v* tag): linux/amd64 and linux/arm64, a GitHub Release with every file and SHA256SUMS and manifest.json
 #      uploaded last, and the same files on GHCR under the tag's sha.
 #
@@ -27,7 +27,7 @@ on:
         default: main
         type: string
       dry_run:
-        description: Build, test and package into a local OCI layout only; push nothing to GHCR
+        description: Build and test both architectures, package into a local OCI layout only; push nothing to GHCR
         required: true
         default: false
         type: boolean
@@ -65,6 +65,7 @@ jobs:
       built_at: ${{ steps.r.outputs.built_at }}
       money_version: ${{ steps.r.outputs.money_version }}
       money_ref: ${{ steps.r.outputs.money_ref }}
+      money_sha256: ${{ steps.r.outputs.money_sha256 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -106,16 +107,29 @@ jobs:
               git merge-base --is-ancestor "${SHA}" refs/remotes/origin/main \
                 || refuse "${SHA} (from '${INPUT_REF}') is not on main's history; only main commits are published"
               REF=refs/heads/main; CHANNEL=edge; PACKAGE=true
-              [ "${DRY_RUN}" = "true" ] || PUSH_GHCR=true
+              # The edge channel is the demo box's architecture (arm64). A dry run builds amd64 as well, so the release
+              # legs are proven before any tag exists, and pushes nothing.
+              if [ "${DRY_RUN}" = "true" ]; then ARCHES='["arm64","amd64"]'; else PUSH_GHCR=true; fi
               ;;
             *) refuse "unexpected event ${EVENT}" ;;
           esac
           [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]] || refuse "resolved sha '${SHA}' is not a full sha"
-          # The money schema this build speaks: the pin in dependencies.lock at the built commit
+          # The money schema this build speaks: the pin in dependencies.lock at the built commit. The schema file is fetched
+          # at the pinned core commit and must match the lock's sha256 (the field the console's gate compares) and version.
           LOCK=$(git show "${SHA}:dependencies.lock")
-          MONEY_VERSION=$(python3 -I -c 'import json,sys; v=json.load(sys.stdin)["money_schema_version"]; assert type(v) is int and v > 0; print(v)' <<<"$LOCK")
-          MONEY_REF=$(python3 -I -c 'import json,sys; print(json.load(sys.stdin)["money_schema_ref"])' <<<"$LOCK")
+          lock() { python3 -I -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1" <<<"$LOCK"; }
+          MONEY_REPO=$(lock money_schema_repo); MONEY_REF=$(lock money_schema_ref); MONEY_PATH=$(lock money_schema_path)
+          MONEY_SHA256=$(lock money_schema_sha256); MONEY_VERSION=$(lock money_schema_version)
+          [ "${MONEY_REPO}" = "openexch/core" ] || refuse "dependencies.lock money_schema_repo is '${MONEY_REPO}'"
           [[ "${MONEY_REF}" =~ ^[0-9a-f]{40}$ ]] || refuse "dependencies.lock money_schema_ref '${MONEY_REF}' is not a full sha"
+          [[ "${MONEY_SHA256}" =~ ^[0-9a-f]{64}$ ]] || refuse "dependencies.lock money_schema_sha256 is not a sha256"
+          [[ "${MONEY_VERSION}" =~ ^[1-9][0-9]*$ ]] || refuse "dependencies.lock money_schema_version '${MONEY_VERSION}' is not a positive integer"
+          curl -sfL --retry 3 -o "${RUNNER_TEMP}/money-schema.xml" \
+            "https://raw.githubusercontent.com/${MONEY_REPO}/${MONEY_REF}/${MONEY_PATH}"
+          echo "${MONEY_SHA256}  ${RUNNER_TEMP}/money-schema.xml" | sha256sum --check --strict - \
+            || refuse "the money schema at ${MONEY_REF} does not match the lock's sha256"
+          FILE_VERSION=$(python3 -I -c 'import sys, xml.etree.ElementTree as E; print(E.parse(sys.argv[1]).getroot().get("version"))' "${RUNNER_TEMP}/money-schema.xml")
+          [ "${FILE_VERSION}" = "${MONEY_VERSION}" ] || refuse "the pinned money schema is version ${FILE_VERSION}, the lock says ${MONEY_VERSION}"
           {
             echo "sha=${SHA}"
             echo "short_sha=$(git rev-parse --short "${SHA}")"
@@ -131,6 +145,7 @@ jobs:
             echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "money_version=${MONEY_VERSION}"
             echo "money_ref=${MONEY_REF}"
+            echo "money_sha256=${MONEY_SHA256}"
           } | tee -a "$GITHUB_OUTPUT"
 
   publish:
@@ -469,9 +484,13 @@ jobs:
   # One manifest for the whole package (every architecture), written once and handed to GHCR and the GitHub Release, so
   # both carry the same bytes. Then the package goes through a local OCI layout and back: push, pull, every file checked
   # against the manifest. That proves the packaging on every run, a dry run included, without touching a registry.
+  #
+  # It depends on the build and test gate only, never on the S3 upload: a build leg hands its package over right after
+  # its gates, before any S3 step, so it runs whatever S3 did, and the manifest step refuses unless every required
+  # architecture's package is there (a leg whose gate failed hands nothing over).
   package:
     needs: [resolve, publish]
-    if: needs.resolve.outputs.package == 'true'
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.package == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -505,6 +524,7 @@ jobs:
           BUILT_AT: ${{ needs.resolve.outputs.built_at }}
           MONEY_VERSION: ${{ needs.resolve.outputs.money_version }}
           MONEY_REF: ${{ needs.resolve.outputs.money_ref }}
+          MONEY_SHA256: ${{ needs.resolve.outputs.money_sha256 }}
         run: |
           set -euo pipefail
           ARCH_ARGS=()
@@ -512,7 +532,7 @@ jobs:
           python3 -I .github/scripts/package.py manifest --pkg pkg "${ARCH_ARGS[@]}" \
             --repo "${COMPONENT}" --sha "${SOURCE_SHA}" --short-sha "${SHORT_SHA}" --ref "${REF}" --tag "${TAG}" \
             --channel "${CHANNEL}" --version "${VERSION}" --built-at "${BUILT_AT}" --run-id "${GITHUB_RUN_ID}" \
-            --money-version "${MONEY_VERSION}" --money-ref "${MONEY_REF}"
+            --money-version "${MONEY_VERSION}" --money-ref "${MONEY_REF}" --money-sha256 "${MONEY_SHA256}"
           python3 -I .github/scripts/package.py sums pkg/files --out SHA256SUMS
 
       - name: Round-trip through a local OCI layout
@@ -538,14 +558,14 @@ jobs:
   # its manifest: that is the proof the package is public and whole.
   ghcr:
     needs: [resolve, package]
-    if: needs.resolve.outputs.push_ghcr == 'true'
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.resolve.outputs.push_ghcr == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
       packages: write
     env:
-      REPOSITORY: ghcr.io/openexch/gateway
+      REPOSITORY: ghcr.io/openexch/gateway-package
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
@@ -599,7 +619,7 @@ jobs:
   # upload in progress, which the console refuses). Then every asset is downloaded with no token and checked.
   release:
     needs: [resolve, package]
-    if: needs.resolve.outputs.release == 'true'
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.resolve.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

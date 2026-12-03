@@ -3,7 +3,8 @@
 
 One package is a flat set of files plus manifest.json. Each file is named <name>-<goos>-<goarch>, so the amd64 and arm64
 builds of a release sit side by side in one GitHub Release and one OCI artifact without colliding; the manifest names
-each file's goos/goarch, and the installed name is the file name without that suffix.
+each file's goos/goarch, and the installed name is the file name without that suffix. An architecture-neutral file (a
+JVM jar) has goarch "all" and is published once, for every architecture.
 
 Subcommands (all refuse rather than guess; a refusal exits non-zero with the reason on stderr):
   stage      copy dist/<f> to <out>/files/<f>-<goos>-<goarch> and record its entry in <out>/entries/<goarch>.json
@@ -33,7 +34,7 @@ SOURCE = "org.opencontainers.image.source"
 MANIFEST = "manifest.json"
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-ARCHES = ("amd64", "arm64")
+ARCHES = ("amd64", "arm64", "all")
 CHANNELS = ("edge", "release")
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
@@ -143,13 +144,16 @@ def cmd_manifest(a):
         "runId": a.run_id,
     }
     if a.no_money_schema:
-        if a.money_version is not None or a.money_ref:
+        if a.money_version is not None or a.money_ref or a.money_sha256:
             refuse("--no-money-schema with a money schema pin")
     else:
         if a.money_version is None or a.money_version < 1:
             refuse("--money-version must be a positive integer")
         check_sha(a.money_ref, "--money-ref")
+        if not re.match(r"^[0-9a-f]{64}$", a.money_sha256 or ""):
+            refuse(f"--money-sha256 must be 64 hex, got {a.money_sha256!r}")
         m["moneySchemaVersion"] = a.money_version
+        m["moneySchemaSha256"] = a.money_sha256
         m["moneySchemaRef"] = a.money_ref
     m["artifacts"] = artifacts
 
@@ -305,6 +309,7 @@ def main():
     s.add_argument("--run-id", required=True)
     s.add_argument("--money-version", type=int)
     s.add_argument("--money-ref")
+    s.add_argument("--money-sha256")
     s.add_argument("--no-money-schema", action="store_true")
     s.set_defaults(fn=cmd_manifest)
 
@@ -320,7 +325,7 @@ def main():
 
     for name, fn in (("push", cmd_push), ("pull", cmd_pull), ("exists", cmd_exists)):
         s = sub.add_parser(name)
-        s.add_argument("--repository", help="e.g. ghcr.io/openexch/gateway")
+        s.add_argument("--repository", help="e.g. ghcr.io/openexch/gateway-package")
         s.add_argument("--layout", help="a local OCI layout directory instead of a registry")
         s.add_argument("--registry-config", help="credentials file; an empty one pulls anonymously")
         s.add_argument("--tag", required=True)
