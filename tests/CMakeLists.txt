@@ -818,6 +818,23 @@ if(GW_TEST_BUILDS)
     target_compile_options(gw_stream_it_bridge PRIVATE ${GW_WARNINGS})
     set(GW_IT_CORE_JAR "" CACHE FILEPATH "core-cluster.jar built at the money schema commit of dependencies.lock (T1)")
     set(GW_IT_PROBE_JAR "" CACHE FILEPATH "CoreProbe.jar compiled against GW_IT_CORE_JAR (T1)")
+    # GW_IT_REQUIRE_T1 (CI): every core T1 case must be registered, so a missing jar or GW_PG_TESTS=OFF stops the
+    # configure instead of leaving a T1 run with fewer cases, or none
+    option(GW_IT_REQUIRE_T1 "Fail the configure unless every core T1 case is registered" OFF)
+    if(GW_IT_REQUIRE_T1)
+        foreach(_jar GW_IT_CORE_JAR GW_IT_PROBE_JAR)
+            if(NOT ${_jar} OR NOT EXISTS "${${_jar}}")
+                message(FATAL_ERROR "GW_IT_REQUIRE_T1: ${_jar} is '${${_jar}}', not an existing file")
+            endif()
+        endforeach()
+        if(NOT GW_PG_TESTS)
+            message(FATAL_ERROR "GW_IT_REQUIRE_T1: the auth, fills and follow T1 cases need GW_PG_TESTS=ON")
+        endif()
+    endif()
+    # gw_t1_programs: every program the core T1 cases start from the bin directory, so that a T1 job builds these alone
+    add_custom_target(gw_t1_programs)
+    add_dependencies(gw_t1_programs gw_session_it gw_stream_it_bridge gw_test_media_driver oe-gateway oe-stream
+        oe-projector oe-gateway-nc-no-asof-event-seq)
     if(GW_IT_CORE_JAR AND GW_IT_PROBE_JAR)
         foreach(mode embedded external)
             gw_it_port(_port it.session.${mode})
@@ -1045,6 +1062,7 @@ if(GW_TEST_BUILDS)
                     set(name ${name}.core_external)
                 endif()
                 gw_it_port(_port ${name})
+                add_dependencies(gw_t1_programs ${binary})
                 add_test(NAME ${name}
                     COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/projector/follow_it.py"
                         --bin-dir "${PROJECT_BINARY_DIR}/bin" --core-jar "${GW_IT_CORE_JAR}" --probe-jar "${GW_IT_PROBE_JAR}"

@@ -499,6 +499,50 @@ TEST(session_query_budget)
     }
 }
 
+// A query that gets its token in the cycle its deadline arrives is not offered: it ends OVERLOADED, never offered,
+// instead of OUTCOME_UNKNOWN with a query sent to the core that no one waits for. The clock jumps past every deadline
+// in one cycle, so the bucket is full again in the cycle the waiting queries expire.
+TEST(session_query_past_its_deadline_is_never_offered)
+{
+    gs::SessionSettings settings = sessionSettings();
+    settings.queryRateCount = 10;
+    settings.queryRatePeriodMs = 1000;
+    settings.queryBurst = 5;
+    settings.requestTimeoutMs = 1'000;
+    Rig rig(settings);
+    rig.connect();
+    std::vector<std::uint64_t> tickets;
+    for (int i = 0; i < 20; ++i)
+    {
+        const gs::SubmitResult r = rig.session.submit(gs::Command{ wire::RequestUserBalances{ 0, 1001 } });
+        CHECK(r.accepted);
+        tickets.push_back(r.ticket);
+    }
+    rig.cycle(20); // the burst is offered and answered; the rest wait for the budget
+    const std::size_t before = rig.queryTimesNs.size();
+    rig.fake.now += 2'000 * MS;
+    rig.cycle(1);
+    CHECK_MSG(rig.queryTimesNs.size() == before, "a query past its deadline reached the core");
+    std::size_t overloaded = 0;
+    for (const std::uint64_t t : tickets)
+    {
+        const gs::Outcome *o = rig.outcomeOf(t);
+        CHECK(nullptr != o);
+        if (nullptr == o)
+        {
+            continue;
+        }
+        CHECK_MSG(gs::OutcomeKind::OUTCOME_UNKNOWN != o->kind, "a query offered at its deadline");
+        if (gs::OutcomeKind::OVERLOADED == o->kind)
+        {
+            overloaded++;
+            CHECK(0 == o->offers);
+        }
+    }
+    CHECK(overloaded > 0);
+    CHECK(0 == rig.session.counters().outcomeUnknown);
+}
+
 // ---- config cache
 
 TEST(session_config_cache)

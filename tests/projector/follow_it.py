@@ -749,12 +749,19 @@ def case_replays(args, cluster, pg, orders):
                          f"{base[member]}, {took:.1f} s after the kill)", json.dumps(counts))
             return False
         if counts.get("stopRequestsAnswered", 0) < 1:
+            # the archive can end the replay before the copy asks (below), so the count back at its baseline does not
+            # mean the copy has asked yet: its answer is awaited for the rest of the same bound, counted from the kill
+            wait_for(lambda: follower.follow().get("counts", {}).get("stopRequestsAnswered", 0) >= 1,
+                     max(0.0, STOP_BOUND_S - (time.monotonic() - t0)), 0.1)
+            took = time.monotonic() - t0
+            counts = follower.follow().get("counts", {})
+        if counts.get("stopRequestsAnswered", 0) < 1:
             # with an embedded driver the killed copy's replay loses its receiver and the archive ends it by itself
             # within seconds, so the member's count alone does not show that the copy asked; the archive's answer to
             # its stopReplay does (an answer is not proof of a stop: the archive answers OK for a session it does not
             # know; the count back at its baseline inside the bound, in external mode, is that proof)
-            check(False, f"{tag}: replay left open on the source: no stopReplay sent and answered (member "
-                         f"{member} back at its baseline {took:.1f} s after the kill by the archive's own timeout)",
+            check(False, f"{tag}: replay left open on the source: no stopReplay sent and answered {took:.1f} s after "
+                         f"the kill (member {member} back at its baseline by the archive's own timeout)",
                   json.dumps(counts))
             return False
         return check(True, f"{tag}: the recorded replay's stopReplay answered, member {member} back at its baseline "
