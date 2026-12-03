@@ -95,7 +95,7 @@ set_tests_properties(wire_nc_swapped_decode_field PROPERTIES PASS_REGULAR_EXPRES
     "golden mismatch OrderEvent: decoded values")
 
 # Control for the version gate: the decoder built without its exact-version check (GW_NC_NO_VERSION_GATE, test-only)
-# must fail the version row: a v10 frame read with v11 offsets.
+# must fail the version row: a v11 frame read with v12 offsets.
 add_executable(gw_wire_nc_no_version_gate unit/TestMain.cpp unit/WireRefusalTest.cpp
     "${PROJECT_SOURCE_DIR}/common/src/Wire.cpp"
     "${PROJECT_SOURCE_DIR}/common/src/OrderEntryWire.cpp")

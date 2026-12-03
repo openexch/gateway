@@ -57,7 +57,7 @@ static_assert(MONEY_SCHEMA_VERSION == GW_MONEY_SCHEMA_VERSION,
 
 namespace {
 
-// GateReasons: one choice per GateReason value, bits 0..8 in money schema v11.
+// GateReasons: one choice per GateReason value, bits 0..8 in money schema v12.
 constexpr std::uint32_t GATE_REASONS_BITS = (1u << 9) - 1;
 
 struct Layout
@@ -70,7 +70,7 @@ struct Layout
     const char *groupName[2];
 };
 
-// The templates this build decodes, with the lengths of money schema v11 (from the exported codecs).
+// The templates this build decodes, with the lengths of money schema v12 (from the exported codecs).
 const Layout DECODED[] = {
     { tid::BALANCE_UPDATE, "BalanceUpdate", money::BalanceUpdate::sbeBlockLength(), 0, {}, {} },
     { tid::WITHDRAW_REJECT, "WithdrawReject", money::WithdrawReject::sbeBlockLength(), 0, {}, {} },

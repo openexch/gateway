@@ -230,7 +230,7 @@ TEST(wire_golden_corpus_is_the_pinned_core)
             "; dependencies.lock pins " + GW_MONEY_SCHEMA_REF + " (tests/golden/regen.sh)");
     CHECK(GW_MONEY_SCHEMA_ID == MONEY_SCHEMA_ID);
     CHECK(GW_MONEY_SCHEMA_VERSION == MONEY_SCHEMA_VERSION);
-    CHECK(11 == MONEY_SCHEMA_VERSION);
+    CHECK(12 == MONEY_SCHEMA_VERSION);
 }
 
 namespace {
@@ -540,12 +540,12 @@ TEST(wire_decodes_genesis_id_from_v9_frames)
 
 // v10 maxWireVersion: CoreConfigReport (118) field 12, uint16 at block offset 57 of 59, right after genesisId. The
 // golden carries the Java encoder's value there, and a value written there by hand (0, "no CoreConfig recorded", the
-// core's floor 11 and its highest valid ceiling 65534) is the value decoded, with genesisId and the groups untouched.
-TEST(wire_decodes_max_wire_version_from_v11_frames)
+// core's floor 12 and its highest valid ceiling 65534) is the value decoded, with genesisId and the groups untouched.
+TEST(wire_decodes_max_wire_version_from_v12_frames)
 {
     constexpr std::size_t HEADER = 8;
     CHECK(59 == getBlockLength(JAVA_CORE_CONFIG_REPORT));
-    CHECK(11 == getU16(JAVA_CORE_CONFIG_REPORT, 6));
+    CHECK(12 == getU16(JAVA_CORE_CONFIG_REPORT, 6));
     {
         Recorder r;
         CHECK(decodeOnce(JAVA_CORE_CONFIG_REPORT, r));
@@ -553,7 +553,7 @@ TEST(wire_decodes_max_wire_version_from_v11_frames)
             "CoreConfigReport maxWireVersion");
         CHECK(v(118, 0, 11) == r.configHead.genesisId);
     }
-    for (const std::uint16_t value : { std::uint16_t{ 0 }, std::uint16_t{ 11 }, std::uint16_t{ 65534 } })
+    for (const std::uint16_t value : { std::uint16_t{ 0 }, std::uint16_t{ 12 }, std::uint16_t{ 65534 } })
     {
         std::vector<std::uint8_t> report = JAVA_CORE_CONFIG_REPORT;
         putU16(report, HEADER + 57, value);

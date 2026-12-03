@@ -32,7 +32,7 @@
 // Decode: Decoder::decode() checks the frame before any field is read, and refuses it, counted by reason, when
 //   - it is shorter than its header, its block or a group it declares (truncated),
 //   - its header names another schema id (wrong_schema) or any version other than the exact one this build speaks
-//     (wrong_version: a v10 or a v12 frame is refused by name, never read with v11 offsets),
+//     (wrong_version: a v11 or a v13 frame is refused by name, never read with v12 offsets),
 //   - its template is neither one the gateway reads nor one it ignores (unknown_template),
 //   - its block length or a group's entry block length differs from the schema's (wrong_block_length,
 //     wrong_group_block_length: the version is exact, so the lengths are too),
@@ -569,7 +569,7 @@ struct RefusalRecord
 };
 
 // One line naming the reason and what the frame carried, e.g.
-// "money frame refused: wrong_version (version 10, this build reads schema 2 version 11 only), template 110 AdminAck,
+// "money frame refused: wrong_version (version 11, this build reads schema 2 version 12 only), template 110 AdminAck,
 // 24 bytes".
 std::string describe(const RefusalRecord &record);
 

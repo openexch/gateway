@@ -194,12 +194,12 @@ TEST(wire_refuses_every_other_version_by_name)
 {
     for (const Golden &g : REPLIES)
     {
-        for (const std::uint16_t version : { 0, 5, 6, 7, 8, 9, 10, 12, 0xFFFF })
+        for (const std::uint16_t version : { 0, 5, 6, 7, 8, 9, 10, 11, 13, 0xFFFF })
         {
             std::vector<std::uint8_t> frame = *g.frame;
             putU16(frame, 6, version);
             expectRefused(std::string(g.name) + " version " + std::to_string(version), frame, Refusal::WRONG_VERSION,
-                "wrong_version (version " + std::to_string(version) + ", this build reads schema 2 version 11 only)");
+                "wrong_version (version " + std::to_string(version) + ", this build reads schema 2 version 12 only)");
         }
     }
 }

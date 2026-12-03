@@ -25,7 +25,7 @@
 //   @216 cumQuoteQty     int64   the OrderEvent's cumQuoteQty (INT64_MAX = saturated)
 //   @224 replaceClientOrderIdHigh, @232 replaceClientOrderIdLow  int64
 // The 151 middle bytes are the OrderEvent body; with liquidity, cumQuoteQty and the replace id they make a money
-// schema 11 OrderEvent block (liquidity right after meReason, then the three int64), so the record is read by the
+// schema 12 OrderEvent block (liquidity right after meReason, then the three int64), so the record is read by the
 // gateway's own OrderEvent decoder (wire::Decoder on a rebuilt OrderEvent frame: journalSeq and logPosition in its
 // first two fields): one codec and one set of enum rules for the stream, the history reader and this projector.
 //

@@ -263,7 +263,7 @@ int main(int argc, char **argv)
                         int market, buy;
                         in >> tradeId >> market >> takerOrder >> takerUser >> makerOrder >> makerUser >> price >> qty >> buy;
                         std::vector<std::uint8_t> b(256, 0);
-                        // the ME's own clock (epoch microseconds, money schema 11), as the matching engine stamps a
+                        // the ME's own clock (epoch microseconds, money schema 12), as the matching engine stamps a
                         // trade; never 0
                         const std::int64_t meNowUs = std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::system_clock::now().time_since_epoch()).count();
