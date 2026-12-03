@@ -1,39 +1,169 @@
-# Publishes the arm64 binaries of this repository (oe-gateway, oe-stream, oe-projector, oe-marketdata) to S3 under their
-# commit sha, so the demo box deploys by downloading rather than by compiling. Nothing is ever built on the box: it is a
-# small machine running the live money path. Same bucket, OIDC role, prefix discipline and manifest as the
-# cluster-tools publish job, which this workflow mirrors deliberately.
+# Publishes the binaries of this repository (oe-gateway, oe-stream, oe-projector, oe-marketdata) in three ways, every one
+# after the same build and test gates on the architecture the binaries run on. Nothing is ever built on a box.
+#
+#   S3 (push to main, v* tag): arm64 only, under the commit sha or releases/<tag>. Same bucket, OIDC role, prefix
+#      discipline and manifest as the cluster-tools publish job. The console reads it until its GHCR side is live.
+#   GHCR edge (workflow_dispatch ONLY): ghcr.io/openexch/gateway-package:<full sha>, one OCI artifact holding every file and
+#      manifest.json. A merge is never a deploy: dispatching this workflow is the deliberate act that makes a main commit
+#      deployable on the edge channel. Input `ref` (default main) resolves to a full sha that must be on main's history;
+#      `dry_run` builds and tests both architectures, packages them into a local OCI layout and pushes nothing.
+#   Release (v* tag): linux/amd64 and linux/arm64, a GitHub Release with every file and SHA256SUMS and manifest.json
+#      uploaded last, and the same files on GHCR under the tag's sha.
 #
 # Separate from ci.yml on purpose: ci.yml proves the build and the tests on x86 for every PR; this workflow builds the
-# release binaries on the architecture the box runs (aarch64) and refuses to publish on a red test. The test gate lives
-# inside the single job: ctest runs before anything is uploaded.
+# shipped binaries on their own architecture and refuses to publish on a red test. The test gate lives inside the build
+# job: ctest runs before anything is staged or uploaded.
 name: publish
 
 on:
   push:
     branches: [main]
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or full commit sha to publish on the edge channel; it must be on main's history
+        required: true
+        default: main
+        type: string
+      dry_run:
+        description: Build and test both architectures, package into a local OCI layout only; push nothing to GHCR
+        required: true
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 jobs:
-  publish:
-    # Opt-in per repo, the same switch the other publishing repos use. Publishing needs an S3 bucket and an OIDC role
-    # that do not exist in a fresh clone or a fork, and a workflow that hard-fails on absent infrastructure turns main
-    # red for a reason unrelated to the code. Turn it on with:
+  # What this run builds and where it goes. Everything downstream reads these outputs, never the event again.
+  resolve:
+    # The S3 publish is opt-in per repo, the same switch the other publishing repos use (it needs a bucket and an OIDC
+    # role that do not exist in a fresh clone or a fork):
     #   gh variable set ARTIFACT_PUBLISH --body true -R openexch/gateway
     # (The IAM role's trust policy must also list this repo; cloud-console's scripts/setup-artifact-pipeline.sh is the
-    # record of that list.)
-    if: github.event_name == 'push' && vars.ARTIFACT_PUBLISH == 'true'
-    # One publish at a time per repo, the next one queues; a branch run and a tag run never cancel each other, each
+    # record of that list.) A tag always builds its release; a dispatch always builds its edge package.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/') || vars.ARTIFACT_PUBLISH == 'true'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.r.outputs.sha }}
+      short_sha: ${{ steps.r.outputs.short_sha }}
+      ref: ${{ steps.r.outputs.ref }}
+      tag: ${{ steps.r.outputs.tag }}
+      version: ${{ steps.r.outputs.version }}
+      channel: ${{ steps.r.outputs.channel }}
+      arches: ${{ steps.r.outputs.arches }}
+      s3: ${{ steps.r.outputs.s3 }}
+      package: ${{ steps.r.outputs.package }}
+      push_ghcr: ${{ steps.r.outputs.push_ghcr }}
+      release: ${{ steps.r.outputs.release }}
+      built_at: ${{ steps.r.outputs.built_at }}
+      money_version: ${{ steps.r.outputs.money_version }}
+      money_ref: ${{ steps.r.outputs.money_ref }}
+      money_sha256: ${{ steps.r.outputs.money_sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # main's history: a dispatched ref must be on it
+
+      - name: Resolve the build
+        id: r
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_REF: ${{ inputs.ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          S3_ON: ${{ vars.ARTIFACT_PUBLISH }}
+        run: |
+          set -euo pipefail
+          refuse() { echo "::error::$*"; exit 1; }
+          git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
+          S3=false; PACKAGE=false; PUSH_GHCR=false; RELEASE=false; TAG=""; VERSION=""; CHANNEL=""; ARCHES='["arm64"]'
+          case "$EVENT" in
+            push)
+              SHA="${GITHUB_SHA}"; REF="${GITHUB_REF}"
+              [ "${S3_ON}" = "true" ] && S3=true
+              if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+                # A release: both architectures, a GitHub Release and GHCR. A tag that is not vX.Y.Z is refused by the
+                # manifest step (package.py), so it gets no release; the S3 publish of the tag runs as before.
+                TAG="${GITHUB_REF#refs/tags/}"; VERSION="${TAG#v}"; CHANNEL=release; ARCHES='["arm64","amd64"]'
+                PACKAGE=true; PUSH_GHCR=true; RELEASE=true
+              fi
+              ;;
+            workflow_dispatch)
+              [[ "${INPUT_REF}" =~ ^[A-Za-z0-9._/-]+$ ]] || refuse "ref '${INPUT_REF}' is not a branch, tag or sha name"
+              if [[ "${INPUT_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+                git cat-file -e "${INPUT_REF}^{commit}" 2>/dev/null || refuse "commit ${INPUT_REF} is not in this repository"
+                SHA="${INPUT_REF}"
+              elif SHA=$(git rev-parse --verify --quiet "refs/remotes/origin/${INPUT_REF}^{commit}"); then :
+              elif SHA=$(git rev-parse --verify --quiet "refs/tags/${INPUT_REF}^{commit}"); then :
+              else
+                refuse "ref '${INPUT_REF}' is not a branch, a tag or a full 40-hex sha of this repository (short shas are refused)"
+              fi
+              git merge-base --is-ancestor "${SHA}" refs/remotes/origin/main \
+                || refuse "${SHA} (from '${INPUT_REF}') is not on main's history; only main commits are published"
+              REF=refs/heads/main; CHANNEL=edge; PACKAGE=true
+              # The edge channel is the demo box's architecture (arm64). A dry run builds amd64 as well, so the release
+              # legs are proven before any tag exists, and pushes nothing.
+              if [ "${DRY_RUN}" = "true" ]; then ARCHES='["arm64","amd64"]'; else PUSH_GHCR=true; fi
+              ;;
+            *) refuse "unexpected event ${EVENT}" ;;
+          esac
+          [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]] || refuse "resolved sha '${SHA}' is not a full sha"
+          # The money schema this build speaks: the pin in dependencies.lock at the built commit. The schema file is fetched
+          # at the pinned core commit and must match the lock's sha256 (the field the console's gate compares) and version.
+          LOCK=$(git show "${SHA}:dependencies.lock")
+          lock() { python3 -I -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1" <<<"$LOCK"; }
+          MONEY_REPO=$(lock money_schema_repo); MONEY_REF=$(lock money_schema_ref); MONEY_PATH=$(lock money_schema_path)
+          MONEY_SHA256=$(lock money_schema_sha256); MONEY_VERSION=$(lock money_schema_version)
+          [ "${MONEY_REPO}" = "openexch/core" ] || refuse "dependencies.lock money_schema_repo is '${MONEY_REPO}'"
+          [[ "${MONEY_REF}" =~ ^[0-9a-f]{40}$ ]] || refuse "dependencies.lock money_schema_ref '${MONEY_REF}' is not a full sha"
+          [[ "${MONEY_SHA256}" =~ ^[0-9a-f]{64}$ ]] || refuse "dependencies.lock money_schema_sha256 is not a sha256"
+          [[ "${MONEY_VERSION}" =~ ^[1-9][0-9]*$ ]] || refuse "dependencies.lock money_schema_version '${MONEY_VERSION}' is not a positive integer"
+          curl -sfL --retry 3 -o "${RUNNER_TEMP}/money-schema.xml" \
+            "https://raw.githubusercontent.com/${MONEY_REPO}/${MONEY_REF}/${MONEY_PATH}"
+          echo "${MONEY_SHA256}  ${RUNNER_TEMP}/money-schema.xml" | sha256sum --check --strict - \
+            || refuse "the money schema at ${MONEY_REF} does not match the lock's sha256"
+          FILE_VERSION=$(python3 -I -c 'import sys, xml.etree.ElementTree as E; print(E.parse(sys.argv[1]).getroot().get("version"))' "${RUNNER_TEMP}/money-schema.xml")
+          [ "${FILE_VERSION}" = "${MONEY_VERSION}" ] || refuse "the pinned money schema is version ${FILE_VERSION}, the lock says ${MONEY_VERSION}"
+          {
+            echo "sha=${SHA}"
+            echo "short_sha=$(git rev-parse --short "${SHA}")"
+            echo "ref=${REF}"
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "channel=${CHANNEL}"
+            echo "arches=${ARCHES}"
+            echo "s3=${S3}"
+            echo "package=${PACKAGE}"
+            echo "push_ghcr=${PUSH_GHCR}"
+            echo "release=${RELEASE}"
+            echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "money_version=${MONEY_VERSION}"
+            echo "money_ref=${MONEY_REF}"
+            echo "money_sha256=${MONEY_SHA256}"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [resolve]
+    # One run at a time per destination, the next one queues; a branch run and a tag run never cancel each other, each
     # publishes its own prefix. The pointer move below still refuses to go backwards, because a displaced or retried run
-    # can arrive late.
+    # can arrive late. A dispatch queues per sha, so two dispatches never displace each other.
     concurrency:
-      group: publish-${{ github.repository }}
+      group: publish-${{ github.repository }}-${{ github.event_name == 'push' && 'push' || needs.resolve.outputs.sha }}-${{ matrix.arch }}
       cancel-in-progress: false
-    # Native arm64: the box is an aarch64 m7g. No cross-compile, no qemu: the binaries are built, tested and started on
-    # the architecture they will run on.
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      # The arm64 leg carries the S3 publish; an amd64 failure must not cancel it.
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.resolve.outputs.arches) }}
+    # Native runners: no cross-compile, no qemu. The binaries are built, tested and started on the architecture they
+    # will run on (the demo box is arm64).
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -50,8 +180,24 @@ jobs:
       # Aeron 1.54.3 (inside the cluster-tools package) and this repository's cmake_minimum_required need cmake >= 3.30;
       # ubuntu 24.04's apt ships 3.28. The same pinned Kitware tarball the cluster-tools publish job installs.
       CMAKE_VERSION: 3.31.6
+      # The commit this run builds: the pushed one, or the one a dispatch resolved. Never GITHUB_SHA, which on a
+      # dispatch is the tip of the branch the workflow ran from.
+      SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+      ARCH: ${{ matrix.arch }}
+      # The dynamic loader as ldd prints it on this architecture
+      LOADER_RE: ${{ matrix.arch == 'arm64' && '(/lib/)?ld-linux-aarch64\.so' || '(/lib64/)?ld-linux-x86-64\.so' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      # The packaging scripts come from the workflow's own commit: a dispatch may build an older main commit.
+      - name: Check out the packaging scripts
+        if: needs.resolve.outputs.package == 'true'
+        uses: actions/checkout@v7
+        with:
+          path: .ci
+          sparse-checkout: .github/scripts
 
       # SBE codegen of the pinned cluster-tools package is java (sbe-tool and agrona, fetched and verified by the lock).
       - name: Set up Java 21
@@ -81,7 +227,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ct-prefix
-          key: cluster-tools-${{ runner.os }}-arm64-${{ hashFiles('dependencies.lock', 'scripts/build-cluster-tools.sh', 'scripts/fetch-cluster-tools.sh') }}
+          key: cluster-tools-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('dependencies.lock', 'scripts/build-cluster-tools.sh', 'scripts/fetch-cluster-tools.sh') }}
 
       - name: Fetch and verify cluster-tools by the lock
         # the verified tree also carries the golden corpus the codec tests read (GW_CLUSTER_TOOLS_SOURCE_DIR)
@@ -99,7 +245,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/deps-prefix
-          key: gateway-deps-${{ runner.os }}-arm64-${{ hashFiles('dependencies.lock', 'scripts/build-deps.sh') }}
+          key: gateway-deps-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('dependencies.lock', 'scripts/build-deps.sh') }}
 
       - name: Build Boost, OpenSSL and libpq from the pinned tarballs
         if: steps.deps-cache.outputs.cache-hit != 'true'
@@ -138,7 +284,7 @@ jobs:
         run: >-
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/ct-prefix"
           -DGW_TEST_BUILDS=ON -DGW_PG_TESTS=ON -DGW_CLUSTER_TOOLS_SOURCE_DIR="${CT_SOURCE_DIR}"
-          -DGW_DEPS_PREFIX="${RUNNER_TEMP}/deps-prefix" -DGW_BUILD_SOURCE_SHA="${GITHUB_SHA}"
+          -DGW_DEPS_PREFIX="${RUNNER_TEMP}/deps-prefix" -DGW_BUILD_SOURCE_SHA="${SOURCE_SHA}"
           -DGW_VERSION="${GW_VERSION_STRING}"
 
       - name: Build
@@ -164,7 +310,7 @@ jobs:
           ls -la dist/
 
       # Prove the shipped set is self-sufficient BEFORE it is uploaded. Every dynamic dependency must resolve to a
-      # library a stock ubuntu 24.04 arm64 install already has: the runner has -dev packages the box does not, so an
+      # library a stock ubuntu 24.04 install of this architecture already has: the runner has -dev packages the box does not, so an
       # allowlist, not just "ldd found everything here". libuuid.so.1 (Aeron's driver) is package libuuid1, priority
       # required in ubuntu 24.04.
       - name: Verify the set runs on a bare box
@@ -179,7 +325,7 @@ jobs:
             fi
             # Anchored on the .so suffix so libc cannot admit libcrypto; the loader is matched by its absolute path too
             BAD=$(ldd "$f" | awk '{print $1}' | grep -vE \
-              '^(linux-vdso\.so|(/lib/)?ld-linux-aarch64\.so|libc\.so|libm\.so|libpthread\.so|libdl\.so|librt\.so|libstdc\+\+\.so|libgcc_s\.so|libuuid\.so)' \
+              "^(linux-vdso\.so|${LOADER_RE}|libc\.so|libm\.so|libpthread\.so|libdl\.so|librt\.so|libstdc\+\+\.so|libgcc_s\.so|libuuid\.so)" \
               || true)
             if [ -n "$BAD" ]; then
               echo "::error::$f depends on libraries a bare box does not have: $BAD"
@@ -197,8 +343,8 @@ jobs:
             esac
             env -i "./$f" --version > "$f.version"
             cat "$f.version"
-            grep -q " source ${GITHUB_SHA} " "$f.version" \
-              || { echo "::error::$f --version does not report ${GITHUB_SHA}"; exit 1; }
+            grep -q " source ${SOURCE_SHA} " "$f.version" \
+              || { echo "::error::$f --version does not report ${SOURCE_SHA}"; exit 1; }
             rc=0
             env -i timeout 10 "./$f" > "$f.smoke" 2>&1 || rc=$?
             [ "$rc" -eq 78 ] || { cat "$f.smoke"; echo "::error::$f without env exited $rc, expected 78"; exit 1; }
@@ -207,7 +353,33 @@ jobs:
           rm -f ./*.version ./*.smoke
           echo "bare-box closure and start smoke verified"
 
+      # The package for GHCR and the GitHub Release: the same stripped, verified files, named <file>-linux-<arch> so both
+      # architectures of a release sit side by side, with the commit each binary reported when this job ran it.
+      - name: Stage the package
+        if: needs.resolve.outputs.package == 'true'
+        run: |
+          set -euo pipefail
+          REPORTED=()
+          for f in ${BINARIES}; do
+            R=$(env -i "dist/$f" --version | sed -n 's/.* source \([0-9a-f]\{40\}\) .*/\1/p')
+            [ "${R}" = "${SOURCE_SHA}" ] || { echo "::error::$f reports '${R}', not ${SOURCE_SHA}"; exit 1; }
+            REPORTED+=(--reported "$f=$R")
+          done
+          python3 -I .ci/.github/scripts/package.py stage --dist dist --out package --files "${BINARIES}" \
+            --goarch "${ARCH}" "${REPORTED[@]}"
+
+      - name: Hand the package to the publishing jobs
+        if: needs.resolve.outputs.package == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.arch }}
+          path: package/
+          if-no-files-found: error
+          retention-days: 7
+
+      # The S3 publish: arm64 only, on a push only, exactly as before.
       - name: Configure AWS credentials
+        if: needs.resolve.outputs.s3 == 'true' && matrix.arch == 'arm64'
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: arn:aws:iam::675715936685:role/openexch-ci-artifact-publisher
@@ -218,6 +390,7 @@ jobs:
       # file, the architecture (goos/goarch: the console checks them before it installs) and the commit the binary
       # reported when this job ran it (reportedSha: the release cut's arm64 sibling compares it with the cut).
       - name: Publish
+        if: needs.resolve.outputs.s3 == 'true' && matrix.arch == 'arm64'
         env:
           DEST: ${{ steps.dest.outputs.prefix }}
           TAG: ${{ steps.dest.outputs.tag }}
@@ -260,6 +433,7 @@ jobs:
       # A publish step that cannot tell "uploaded" from "did nothing" is a step that says yes. Read every file back and
       # compare bytes, the manifest included.
       - name: Verify the uploads landed
+        if: needs.resolve.outputs.s3 == 'true' && matrix.arch == 'arm64'
         env:
           DEST: ${{ steps.dest.outputs.prefix }}
         run: |
@@ -278,7 +452,7 @@ jobs:
       # that is not fully there. Releases have NO pointer: the newest release is computed by listing the prefixes,
       # because two tags' runs can finish out of order.
       - name: Move the latest pointer
-        if: steps.dest.outputs.release == 'false'
+        if: needs.resolve.outputs.s3 == 'true' && matrix.arch == 'arm64' && steps.dest.outputs.release == 'false'
         env:
           BUILT_AT: ${{ steps.dest.outputs.builtAt }}
         run: |
@@ -302,6 +476,199 @@ jobs:
             --content-type text/plain --no-progress
 
       - name: Say what was published
+        if: needs.resolve.outputs.s3 == 'true' && matrix.arch == 'arm64'
         env:
           DEST: ${{ steps.dest.outputs.prefix }}
         run: echo "published s3://${BUCKET}/${DEST}"
+
+  # One manifest for the whole package (every architecture), written once and handed to GHCR and the GitHub Release, so
+  # both carry the same bytes. Then the package goes through a local OCI layout and back: push, pull, every file checked
+  # against the manifest. That proves the packaging on every run, a dry run included, without touching a registry.
+  #
+  # It depends on the build and test gate only, never on the S3 upload: a build leg hands its package over right after
+  # its gates, before any S3 step, so it runs whatever S3 did, and the manifest step refuses unless every required
+  # architecture's package is there (a leg whose gate failed hands nothing over).
+  package:
+    needs: [resolve, publish]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.package == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      COMPONENT: gateway
+      SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Collect the staged architectures
+        uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          path: pkg
+          merge-multiple: true
+
+      - name: Install oras
+        run: .github/scripts/install-oras.sh "${RUNNER_TEMP}/oras"
+
+      - name: Write manifest.json
+        env:
+          ARCHES: ${{ needs.resolve.outputs.arches }}
+          SHORT_SHA: ${{ needs.resolve.outputs.short_sha }}
+          REF: ${{ needs.resolve.outputs.ref }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          CHANNEL: ${{ needs.resolve.outputs.channel }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          BUILT_AT: ${{ needs.resolve.outputs.built_at }}
+          MONEY_VERSION: ${{ needs.resolve.outputs.money_version }}
+          MONEY_REF: ${{ needs.resolve.outputs.money_ref }}
+          MONEY_SHA256: ${{ needs.resolve.outputs.money_sha256 }}
+        run: |
+          set -euo pipefail
+          ARCH_ARGS=()
+          for a in $(jq -r '.[]' <<<"${ARCHES}"); do ARCH_ARGS+=(--arch "$a"); done
+          python3 -I .github/scripts/package.py manifest --pkg pkg "${ARCH_ARGS[@]}" \
+            --repo "${COMPONENT}" --sha "${SOURCE_SHA}" --short-sha "${SHORT_SHA}" --ref "${REF}" --tag "${TAG}" \
+            --channel "${CHANNEL}" --version "${VERSION}" --built-at "${BUILT_AT}" --run-id "${GITHUB_RUN_ID}" \
+            --money-version "${MONEY_VERSION}" --money-ref "${MONEY_REF}" --money-sha256 "${MONEY_SHA256}"
+          python3 -I .github/scripts/package.py sums pkg/files --out SHA256SUMS
+
+      - name: Round-trip through a local OCI layout
+        run: |
+          set -euo pipefail
+          python3 -I .github/scripts/package.py push --layout "${RUNNER_TEMP}/layout" --tag "${SOURCE_SHA}" --dir pkg/files
+          python3 -I .github/scripts/package.py pull --layout "${RUNNER_TEMP}/layout" --tag "${SOURCE_SHA}" \
+            --out "${RUNNER_TEMP}/layout-pulled" --expect-manifest pkg/files/manifest.json
+
+      - name: Hand the package on
+        uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: |
+            pkg/files/
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+
+  # GHCR: a dispatched edge build or a release. One OCI manifest, so the tag exists only when every layer is in. A sha is
+  # published once: a tag that already exists is left as it is (a re-dispatch, or a release of a commit already on the
+  # edge channel) and only verified. Then the package is pulled back with NO credentials and every file checked against
+  # its manifest: that is the proof the package is public and whole.
+  ghcr:
+    needs: [resolve, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.resolve.outputs.push_ghcr == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REPOSITORY: ghcr.io/openexch/gateway-package
+      SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: dl
+
+      - name: Install oras
+        run: .github/scripts/install-oras.sh "${RUNNER_TEMP}/oras"
+
+      - name: Push to GHCR
+        id: push
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          AUTH="${RUNNER_TEMP}/ghcr-auth.json"
+          printf '%s' "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin --registry-config "${AUTH}"
+          STATE=$(python3 -I .github/scripts/package.py exists --repository "${REPOSITORY}" --registry-config "${AUTH}" --tag "${SOURCE_SHA}")
+          if [ "${STATE}" = "present" ]; then
+            echo "::notice::${REPOSITORY}:${SOURCE_SHA} is already published; a sha is published once, leaving it as it is"
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+          else
+            python3 -I .github/scripts/package.py push --repository "${REPOSITORY}" --registry-config "${AUTH}" \
+              --tag "${SOURCE_SHA}" --dir dl/pkg/files
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          fi
+          rm -f "${AUTH}"
+
+      - name: Pull it back anonymously and verify every file
+        env:
+          PUSHED: ${{ steps.push.outputs.pushed }}
+        run: |
+          set -euo pipefail
+          ANON="${RUNNER_TEMP}/anonymous.json"
+          echo '{}' > "${ANON}"
+          EXPECT=()
+          [ "${PUSHED}" = "true" ] && EXPECT=(--expect-manifest dl/pkg/files/manifest.json)
+          python3 -I .github/scripts/package.py pull --repository "${REPOSITORY}" --registry-config "${ANON}" \
+            --tag "${SOURCE_SHA}" --out "${RUNNER_TEMP}/pulled" "${EXPECT[@]}" || {
+            echo "::error::anonymous pull of ${REPOSITORY}:${SOURCE_SHA} failed. If it was refused (denied/unauthorized), the package is private or not linked to openexch/gateway: an org owner sets Package settings > Change visibility > Public and links it to the repository"
+            exit 1
+          }
+          echo "published ${REPOSITORY}:${SOURCE_SHA}"
+
+  # The GitHub Release of a v* tag: every file and SHA256SUMS, then manifest.json LAST (a release without it is an
+  # upload in progress, which the console refuses). Then every asset is downloaded with no token and checked.
+  release:
+    needs: [resolve, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.resolve.outputs.release == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: dl
+
+      - name: Create the release and upload, manifest.json last
+        run: |
+          set -euo pipefail
+          python3 -I .github/scripts/package.py verify dl/pkg/files --sums dl/SHA256SUMS
+          if OUT=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" 2>&1); then
+            echo "::error::a release for ${TAG} already exists; a release is published once (delete an incomplete one by hand)"
+            exit 1
+          elif ! grep -q 'HTTP 404' <<<"${OUT}"; then
+            echo "::error::cannot tell whether a release for ${TAG} exists: ${OUT}"
+            exit 1
+          fi
+          gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --verify-tag --title "${TAG}" \
+            --notes "Built from ${SOURCE_SHA} for linux/amd64 and linux/arm64. manifest.json lists every file with its sha256, size and architecture; SHA256SUMS carries the same checksums."
+          FILES=$(jq -r '.artifacts[].name' dl/pkg/files/manifest.json)
+          for f in ${FILES}; do
+            gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" "dl/pkg/files/$f"
+          done
+          gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" dl/SHA256SUMS
+          gh release upload "${TAG}" --repo "${GITHUB_REPOSITORY}" dl/pkg/files/manifest.json
+
+      - name: Download every asset anonymously and verify
+        run: |
+          set -euo pipefail
+          D="${RUNNER_TEMP}/release-pulled"
+          mkdir -p "$D"
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          curl -sfL --retry 3 -o "$D/manifest.json" "${BASE}/manifest.json"
+          curl -sfL --retry 3 -o "${RUNNER_TEMP}/SHA256SUMS" "${BASE}/SHA256SUMS"
+          cmp "$D/manifest.json" dl/pkg/files/manifest.json
+          for f in $(jq -r '.artifacts[].name' "$D/manifest.json"); do
+            curl -sfL --retry 3 -o "$D/$f" "${BASE}/$f"
+          done
+          python3 -I .github/scripts/package.py verify "$D" --sums "${RUNNER_TEMP}/SHA256SUMS"
+          echo "released ${TAG}: every asset verified without a token"
