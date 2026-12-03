@@ -1,7 +1,7 @@
 // The core session wrapper (CoreSession.h) over the cluster-tools FakeTransport with a scripted core (SessionRig.h):
 // the offer table, registered means acked, re-offer after a new leader, ack loss with the same key, the 504 and the
-// late reply, the query budget, the config cache, the readiness conditions it feeds, the exact-version gate in front of
-// the registrar, and the UNREGISTERED_SESSION path.
+// late reply, the query budget, nothing offered in its deadline cycle, the config cache, the readiness conditions it
+// feeds, the exact-version gate in front of the registrar, and the UNREGISTERED_SESSION path.
 //
 // Each rule has a test-only control build (GW_NC_*, tests/CMakeLists.txt) that switches it off; the case must then fail
 // with the text named there. Random reply delays are seeded by GW_SESSION_SEED (default 1) and printed.
@@ -541,6 +541,164 @@ TEST(session_query_past_its_deadline_is_never_offered)
     }
     CHECK(overloaded > 0);
     CHECK(0 == rig.session.counters().outcomeUnknown);
+}
+
+// ---- the deadline cycle: nothing is offered in it (the rig ticks 1 ms a cycle; a request submitted between cycles
+// meets its deadline in cycle requestTimeoutMs). Each scenario makes the request offerable exactly in its deadline
+// cycle, and one cycle before as the counter-check that the scenario reaches the boundary.
+
+namespace {
+
+struct DeadlineRun
+{
+    std::vector<std::int64_t> offerCycles; // the cycle (after the submit) of each frame the core saw
+    std::int64_t endCycle = -1;
+    gs::Outcome outcome;
+    bool ended = false;
+};
+
+// runs `total` cycles after a submit; `before(k)` runs ahead of cycle k
+template<typename Hook>
+DeadlineRun runAround(Rig &rig, std::uint64_t ticket, std::uint16_t templateId, int total, Hook before)
+{
+    DeadlineRun run;
+    const std::size_t framesBefore = rig.frames(templateId).size();
+    for (int k = 1; k <= total; ++k)
+    {
+        before(k);
+        rig.cycle(1);
+        while (rig.frames(templateId).size() - framesBefore > run.offerCycles.size())
+        {
+            run.offerCycles.push_back(k);
+        }
+        if (!run.ended && nullptr != rig.outcomeOf(ticket))
+        {
+            run.ended = true;
+            run.endCycle = k;
+            run.outcome = *rig.outcomeOf(ticket);
+        }
+    }
+    return run;
+}
+
+// the deadline-cycle rule: no frame in or after cycle `deadline`, the request ended by then, offers as the core saw
+void checkDeadlineCycle(const DeadlineRun &run, int deadline, const std::string &what)
+{
+    for (const std::int64_t c : run.offerCycles)
+    {
+        CHECK_MSG(c < deadline, "offered in its deadline cycle: " + what + " (cycle " + std::to_string(c) + ")");
+    }
+    CHECK_MSG(run.ended && run.endCycle <= deadline, "not ended in its deadline cycle: " + what);
+    CHECK_MSG(!run.ended || run.outcome.offers == run.offerCycles.size(), "offers differ from the frames: " + what);
+}
+
+void ackRegistration(Rig &rig)
+{
+    rig.pushNow(rig.adminAck(rig.session.registrar().correlationId(), money::AdminResult::ACCEPTED));
+}
+
+} // namespace
+
+TEST(session_nothing_offered_in_its_deadline_cycle)
+{
+    const int T = 400;
+
+    // a query waiting for its token: the timeout is swept so that the token comes before, in and after the deadline
+    // cycle (one token a second, the config read takes the burst of one)
+    int offered = 0;
+    int overloaded = 0;
+    for (int timeout = 960; timeout <= 1040; ++timeout)
+    {
+        gs::SessionSettings settings = sessionSettings();
+        settings.queryRateCount = 1;
+        settings.queryRatePeriodMs = 1000;
+        settings.queryBurst = 1;
+        settings.requestTimeoutMs = timeout;
+        Rig rig(settings);
+        rig.connect();
+        const gs::SubmitResult r = rig.session.submit(gs::Command{ wire::RequestUserBalances{ 0, 1001 } });
+        CHECK(r.accepted);
+        const DeadlineRun run = runAround(rig, r.ticket, 55, timeout + 20, [](int) {});
+        checkDeadlineCycle(run, timeout, "a query that waited for its token, timeout " + std::to_string(timeout));
+        if (run.ended && run.offerCycles.empty())
+        {
+            CHECK_MSG(gs::OutcomeKind::OVERLOADED == run.outcome.kind && run.endCycle == timeout,
+                std::string("a query never offered ended ") + gs::nameOf(run.outcome.kind));
+            overloaded++;
+        }
+        else if (run.ended)
+        {
+            offered++;
+        }
+    }
+    CHECK_MSG(offered > 0 && overloaded > 0, "the token sweep did not cross the deadline cycle");
+
+    // a command never offered (no registered session); the registration ack lands in cycle k
+    for (int k = T - 1; k <= T; ++k)
+    {
+        gs::SessionSettings settings = sessionSettings();
+        settings.requestTimeoutMs = T;
+        Rig rig(settings);
+        rig.connect();
+        rig.answerRegistrations = false;
+        rig.newLeader(1);
+        rig.cycle(2);
+        CHECK(!rig.session.registrar().isRegistered());
+        const std::uint64_t t = submitCreate(rig, 900 + k);
+        const DeadlineRun run = runAround(rig, t, 50, T + 20, [&](int c) {
+            if (c == k)
+            {
+                ackRegistration(rig);
+            }
+        });
+        const std::string what = "a never-offered create registered in cycle " + std::to_string(k);
+        checkDeadlineCycle(run, T, what);
+        if (k < T)
+        {
+            CHECK_MSG(1 == run.offerCycles.size() && k == run.offerCycles[0], "not offered in its registration cycle: " + what);
+        }
+        else
+        {
+            CHECK_MSG(run.ended && gs::OutcomeKind::CORE_UNAVAILABLE == run.outcome.kind, "not CORE_UNAVAILABLE: " + what);
+        }
+    }
+
+    // a command offered once to the old leader, unanswered, requeued by a new leader whose registration ack lands in
+    // cycle k
+    for (int k = T - 1; k <= T; ++k)
+    {
+        gs::SessionSettings settings = sessionSettings();
+        settings.requestTimeoutMs = T;
+        Rig rig(settings);
+        rig.connect();
+        rig.muted = true;
+        const std::uint64_t t = submitCreate(rig, 950 + k);
+        const DeadlineRun run = runAround(rig, t, 50, T + 20, [&](int c) {
+            if (3 == c)
+            {
+                rig.dropHeld();
+                rig.muted = false;
+                rig.answerRegistrations = false;
+                rig.newLeader(1);
+            }
+            if (c == k)
+            {
+                ackRegistration(rig);
+            }
+        });
+        const std::string what = "a create requeued by a new leader, registered in cycle " + std::to_string(k);
+        checkDeadlineCycle(run, T, what);
+        CHECK_MSG(!run.offerCycles.empty() && 1 == run.offerCycles[0], "the first offer was not in cycle 1: " + what);
+        if (k < T)
+        {
+            CHECK_MSG(2 == run.offerCycles.size() && k == run.offerCycles[1], "not offered again in its registration cycle: " + what);
+        }
+        else
+        {
+            CHECK_MSG(run.ended && gs::OutcomeKind::OUTCOME_UNKNOWN == run.outcome.kind && 1 == run.outcome.offers,
+                "not OUTCOME_UNKNOWN with its one offer: " + what);
+        }
+    }
 }
 
 // ---- config cache
