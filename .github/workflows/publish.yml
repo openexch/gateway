@@ -124,7 +124,8 @@ jobs:
           [[ "${MONEY_REF}" =~ ^[0-9a-f]{40}$ ]] || refuse "dependencies.lock money_schema_ref '${MONEY_REF}' is not a full sha"
           [[ "${MONEY_SHA256}" =~ ^[0-9a-f]{64}$ ]] || refuse "dependencies.lock money_schema_sha256 is not a sha256"
           [[ "${MONEY_VERSION}" =~ ^[1-9][0-9]*$ ]] || refuse "dependencies.lock money_schema_version '${MONEY_VERSION}' is not a positive integer"
-          curl -sfL --retry 3 -o "${RUNNER_TEMP}/money-schema.xml" \
+          # pinned by sha256 and checked right below: retrying on any error cannot let a wrong file through
+          curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20 -o "${RUNNER_TEMP}/money-schema.xml" \
             "https://raw.githubusercontent.com/${MONEY_REPO}/${MONEY_REF}/${MONEY_PATH}"
           echo "${MONEY_SHA256}  ${RUNNER_TEMP}/money-schema.xml" | sha256sum --check --strict - \
             || refuse "the money schema at ${MONEY_REF} does not match the lock's sha256"
@@ -229,8 +230,25 @@ jobs:
           path: ${{ runner.temp }}/ct-prefix
           key: cluster-tools-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('dependencies.lock', 'scripts/build-cluster-tools.sh', 'scripts/fetch-cluster-tools.sh') }}
 
+      # The downloads behind the cluster-tools package: its source tarball, the inputs its own fetch-deps.sh verifies
+      # (Aeron, sbe-tool, agrona, the feed harness) and the wire schemas. Every file is re-verified against its pinned
+      # sha256 on use. The key follows the package cache's, so whenever the package is rebuilt the previous downloads
+      # are restored (restore-keys), only what changed is fetched, PRUNE_CACHE drops what the lock no longer names, and
+      # the result is saved under the new key.
+      - name: Restore the cluster-tools downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/ct-cache/cluster-tools-*.tar.gz
+            ${{ runner.temp }}/ct-cache/ct-deps
+            ${{ runner.temp }}/ct-cache/schemas-*
+          key: ct-downloads-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('dependencies.lock', 'scripts/build-cluster-tools.sh', 'scripts/fetch-cluster-tools.sh') }}
+          restore-keys: ct-downloads-${{ runner.os }}-${{ matrix.arch }}-
+
       - name: Fetch and verify cluster-tools by the lock
         # the verified tree also carries the golden corpus the codec tests read (GW_CLUSTER_TOOLS_SOURCE_DIR)
+        env:
+          PRUNE_CACHE: 1
         run: |
           set -euo pipefail
           scripts/fetch-cluster-tools.sh "${RUNNER_TEMP}/ct-cache" --verify-only > "${RUNNER_TEMP}/ct-args"
@@ -238,6 +256,8 @@ jobs:
 
       - name: Build and install the pinned cluster-tools package
         if: steps.ct-cache.outputs.cache-hit != 'true'
+        env:
+          PRUNE_CACHE: 1
         run: JOBS="$(nproc)" scripts/build-cluster-tools.sh "${RUNNER_TEMP}/ct-cache" "${RUNNER_TEMP}/ct-prefix"
 
       - name: Restore the Boost, OpenSSL and libpq prefix built from the lock
@@ -247,8 +267,21 @@ jobs:
           path: ${{ runner.temp }}/deps-prefix
           key: gateway-deps-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('dependencies.lock', 'scripts/build-deps.sh') }}
 
+      # The tarballs behind that prefix, restored only when it is rebuilt. Each is re-verified against its pinned sha256
+      # on use; a lock change restores the previous tarballs (restore-keys), so only what changed is downloaded, and
+      # PRUNE_CACHE drops the tarballs the lock no longer names before the save.
+      - name: Restore the Boost, OpenSSL and libpq downloads
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/deps-cache
+          key: gateway-downloads-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('dependencies.lock') }}
+          restore-keys: gateway-downloads-${{ runner.os }}-${{ matrix.arch }}-
+
       - name: Build Boost, OpenSSL and libpq from the pinned tarballs
         if: steps.deps-cache.outputs.cache-hit != 'true'
+        env:
+          PRUNE_CACHE: 1
         run: JOBS="$(nproc)" scripts/build-deps.sh "${RUNNER_TEMP}/deps-cache" "${RUNNER_TEMP}/deps-prefix"
 
       # Where this build belongs, and the version string it carries. A branch push is addressed by commit sha and is
@@ -664,11 +697,14 @@ jobs:
           D="${RUNNER_TEMP}/release-pulled"
           mkdir -p "$D"
           BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
-          curl -sfL --retry 3 -o "$D/manifest.json" "${BASE}/manifest.json"
-          curl -sfL --retry 3 -o "${RUNNER_TEMP}/SHA256SUMS" "${BASE}/SHA256SUMS"
+          # every file is compared with what was uploaded (cmp, package.py verify against SHA256SUMS):
+          # retrying on any error, a 404 while the new assets propagate included, cannot hide a wrong file
+          C=(curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20)
+          "${C[@]}" -o "$D/manifest.json" "${BASE}/manifest.json"
+          "${C[@]}" -o "${RUNNER_TEMP}/SHA256SUMS" "${BASE}/SHA256SUMS"
           cmp "$D/manifest.json" dl/pkg/files/manifest.json
           for f in $(jq -r '.artifacts[].name' "$D/manifest.json"); do
-            curl -sfL --retry 3 -o "$D/$f" "${BASE}/$f"
+            "${C[@]}" -o "$D/$f" "${BASE}/$f"
           done
           python3 -I .github/scripts/package.py verify "$D" --sums "${RUNNER_TEMP}/SHA256SUMS"
           echo "released ${TAG}: every asset verified without a token"

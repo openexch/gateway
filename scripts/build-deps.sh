@@ -8,7 +8,9 @@
 # compares the stamp and the installed version headers with the lock and refuses any difference, by name.
 #
 # Usage: scripts/build-deps.sh <cache-dir> <prefix>
-# Env:   JOBS (default nproc), FETCH_OFFLINE=1 (use only tarballs already in <cache-dir>)
+# Env:   JOBS (default nproc), FETCH_OFFLINE=1 (use only tarballs already in <cache-dir>),
+#        PRUNE_CACHE=1 (after the build, delete every other entry of <cache-dir>: CI restores the cache of an older lock
+#        and prunes it, so it never accumulates the tarballs of past pins)
 set -euo pipefail
 
 [ $# -eq 2 ] || { echo "usage: $0 <cache-dir> <prefix>" >&2; exit 64; }
@@ -31,7 +33,10 @@ fetch() {
             echo "FATAL: $file is not in the cache and FETCH_OFFLINE=1" >&2
             exit 1
         fi
-        curl -sSfL --retry 3 -o "$file.part" "$url"
+        # Every file is pinned by sha256 and checked below, so retrying on any error (a 429 or 5xx included) can never
+        # let a wrong file through; it only rides out a short outage.
+        echo "downloading $url" >&2
+        curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20 -o "$file.part" "$url"
         mv "$file.part" "$file"
     fi
     have=$(sha256sum "$file" | cut -d' ' -f1)
@@ -92,5 +97,13 @@ with open(sys.argv[2], "w") as f:
     f.write("\n")
 PY
 rm -rf "$WORK"
+if [ "${PRUNE_CACHE:-0}" = 1 ]; then
+    for entry in "$CACHE"/* "$CACHE"/.[!.]*; do
+        [ -e "$entry" ] || continue
+        case "$entry" in "$BOOST_TGZ" | "$OPENSSL_TGZ" | "$PG_TGZ") continue ;; esac
+        rm -rf "$entry"
+        echo "pruned $(basename "$entry")" >&2
+    done
+fi
 echo "boost $BOOST_V, openssl $OPENSSL_V, libpq $PG_V installed to $PREFIX" >&2
 echo "-DGW_DEPS_PREFIX=$PREFIX"

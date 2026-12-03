@@ -40,7 +40,8 @@ MONEY_REF=$(read_ct money_schema_ref)
 MONEY_PATH=$(read_ct money_schema_path)
 MONEY_SHA=$(read_ct money_schema_sha256)
 MONEY_ID=$(read_ct money_schema_id)
-curl -sfL --retry 3 "https://raw.githubusercontent.com/$MONEY_REPO/$MONEY_REF/$MONEY_PATH" -o "$WORK/money.xml"
+# pinned by sha256 and checked right below: retrying on any error cannot let a wrong file through
+curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20 "https://raw.githubusercontent.com/$MONEY_REPO/$MONEY_REF/$MONEY_PATH" -o "$WORK/money.xml"
 GOT=$(sha256sum "$WORK/money.xml" | cut -d' ' -f1)
 [ "$GOT" = "$MONEY_SHA" ] || { echo "FATAL: money schema at $MONEY_REF is $GOT, cluster-tools $REF pins $MONEY_SHA" >&2; exit 1; }
 MONEY_VERSION=$(python3 -I -c '
