@@ -23,6 +23,9 @@
 #      CT_ARTIFACT_BASE_URL  where the feed harness jar is downloaded from (default: the releases of the core repository
 #                      this lock names as money_schema_repo, https://github.com/<money_schema_repo>)
 #      CT_FEED_HARNESS_JAR   a local harness jar, accepted only when its sha256 is the one the tree's lock pins
+#      PRUNE_CACHE=1   delete what an older lock left in <cache-dir>: the tarball, tree and schemas of any other
+#                      cluster-tools ref and, unless --verify-only, every file of ct-deps the tree's fetch-deps.sh did not
+#                      name (CI restores the cache of an older lock and prunes it, so it never accumulates past pins)
 set -euo pipefail
 
 usage() { echo "usage: $0 <cache-dir> [--verify-only]" >&2; exit 64; }
@@ -50,7 +53,10 @@ fetch_verified() { # url expected-sha256 destination
             echo "FATAL: $dest missing and FETCH_OFFLINE=1" >&2
             exit 1
         fi
-        curl -sfL --retry 3 "$url" -o "$dest.tmp"
+        # Every file is pinned by sha256 and checked below, so retrying on any error (a 429 or 5xx included) can never
+        # let a wrong file through; it only rides out a short outage.
+        echo "downloading $url" >&2
+        curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20 "$url" -o "$dest.tmp"
         mv "$dest.tmp" "$dest"
     fi
     local got
@@ -111,6 +117,20 @@ if [ "$(lockOf "$CT_LOCK" money_schema_id)" != "$(lock money_schema_id)" ]; then
 fi
 echo "verified cluster-tools $REF (money schema $MONEY_REF $MONEY_SHA)" >&2
 
+prune() { # path: delete it and say so
+    rm -rf "$1"
+    echo "pruned ${1#"$CACHE"/}" >&2
+}
+if [ "${PRUNE_CACHE:-0}" = "1" ]; then
+    for entry in "$CACHE"/cluster-tools-* "$CACHE"/schemas-* "$CACHE"/.extract-*; do
+        [ -e "$entry" ] || continue
+        case "$(basename "$entry")" in
+            "cluster-tools-$REF" | "cluster-tools-$REF.tar.gz" | "schemas-$REF") ;;
+            *) prune "$entry" ;;
+        esac
+    done
+fi
+
 echo "-DCLUSTER_TOOLS_SOURCE_DIR=$SRC"
 echo "-DCT_BUILD_SOURCE_SHA=$REF"
 if [ "$VERIFY_ONLY" = "1" ]; then
@@ -118,8 +138,17 @@ if [ "$VERIFY_ONLY" = "1" ]; then
 fi
 
 # 3. the tree's own third-party inputs (its script verifies them against its lock), then the wire schemas
-CT_ARTIFACT_BASE_URL=${CT_ARTIFACT_BASE_URL:-https://github.com/$(lock money_schema_repo)} \
-    bash "$SRC/scripts/fetch-deps.sh" "$CACHE/ct-deps" --harness
+CT_DEPS_ARGS=$(CT_ARTIFACT_BASE_URL=${CT_ARTIFACT_BASE_URL:-https://github.com/$(lock money_schema_repo)} \
+    bash "$SRC/scripts/fetch-deps.sh" "$CACHE/ct-deps" --harness)
+printf '%s\n' "$CT_DEPS_ARGS"
+if [ "${PRUNE_CACHE:-0}" = "1" ]; then
+    # keep the files the tree's fetch-deps.sh named (-DAERON_TARBALL=<file>, -DSBE_CLASSPATH=<jar>:<jar>, ...)
+    CT_DEPS_KEEP=$(printf '%s\n' "$CT_DEPS_ARGS" | sed 's/^-D[A-Z_]*=//' | tr ':' '\n')
+    for entry in "$CACHE/ct-deps"/* "$CACHE/ct-deps"/.[!.]*; do
+        [ -e "$entry" ] || continue
+        printf '%s\n' "$CT_DEPS_KEEP" | grep -qxF -- "$entry" || prune "$entry"
+    done
+fi
 
 raw() { # repo ref path
     echo "https://raw.githubusercontent.com/$1/$2/$3"
