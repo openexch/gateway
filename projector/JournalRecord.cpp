@@ -28,7 +28,7 @@ constexpr std::size_t OFF_CUM_QUOTE = 216;
 constexpr std::size_t OFF_REPLACE_HIGH = 224;
 constexpr std::size_t OFF_REPLACE_LOW = 232;
 
-// The OrderEvent block (money schema 11) the record is rebuilt into: eventSeq at 0, logPosition at 8, orderId ..
+// The OrderEvent block (money schema 12) the record is rebuilt into: eventSeq at 0, logPosition at 8, orderId ..
 // meReason from 16 (the 151 middle bytes), then liquidity, cumQuoteQty and the replace id.
 constexpr std::size_t EVENT_BODY_OFFSET = 16;
 static_assert(money::OrderEvent::eventSeqEncodingOffset() == 0);

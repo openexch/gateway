@@ -54,7 +54,7 @@
 //
 // Queries (53, 54, 55, 56) take a token of the session's query bucket (queryRateCount per queryRatePeriodMs, burst
 // queryBurst) before their offer and wait for one in submission order; commands never wait behind a query.
-// RequestOrderSnapshot replies (106, money schema 11) carry the request's correlation id, like the OrderSnapshotEnd: every
+// RequestOrderSnapshot replies (106, money schema 12) carry the request's correlation id, like the OrderSnapshotEnd: every
 // batch and its entries go to the request that id names, and only from the leadership term it was offered in; a batch
 // for an id the table no longer holds (a query that timed out) is dropped and counted as a late reply, never added to
 // another query. A requeued request takes no frame until it is offered again (its old offer's late frames are dropped),
