@@ -64,7 +64,6 @@ jobs:
       release: ${{ steps.r.outputs.release }}
       built_at: ${{ steps.r.outputs.built_at }}
       money_version: ${{ steps.r.outputs.money_version }}
-      money_ref: ${{ steps.r.outputs.money_ref }}
       money_sha256: ${{ steps.r.outputs.money_sha256 }}
     steps:
       - uses: actions/checkout@v7
@@ -114,21 +113,17 @@ jobs:
             *) refuse "unexpected event ${EVENT}" ;;
           esac
           [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]] || refuse "resolved sha '${SHA}' is not a full sha"
-          # The money schema this build speaks: the pin in dependencies.lock at the built commit. The schema file is fetched
-          # at the pinned core commit and must match the lock's sha256 (the field the console's gate compares) and version.
-          LOCK=$(git show "${SHA}:dependencies.lock")
-          lock() { python3 -I -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1" <<<"$LOCK"; }
-          MONEY_REPO=$(lock money_schema_repo); MONEY_REF=$(lock money_schema_ref); MONEY_PATH=$(lock money_schema_path)
-          MONEY_SHA256=$(lock money_schema_sha256); MONEY_VERSION=$(lock money_schema_version)
+          # The money schema this build speaks: the pin in dependencies.lock at the built commit, by content (blob id and
+          # sha256, the field the console's gate compares). The file is read from core main's history
+          # (scripts/fetch-money-schema.sh) and its version must be the lock's.
+          git show "${SHA}:dependencies.lock" > "${RUNNER_TEMP}/built.lock"
+          lock() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "${RUNNER_TEMP}/built.lock" "$1"; }
+          MONEY_REPO=$(lock money_schema_repo); MONEY_SHA256=$(lock money_schema_sha256); MONEY_VERSION=$(lock money_schema_version)
           [ "${MONEY_REPO}" = "openexch/core" ] || refuse "dependencies.lock money_schema_repo is '${MONEY_REPO}'"
-          [[ "${MONEY_REF}" =~ ^[0-9a-f]{40}$ ]] || refuse "dependencies.lock money_schema_ref '${MONEY_REF}' is not a full sha"
-          [[ "${MONEY_SHA256}" =~ ^[0-9a-f]{64}$ ]] || refuse "dependencies.lock money_schema_sha256 is not a sha256"
           [[ "${MONEY_VERSION}" =~ ^[1-9][0-9]*$ ]] || refuse "dependencies.lock money_schema_version '${MONEY_VERSION}' is not a positive integer"
-          # pinned by sha256 and checked right below: retrying on any error cannot let a wrong file through
-          curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20 -o "${RUNNER_TEMP}/money-schema.xml" \
-            "https://raw.githubusercontent.com/${MONEY_REPO}/${MONEY_REF}/${MONEY_PATH}"
-          echo "${MONEY_SHA256}  ${RUNNER_TEMP}/money-schema.xml" | sha256sum --check --strict - \
-            || refuse "the money schema at ${MONEY_REF} does not match the lock's sha256"
+          git clone --quiet --filter=blob:none --no-checkout "https://github.com/${MONEY_REPO}.git" "${RUNNER_TEMP}/core-main"
+          scripts/fetch-money-schema.sh "${RUNNER_TEMP}/core-main" "${RUNNER_TEMP}/money-schema.xml" "${RUNNER_TEMP}/built.lock" \
+            || refuse "the money schema dependencies.lock pins is not on core main with its sha256"
           FILE_VERSION=$(python3 -I -c 'import sys, xml.etree.ElementTree as E; print(E.parse(sys.argv[1]).getroot().get("version"))' "${RUNNER_TEMP}/money-schema.xml")
           [ "${FILE_VERSION}" = "${MONEY_VERSION}" ] || refuse "the pinned money schema is version ${FILE_VERSION}, the lock says ${MONEY_VERSION}"
           {
@@ -145,7 +140,6 @@ jobs:
             echo "release=${RELEASE}"
             echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "money_version=${MONEY_VERSION}"
-            echo "money_ref=${MONEY_REF}"
             echo "money_sha256=${MONEY_SHA256}"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -556,7 +550,6 @@ jobs:
           VERSION: ${{ needs.resolve.outputs.version }}
           BUILT_AT: ${{ needs.resolve.outputs.built_at }}
           MONEY_VERSION: ${{ needs.resolve.outputs.money_version }}
-          MONEY_REF: ${{ needs.resolve.outputs.money_ref }}
           MONEY_SHA256: ${{ needs.resolve.outputs.money_sha256 }}
         run: |
           set -euo pipefail
@@ -565,7 +558,7 @@ jobs:
           python3 -I .github/scripts/package.py manifest --pkg pkg "${ARCH_ARGS[@]}" \
             --repo "${COMPONENT}" --sha "${SOURCE_SHA}" --short-sha "${SHORT_SHA}" --ref "${REF}" --tag "${TAG}" \
             --channel "${CHANNEL}" --version "${VERSION}" --built-at "${BUILT_AT}" --run-id "${GITHUB_RUN_ID}" \
-            --money-version "${MONEY_VERSION}" --money-ref "${MONEY_REF}" --money-sha256 "${MONEY_SHA256}"
+            --money-version "${MONEY_VERSION}" --money-sha256 "${MONEY_SHA256}"
           python3 -I .github/scripts/package.py sums pkg/files --out SHA256SUMS
 
       - name: Round-trip through a local OCI layout

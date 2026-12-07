@@ -5,12 +5,13 @@
 #   1. the source tarball of cluster_tools_ref is downloaded (or taken from the cache) and its sha256 must equal
 #      cluster_tools_tarball_sha256; the URL must name the same commit; the tarball must hold exactly one top
 #      directory, cluster-tools-<ref>. A mismatch refuses, names both values and leaves nothing extracted;
-#   2. the money schema pin of the extracted tree's own lock must equal this lock's (one schema for the client
-#      library and for this repository);
+#   2. the money schema pin of the extracted tree's own lock (money_schema_blob and money_schema_sha256, content ids)
+#      must equal this lock's (one schema for the client library and for this repository);
 #   3. (unless --verify-only) the tree's own scripts/fetch-deps.sh fetches and verifies Aeron, sbe-tool, agrona and
 #      the core feed harness jar against the tree's lock (the archive follow library's build, WITH_BRIDGE, refuses to
-#      configure without the harness the tree pins), and the three wire schemas are downloaded at their pinned commits
-#      and verified: the money schema against this lock, the match and ME journal schemas against the tree's lock.
+#      configure without the harness the tree pins), and the three wire schemas are fetched and verified: the money
+#      schema by content from core main's history (scripts/fetch-money-schema.sh, a blob:none clone of core kept in
+#      <cache-dir>/core-main), the match and ME journal schemas at the tree's pinned commits.
 #
 # Usage: scripts/fetch-cluster-tools.sh <cache-dir> [--verify-only]
 # Prints the cmake arguments for the cluster-tools build on stdout, one per line:
@@ -73,12 +74,12 @@ fetch_verified() { # url expected-sha256 destination
 REF=$(lock cluster_tools_ref)
 TARBALL_SHA=$(lock cluster_tools_tarball_sha256)
 TARBALL_URL=$(lock cluster_tools_tarball_url)
-MONEY_REF=$(lock money_schema_ref)
+MONEY_BLOB=$(lock money_schema_blob)
 MONEY_SHA=$(lock money_schema_sha256)
 
 [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || { echo "FATAL: cluster_tools_ref must be a 40-hex commit sha, got '$REF'" >&2; exit 1; }
 [[ "$TARBALL_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "FATAL: cluster_tools_tarball_sha256 must be 64 hex, got '$TARBALL_SHA'" >&2; exit 1; }
-[[ "$MONEY_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "FATAL: money_schema_ref must be a 40-hex commit sha, got '$MONEY_REF'" >&2; exit 1; }
+[[ "$MONEY_BLOB" =~ ^[0-9a-f]{40}$ ]] || { echo "FATAL: money_schema_blob must be a 40-hex git blob id, got '$MONEY_BLOB'" >&2; exit 1; }
 [[ "$MONEY_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "FATAL: money_schema_sha256 must be 64 hex, got '$MONEY_SHA'" >&2; exit 1; }
 case "$TARBALL_URL" in
     *"$REF"*) ;;
@@ -104,18 +105,18 @@ rmdir "$STAGE"
 
 # 2. one money schema for the client library and for this repository
 CT_LOCK="$SRC/dependencies.lock"
-CT_MONEY_REF=$(lockOf "$CT_LOCK" money_schema_ref)
+CT_MONEY_BLOB=$(lockOf "$CT_LOCK" money_schema_blob)
 CT_MONEY_SHA=$(lockOf "$CT_LOCK" money_schema_sha256)
-if [ "$CT_MONEY_REF" != "$MONEY_REF" ] || [ "$CT_MONEY_SHA" != "$MONEY_SHA" ]; then
-    echo "FATAL: cluster-tools $REF pins the money schema at $CT_MONEY_REF ($CT_MONEY_SHA)," >&2
-    echo "  this lock pins $MONEY_REF ($MONEY_SHA): re-pin with scripts/repin-cluster-tools.sh" >&2
+if [ "$CT_MONEY_BLOB" != "$MONEY_BLOB" ] || [ "$CT_MONEY_SHA" != "$MONEY_SHA" ]; then
+    echo "FATAL: cluster-tools $REF pins the money schema blob $CT_MONEY_BLOB ($CT_MONEY_SHA)," >&2
+    echo "  this lock pins $MONEY_BLOB ($MONEY_SHA): re-pin with scripts/repin-cluster-tools.sh" >&2
     exit 1
 fi
 if [ "$(lockOf "$CT_LOCK" money_schema_id)" != "$(lock money_schema_id)" ]; then
     echo "FATAL: money_schema_id differs between this lock and cluster-tools $REF" >&2
     exit 1
 fi
-echo "verified cluster-tools $REF (money schema $MONEY_REF $MONEY_SHA)" >&2
+echo "verified cluster-tools $REF (money schema blob $MONEY_BLOB $MONEY_SHA)" >&2
 
 prune() { # path: delete it and say so
     rm -rf "$1"
@@ -155,8 +156,20 @@ raw() { # repo ref path
 }
 SCHEMAS="$CACHE/schemas-$REF"
 mkdir -p "$SCHEMAS"
-fetch_verified "$(raw "$(lock money_schema_repo)" "$MONEY_REF" "$(lock money_schema_path)")" "$MONEY_SHA" \
-    "$SCHEMAS/money-schema-$MONEY_SHA.xml"
+MONEY_FILE="$SCHEMAS/money-schema-$MONEY_SHA.xml"
+if [ -f "$MONEY_FILE" ] && [ "$(sha256sum "$MONEY_FILE" | cut -d' ' -f1)" = "$MONEY_SHA" ]; then
+    echo "verified $(basename "$MONEY_FILE") $MONEY_SHA (cached)" >&2
+else
+    [ "${FETCH_OFFLINE:-0}" = "1" ] && { echo "FATAL: FETCH_OFFLINE=1 and $MONEY_FILE is not cached" >&2; exit 1; }
+    CORE_MAIN="$CACHE/core-main"
+    if [ -d "$CORE_MAIN/.git" ]; then
+        git -C "$CORE_MAIN" fetch --quiet --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
+    else
+        rm -rf "$CORE_MAIN"
+        git clone --quiet --filter=blob:none --no-checkout "https://github.com/$(lock money_schema_repo).git" "$CORE_MAIN"
+    fi
+    bash "$HERE/scripts/fetch-money-schema.sh" "$CORE_MAIN" "$MONEY_FILE" "$LOCK"
+fi
 MATCH_SHA=$(lockOf "$CT_LOCK" match_schema_sha256)
 fetch_verified "$(raw "$(lockOf "$CT_LOCK" match_schema_repo)" "$(lockOf "$CT_LOCK" match_schema_ref)" \
     "$(lockOf "$CT_LOCK" match_schema_path)")" "$MATCH_SHA" "$SCHEMAS/order-schema-$MATCH_SHA.xml"
