@@ -562,7 +562,7 @@ if(GW_PG_TESTS)
 endif()
 
 # oe-marketdata T0: settings, the book side over the engines' golden egress bytes, the golden output frames
-# (tests/golden/marketdata), the relay's fields, the frame shapes, readiness on the expected set, the admin routes.
+# (tests/golden/marketdata), the frame shapes, readiness on the expected set, the admin routes.
 set(GW_MD_TEST_SOURCES "${PROJECT_SOURCE_DIR}/marketdata/MarketDataSettings.cpp"
     "${PROJECT_SOURCE_DIR}/marketdata/BookCore.cpp" "${PROJECT_SOURCE_DIR}/marketdata/BookFrames.cpp"
     "${PROJECT_SOURCE_DIR}/marketdata/Candles.cpp" "${PROJECT_SOURCE_DIR}/marketdata/TradePath.cpp"
@@ -636,8 +636,8 @@ set(GW_MD_CONTROLS
     "MD_NC_NO_CHAIN_CHECK|md_book_chain_break_marks_stale|book served across a version break"
     "MD_NC_DEFAULT_PUBLIC_BIND|md_settings_required_keys|service started without MD_PUBLIC_BIND"
     "MD_NC_NO_EXPECTED_SET_CHECK|md_expected_set|book served for a market outside the expected set"
-    "MD_NC_MARKETID_STRING|md_relay_fields|relay field has the wrong JSON type: marketId"
-    "MD_NC_NO_BOOK_VERSION|md_relay_fields|relay reads book version 0"
+    "MD_NC_MARKETID_STRING|md_frame_shapes|marketId is not a JSON number"
+    "MD_NC_NO_BOOK_VERSION|md_frame_shapes|book frame without bookVersion"
     "MD_NC_NUMBER_PRICE|md_frame_shapes|price is not a decimal string"
     "MD_NC_RENAMED_UPDATE_TYPE|md_frame_shapes|simulator cannot decode BOOK_DELTA")
 foreach(control IN LISTS GW_MD_CONTROLS)

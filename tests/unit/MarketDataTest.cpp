@@ -1,7 +1,7 @@
 // oe-marketdata T0: the settings (every required key, every invalid form, the expected market set), the book side
-// over the engine's golden egress bytes (golden output frames, the chain rule, stale and heal), the fields the edge
-// relay inspects, the frame shapes the simulator and the UI parse, the egress templates dropped unread, readiness on
-// the expected set and the admin routes of the role.
+// over the engine's golden egress bytes (golden output frames, the chain rule, stale and heal), the frame shapes the
+// simulator and the UI parse, the egress templates dropped unread, readiness on the expected set and the admin routes
+// of the role.
 //
 // Golden output frames live in tests/golden/marketdata/<name>.json, one frame per file, byte for byte. GW_MD_GOLDEN_WRITE=1
 // rewrites them from this build (review the diff before committing).
@@ -338,7 +338,7 @@ std::vector<Captured> since(const std::shared_ptr<TestOutlet> &o, std::size_t fr
     return std::vector<Captured>(o->frames.begin() + static_cast<std::ptrdiff_t>(from), o->frames.end());
 }
 
-// Every frame a rig produces over the golden inputs (the relay and the shape rows read these).
+// Every frame a rig produces over the golden inputs (the shape rows read these).
 std::vector<Captured> sampleFrames()
 {
     Rig rig;
@@ -851,47 +851,7 @@ TEST(md_admin_routes)
     CHECK(std::string::npos != res.body.find("\"halt\":null"));
 }
 
-// ---------------------------------------------------------------- relay compatibility and frame shapes
-
-TEST(md_relay_fields)
-{
-    // the fields the edge relay inspects (match edge/market-relay protocol.ts): type a string; marketId, bookVersion,
-    // fromVersion, timestamp JSON numbers; trades and tickers arrays; market and version absent
-    for (const Captured &c : sampleFrames())
-    {
-        const json::object o = parsed(c.text);
-        CHECK_MSG(o.contains("type") && o.at("type").is_string(), "relay field has the wrong JSON type: type");
-        for (const char *key : { "marketId", "bookVersion", "fromVersion", "timestamp" })
-        {
-            if (o.contains(key))
-            {
-                CHECK_MSG(o.at(key).is_int64() || o.at(key).is_uint64(),
-                    std::string("relay field has the wrong JSON type: ") + key);
-            }
-        }
-        for (const char *key : { "trades", "tickers" })
-        {
-            if (o.contains(key))
-            {
-                CHECK_MSG(o.at(key).is_array(), std::string("relay field has the wrong JSON type: ") + key);
-            }
-        }
-        CHECK_MSG(!o.contains("market") && !o.contains("version"), "a dropped relay field is sent: " + c.text);
-        if (FrameType::BOOK_SNAPSHOT == c.type || FrameType::BOOK_DELTA == c.type)
-        {
-            CHECK_MSG(o.contains("marketId"), "relay field has the wrong JSON type: marketId");
-            // the relay reads bookVersion first, then version, else 0 (feed.ts)
-            const json::value *bv = o.if_contains("bookVersion");
-            const json::value *ver = o.if_contains("version");
-            const std::int64_t read = nullptr != bv && bv->is_int64() ? bv->as_int64()
-                : nullptr != ver && ver->is_int64()                  ? ver->as_int64()
-                                                                     : 0;
-            const bool unversioned = std::string::npos != c.text.find("\"stale\":true") &&
-                std::string::npos != c.text.find("\"bids\":[],\"asks\":[]");
-            CHECK_MSG(unversioned || 0 != read, "relay reads book version 0");
-        }
-    }
-}
+// ---------------------------------------------------------------- frame shapes
 
 TEST(md_frame_shapes)
 {
@@ -916,7 +876,9 @@ TEST(md_frame_shapes)
         types.insert(type);
         if ("BOOK_SNAPSHOT" == type)
         {
-            CHECK(isNum(o, "marketId") && isNum(o, "bookVersion") && isNum(o, "timestamp"));
+            CHECK_MSG(isNum(o, "marketId"), "marketId is not a JSON number: " + c.text);
+            CHECK_MSG(isNum(o, "bookVersion"), "book frame without bookVersion: " + c.text);
+            CHECK(isNum(o, "timestamp"));
             CHECK(o.contains("bids") && o.at("bids").is_array() && o.contains("asks") && o.at("asks").is_array());
             for (const char *side : { "bids", "asks" })
             {
@@ -934,8 +896,9 @@ TEST(md_frame_shapes)
         }
         else if ("BOOK_DELTA" == type)
         {
-            CHECK(isNum(o, "marketId") && isNum(o, "bidVersion") && isNum(o, "askVersion") && isNum(o, "bookVersion") &&
-                isNum(o, "fromVersion") && isNum(o, "timestamp"));
+            CHECK_MSG(isNum(o, "marketId"), "marketId is not a JSON number: " + c.text);
+            CHECK_MSG(isNum(o, "bookVersion"), "book frame without bookVersion: " + c.text);
+            CHECK(isNum(o, "bidVersion") && isNum(o, "askVersion") && isNum(o, "fromVersion") && isNum(o, "timestamp"));
             // the simulator's change decoder (tools market-sim feed/ws.go wsChange): price, quantity, side, updateType
             bool decodable = o.contains("changes") && o.at("changes").is_array();
             for (const json::value &ch : o.at("changes").as_array())
