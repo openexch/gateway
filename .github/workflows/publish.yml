@@ -121,7 +121,7 @@ jobs:
           MONEY_REPO=$(lock money_schema_repo); MONEY_SHA256=$(lock money_schema_sha256); MONEY_VERSION=$(lock money_schema_version)
           [ "${MONEY_REPO}" = "openexch/core" ] || refuse "dependencies.lock money_schema_repo is '${MONEY_REPO}'"
           [[ "${MONEY_VERSION}" =~ ^[1-9][0-9]*$ ]] || refuse "dependencies.lock money_schema_version '${MONEY_VERSION}' is not a positive integer"
-          git clone --quiet --filter=blob:none --no-checkout "https://github.com/${MONEY_REPO}.git" "${RUNNER_TEMP}/core-main"
+          scripts/clone-main.sh "https://github.com/${MONEY_REPO}.git" "${RUNNER_TEMP}/core-main"
           scripts/fetch-money-schema.sh "${RUNNER_TEMP}/core-main" "${RUNNER_TEMP}/money-schema.xml" "${RUNNER_TEMP}/built.lock" \
             || refuse "the money schema dependencies.lock pins is not on core main with its sha256"
           FILE_VERSION=$(python3 -I -c 'import sys, xml.etree.ElementTree as E; print(E.parse(sys.argv[1]).getroot().get("version"))' "${RUNNER_TEMP}/money-schema.xml")

@@ -156,20 +156,12 @@ raw() { # repo ref path
 }
 SCHEMAS="$CACHE/schemas-$REF"
 mkdir -p "$SCHEMAS"
+# no cached schema file is trusted on its sha256 alone: every run goes through the main-history and blob check (the
+# history-only clone is cached; FETCH_OFFLINE=1 uses it as it is)
 MONEY_FILE="$SCHEMAS/money-schema-$MONEY_SHA.xml"
-if [ -f "$MONEY_FILE" ] && [ "$(sha256sum "$MONEY_FILE" | cut -d' ' -f1)" = "$MONEY_SHA" ]; then
-    echo "verified $(basename "$MONEY_FILE") $MONEY_SHA (cached)" >&2
-else
-    [ "${FETCH_OFFLINE:-0}" = "1" ] && { echo "FATAL: FETCH_OFFLINE=1 and $MONEY_FILE is not cached" >&2; exit 1; }
-    CORE_MAIN="$CACHE/core-main"
-    if [ -d "$CORE_MAIN/.git" ]; then
-        git -C "$CORE_MAIN" fetch --quiet --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
-    else
-        rm -rf "$CORE_MAIN"
-        git clone --quiet --filter=blob:none --no-checkout "https://github.com/$(lock money_schema_repo).git" "$CORE_MAIN"
-    fi
-    bash "$HERE/scripts/fetch-money-schema.sh" "$CORE_MAIN" "$MONEY_FILE" "$LOCK"
-fi
+CORE_MAIN="$CACHE/core-main"
+CLONE_OFFLINE=${FETCH_OFFLINE:-0} bash "$HERE/scripts/clone-main.sh" "https://github.com/$(lock money_schema_repo).git" "$CORE_MAIN"
+bash "$HERE/scripts/fetch-money-schema.sh" "$CORE_MAIN" "$MONEY_FILE" "$LOCK"
 MATCH_SHA=$(lockOf "$CT_LOCK" match_schema_sha256)
 fetch_verified "$(raw "$(lockOf "$CT_LOCK" match_schema_repo)" "$(lockOf "$CT_LOCK" match_schema_ref)" \
     "$(lockOf "$CT_LOCK" match_schema_path)")" "$MATCH_SHA" "$SCHEMAS/order-schema-$MATCH_SHA.xml"

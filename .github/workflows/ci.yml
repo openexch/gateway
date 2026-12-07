@@ -13,6 +13,25 @@ permissions:
   contents: read
 
 jobs:
+  # The commits this repository pins are main commits of their repositories, never a branch commit a squash merge drops:
+  # cluster_tools_ref here (scripts/repin-cluster-tools.sh refuses another too); core_jar_ref is checked in t1-build.
+  pins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: cluster_tools_ref is on cluster-tools main
+        run: |
+          set -euo pipefail
+          lock() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' dependencies.lock "$1"; }
+          REF=$(lock cluster_tools_ref)
+          scripts/clone-main.sh "https://github.com/$(lock cluster_tools_repo).git" "${RUNNER_TEMP}/ct-main"
+          git -C "${RUNNER_TEMP}/ct-main" merge-base --is-ancestor "$REF" refs/remotes/origin/main \
+            || { echo "::error::dependencies.lock cluster_tools_ref $REF is not on $(lock cluster_tools_repo) main's history"; exit 1; }
+          echo "cluster_tools_ref $REF is on $(lock cluster_tools_repo) main"
+
   build-test:
     runs-on: ubuntu-24.04
     # The build, the unit and integration tests and the negative-control builds together take about 45 minutes on a
@@ -266,7 +285,7 @@ jobs:
         run: |
           set -euo pipefail
           lock() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' dependencies.lock "$1"; }
-          git clone --quiet --filter=blob:none --no-checkout "https://github.com/$(lock money_schema_repo).git" "${RUNNER_TEMP}/core-main"
+          scripts/clone-main.sh "https://github.com/$(lock money_schema_repo).git" "${RUNNER_TEMP}/core-main"
           git -C "${RUNNER_TEMP}/core-main" merge-base --is-ancestor "${CORE_JAR_REF}" refs/remotes/origin/main \
             || { echo "::error::t1-inputs.lock core_jar_ref ${CORE_JAR_REF} is not on core main's history"; exit 1; }
           have=$(git -C "${RUNNER_TEMP}/core-main" rev-parse "${CORE_JAR_REF}:$(lock money_schema_path)")

@@ -30,7 +30,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 REPO=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["cluster_tools_repo"])' "$LOCK")
-git clone --quiet --filter=blob:none --no-checkout "https://github.com/$REPO.git" "$WORK/ct-main"
+bash "$HERE/scripts/clone-main.sh" "https://github.com/$REPO.git" "$WORK/ct-main"
 git -C "$WORK/ct-main" merge-base --is-ancestor "$REF" refs/remotes/origin/main 2>/dev/null \
     || { echo "FATAL: $REF is not on $REPO main's history; pin a main commit" >&2; exit 1; }
 URL="https://codeload.github.com/$REPO/tar.gz/$REF"
@@ -46,7 +46,7 @@ MONEY_BLOB=$(read_ct money_schema_blob)
 MONEY_PATH=$(read_ct money_schema_path)
 MONEY_SHA=$(read_ct money_schema_sha256)
 MONEY_ID=$(read_ct money_schema_id)
-git clone --quiet --filter=blob:none --no-checkout "https://github.com/$MONEY_REPO.git" "$WORK/core-main"
+bash "$HERE/scripts/clone-main.sh" "https://github.com/$MONEY_REPO.git" "$WORK/core-main"
 bash "$HERE/scripts/fetch-money-schema.sh" "$WORK/core-main" "$WORK/money.xml" "$CT_LOCK"
 MONEY_VERSION=$(python3 -I -c '
 import sys, xml.etree.ElementTree as ET
