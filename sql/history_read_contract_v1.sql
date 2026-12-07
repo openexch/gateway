@@ -52,7 +52,7 @@
 -- granted SELECT on these four relations and nothing else, for example:
 --   GRANT SELECT ON gateway_order_history_v1, gateway_fills_v1, gateway_history_heartbeat_v1, gateway_order_trail_v1
 --       TO <gateway role>;
--- (sql/history_projection_v1.sql grants them to the role oe_history_reader, of which the gateway's role is a member.)
+-- (sql/history_projection.sql grants them to the role oe_history_reader, of which the gateway's role is a member.)
 -- The gateway also opens its history connections read-only (default_transaction_read_only), but that is a session
 -- default, not a privilege: the grant is what keeps the gateway from writing.
 

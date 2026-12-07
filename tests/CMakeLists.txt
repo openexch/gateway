@@ -385,7 +385,7 @@ target_compile_options(gw_pg_tests PRIVATE ${GW_WARNINGS})
 # (sql/history_read_contract_v1.sql): the keyset walk under concurrent inserts, the routes over the real users and
 # history stores, pool exhaustion while login answers, and the causes of 503 HISTORY_UNAVAILABLE.
 set(GW_HISTORY_CONTRACT_DEFINITION GW_HISTORY_CONTRACT_SQL="${PROJECT_SOURCE_DIR}/sql/history_read_contract_v1.sql"
-    GW_HISTORY_PROJECTION_SQL="${PROJECT_SOURCE_DIR}/sql/history_projection_v1.sql"
+    GW_HISTORY_PROJECTION_SQL="${PROJECT_SOURCE_DIR}/sql/history_projection.sql"
     GW_MONEY_CONTRACT_SQL="${PROJECT_SOURCE_DIR}/sql/money_read_contract_v2.sql")
 add_executable(gw_pg_history_tests unit/TestMain.cpp pg/HistoryPgTest.cpp)
 target_include_directories(gw_pg_history_tests PRIVATE unit pg)
@@ -544,7 +544,7 @@ endforeach()
 if(GW_PG_TESTS)
     foreach(case apply_story fk_order_first_records crash_points overlap_compare dense_apply one_mapping_from_postgres
             read_contract_compat reference_equivalence beat_rule rebuild_reads reader_role_prepared projection_dense
-            projection_byte_equal prune_story schema_upgrade prune_then_project prune_concurrent_writer)
+            projection_byte_equal prune_story schema_record prune_then_project prune_concurrent_writer)
         add_test(NAME pg.projector.${case} COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/pg/pg_it.py"
             --binary "$<TARGET_FILE:gw_projector_pg_tests>" --image "${GW_PG_TEST_IMAGE}" ${case})
         set_tests_properties(pg.projector.${case} PROPERTIES TIMEOUT 300 LABELS "pg;projector" RUN_SERIAL TRUE)
@@ -562,7 +562,7 @@ if(GW_PG_TESTS)
 endif()
 
 # oe-marketdata T0: settings, the book side over the engines' golden egress bytes, the golden output frames
-# (tests/golden/marketdata), the relay's fields, the frame shapes, readiness on the expected set, the admin routes.
+# (tests/golden/marketdata), the frame shapes, readiness on the expected set, the admin routes.
 set(GW_MD_TEST_SOURCES "${PROJECT_SOURCE_DIR}/marketdata/MarketDataSettings.cpp"
     "${PROJECT_SOURCE_DIR}/marketdata/BookCore.cpp" "${PROJECT_SOURCE_DIR}/marketdata/BookFrames.cpp"
     "${PROJECT_SOURCE_DIR}/marketdata/Candles.cpp" "${PROJECT_SOURCE_DIR}/marketdata/TradePath.cpp"
@@ -636,8 +636,8 @@ set(GW_MD_CONTROLS
     "MD_NC_NO_CHAIN_CHECK|md_book_chain_break_marks_stale|book served across a version break"
     "MD_NC_DEFAULT_PUBLIC_BIND|md_settings_required_keys|service started without MD_PUBLIC_BIND"
     "MD_NC_NO_EXPECTED_SET_CHECK|md_expected_set|book served for a market outside the expected set"
-    "MD_NC_MARKETID_STRING|md_relay_fields|relay field has the wrong JSON type: marketId"
-    "MD_NC_NO_BOOK_VERSION|md_relay_fields|relay reads book version 0"
+    "MD_NC_MARKETID_STRING|md_frame_shapes|marketId is not a JSON number"
+    "MD_NC_NO_BOOK_VERSION|md_frame_shapes|book frame without bookVersion"
     "MD_NC_NUMBER_PRICE|md_frame_shapes|price is not a decimal string"
     "MD_NC_RENAMED_UPDATE_TYPE|md_frame_shapes|simulator cannot decode BOOK_DELTA")
 foreach(control IN LISTS GW_MD_CONTROLS)

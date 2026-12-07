@@ -380,13 +380,11 @@ def case_schema(ctx):
     for p in (a, b):
         check(wait_for(lambda: (health(p) or {}).get("projector", {}).get("schema", {}).get("state")
                        in ("applied", "present"), 20), f"schema not ready:\n{text_of(p)}")
-    want = []
-    for version in (1, 2):
-        with open(os.path.join(ctx.args.source_dir, "sql", f"history_projection_v{version}.sql"), "rb") as f:
-            want.append(f"{version}:{hashlib.sha256(f.read()).hexdigest()}")
+    with open(os.path.join(ctx.args.source_dir, "sql", "history_projection.sql"), "rb") as f:
+        want = f"1:{hashlib.sha256(f.read()).hexdigest()}"
     rows = ctx.pg.sql("schema1", "SELECT string_agg(version || ':' || sha256, ',' ORDER BY version) FROM "
                                  "oe_projection_schema")
-    check(rows == ",".join(want), f"oe_projection_schema: {rows}, expected {','.join(want)}")
+    check(rows == want, f"oe_projection_schema: {rows}, expected {want}")
     states = sorted(health(p)["projector"]["schema"]["state"] for p in (a, b))
     print(f"schema states of the two copies started at once: {states}")
     # the read relations against the read contract's reference DDL, column by column

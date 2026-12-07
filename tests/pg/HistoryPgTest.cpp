@@ -9,7 +9,7 @@
 //     HISTORY_UNAVAILABLE, each cause in the metrics, one public body; the next read reconnects;
 //   - a closed-order lookup above the projection's applied_order_id is 503 (not projected yet), never 404;
 //   - one deadline per read, queue wait included; a connection the server dropped is retried once;
-//   - over the projection's own schema (sql/history_projection_v1.sql) read as a member of its reader role: an order's
+//   - over the projection's own schema (sql/history_projection.sql) read as a member of its reader role: an order's
 //     trail (own order, another user's, unknown, lagging, five fills, an order filled inside a 64-trade batch; control:
 //     GW_NC_TRAIL_NO_OWNER must fail with "trail of another user's order"), and the reader role can SELECT exactly the
 //     four read relations and nothing else;

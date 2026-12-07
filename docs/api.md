@@ -1021,37 +1021,7 @@ Order latency (`oe-gateway`, routes `create`, `cancel` and `amend`; buckets 1, 1
 - `order_latency_anomalies_total` (counter): core replies whose timestamps were out of order; no stage is recorded for
   them. Expected to stay 0.
 
-## 9. Migration from the OMS v1 API
-
-| OMS v1 | v2 | What changes for a client |
-|---|---|---|
-| `/api/v1/*` and `/ws/v1` on one process | `/api/v2/*` on `oe-gateway`, `/ws/v2` on `oe-stream` | old paths answer 404; two upstreams behind the proxy |
-| `POST /orders` without a key | `Idempotency-Key` required | a create without it is 400 `MISSING_IDEMPOTENCY_KEY` |
-| body `orderType`, optional `timeInForce`, no expiry | `type`; `timeInForce` required; `expiresAt` (required with GTD); `budget`; `clientOrderId` as a UUID | `orderType` is now an unknown field (400); GTD without `expiresAt` is 400; free-text `clientOrderId` is 400 |
-| response `{accepted, omsOrderId, rejectReason}` with 201/200/400 | 201/200 with `orderId`; rejects are 4xx/5xx with `{error, code, reason, detail, keyFinal}` | no `accepted` field; a reject is never 2xx |
-| a create answer is final | 201 = accepted by the core, `PENDING_NEW`; the matching engine's decision arrives as an `order` event | handle a later `REJECTED` with an `ME_*` `reason` and `meReason` |
-| `omsOrderId`, `clusterOrderId` | `orderId`, `meOrderId` | rename; ids are the core's |
-| `filledQty`, `remainingQty`, `createdAtMs`, `updatedAtMs`, `rejectReason` | `filledQuantity`, `remainingQuantity`, `createdAt`, `updatedAt`, `reason` | rename |
-| statuses including `PENDING_RISK`, `PENDING_HOLD` | the core's ten statuses | two gone; `EXPIRED`, `PENDING_CANCEL`, `PENDING_REPLACE` are new |
-| FOK emulated by a cancel | FOK on LIMIT is native; other FOK combinations are 400 `UNSUPPORTED_TIF` | |
-| `DELETE /orders/{id}` always 200 | 200 when accepted (or `reoffered:true` with `NOT_OPEN`); 404 or 409 otherwise | handle 404 and 409 |
-| amend refused in journal mode; LIMIT and LIMIT_MAKER only | amend per the core's rules; answer `PENDING_REPLACE` | key required |
-| `GET /orders` memory scan, `?userId`, `?status` | open orders only, from the core, `?marketId`, with `asOf` | `userId` and `status` are refused (use `/orders/history?status=`) |
-| `GET /orders/history`, `GET /executions`, offset and limit, bare array | `/orders/history`, `/fills`, keyset `cursor`, `{items, nextCursor, asOf}` | new envelope and paging; 503 `HISTORY_UNAVAILABLE` where no history projection runs |
-| `GET /accounts/{userId}` | `GET /balances` | no userId in a path; every asset listed, zero included |
-| `POST /accounts/{userId}/deposit` and `/withdraw`, no key | `POST /balances/deposit` and `/withdraw`, key required, treasury lane only | 404 `FEATURE_DISABLED` when the lane is off |
-| `GET /markets` needs auth | public, from the core config, with `lotSize`, minimum and maximum quantity and notional, and the asset list | |
-| `GET /positions`, `/api/v1/admin/*`, gRPC | not served | removed |
-| WebSocket: bare order objects, no sequence, a REST seed race, `userId` honoured in subscribe | typed frames, snapshots, `eventSeq`, `heartbeat`, resume, `resync`, `fills` and `balances` channels, first-frame auth | every frame shape changes; a `userId` in a frame closes the connection 4003; after a `resync` fills may be missing (5.5) |
-| `dev` auth on by a default switch; `dev:1` was an admin in demo mode | `dev` only with `GATEWAY_ALLOW_DEV_AUTH=1`; no backdoor; API keys carry no role | bots move to API keys and send idempotency keys |
-| JWT `exp` optional | required | |
-| demo tokens stored in clear | stored as SHA-256 | old demo tokens do not carry over |
-| `OMS_CORS_ORIGINS=*` allowed | explicit origins only | |
-| `/health`, `/ready`, `/metrics` on the public port | admin bind only; `/api/v2/status` is public | |
-| money accepted as a JSON number | strings only | |
-| times in epoch milliseconds | epoch microseconds (section 1) | multiply a sent `expiresAt` by 1000; divide a received time by 1000 for a millisecond clock |
-
-## 10. Market data trades (`oe-marketdata`)
+## 9. Market data trades (`oe-marketdata`)
 
 The public market data WebSocket of `oe-marketdata` sends trades in `TRADES_BATCH` frames: the recent tape on
 subscribe, then each flush of live trades. Every entry of `trades` has the same shape in both. When the operator

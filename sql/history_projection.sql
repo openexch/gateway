@@ -1,16 +1,17 @@
--- History projection, version 1.
+-- History projection.
 --
 -- Written by oe-projector, the one process in this repository that writes a database. It follows the core's order
--- journal and writes the base tables below; oe-gateway reads the history through the read relations at the end of
--- this file, which keep the exact names, columns and types of sql/history_read_contract_v1.sql (each relation may be
--- a table or a view; here they are views).
+-- journal and writes the base tables below; oe-gateway reads the history through the read relations of this file,
+-- which keep the exact names, columns and types of sql/history_read_contract_v1.sql (each relation may be a table or a
+-- view; here they are views). The last part of the file is the retention delete.
 --
--- oe-projector applies this file at boot, in one transaction, under a transaction-scoped advisory lock (N copies may
--- start at once), and records it in oe_projection_schema with its sha256; a recorded sha256 that differs from the
--- binary's own copy refuses the start. The projector's role owns every relation. The read relations are granted SELECT
--- to the role oe_history_reader and nothing else is granted to it; the gateway's login role is made a member of it
--- (GRANT oe_history_reader TO <gateway role>). This file creates oe_history_reader when it does not exist, which needs
--- CREATEROLE; a projector role without it needs the role created beforehand (CREATE ROLE oe_history_reader NOLOGIN).
+-- oe-projector applies this file to an empty database at boot, in one transaction, under a transaction-scoped advisory
+-- lock (N copies may start at once), and records it in oe_projection_schema with its sha256; a database that records
+-- anything else (another sha256, another version, more than one row) refuses the start. The projector's role owns
+-- every relation. The read relations are granted SELECT to the role oe_history_reader and nothing else is granted to
+-- it; the gateway's login role is made a member of it (GRANT oe_history_reader TO <gateway role>). This file creates
+-- oe_history_reader when it does not exist, which needs CREATEROLE; a projector role without it needs the role created
+-- beforehand (CREATE ROLE oe_history_reader NOLOGIN).
 --
 -- Rules:
 --   - a projected row is a function of the journal bytes only: no wall clock, host, source name or arrival order
@@ -189,3 +190,141 @@ END
 $$;
 GRANT SELECT ON gateway_order_history_v1, gateway_fills_v1, gateway_history_heartbeat_v1, gateway_order_trail_v1
     TO oe_history_reader;
+
+-- Retention: what an age-based delete of old orders needs, and nothing the projector writes:
+--   - the indexes the delete and its foreign key checks read (without them every deleted row would scan a table);
+--   - oe_projection_pruned: the greatest journal_seq a delete has removed and the greatest cutoff it was called with
+--     (the compare rule below);
+--   - gateway_history_prune_v2: the delete, called by the operator's retention job, never by the projector;
+--   - the role oe_history_pruner: EXECUTE on the delete and nothing else (no right on any table). The function runs
+--     as its owner (SECURITY DEFINER) with a fixed search_path (pg_catalog, then the schema this file was applied in,
+--     pg_temp last), so the only thing the role can do is what the function does. Make the retention job's login role
+--     a member (GRANT oe_history_pruner TO <role>). Like oe_history_reader, this file creates the role when the
+--     projector's role has CREATEROLE; otherwise create it first (CREATE ROLE oe_history_pruner NOLOGIN), or the schema
+--     fails and the projector refuses to start, naming the role.
+--
+-- What one call deletes: gateway_history_prune_v2(before_us, max_orders) takes at most max_orders orders whose status
+-- is terminal (FILLED, CANCELLED, REJECTED, EXPIRED) and whose updated_at_us is below before_us, oldest first, and
+-- deletes each one with every fill row and every event row of it, in one statement: an order is deleted whole or not
+-- at all. A non-terminal order, and every row of it, is never touched, however old. It returns the rows deleted
+-- (orders_deleted, fills_deleted, events_deleted); zero orders means nothing older is left. The core removes an order
+-- once it is terminal and journals nothing more for it, so a deleted order gets no later record.
+--   Every row a journal record produces belongs to the order the record names (its event row, that order's row, at
+-- most one fill row of that order), so the rows of one order reference no row of another and deleting whole orders
+-- keeps every foreign key. The foreign keys are checked at the end of the statement: a row of another order that
+-- referenced a deleted row would fail the statement and nothing would be deleted.
+--   An order the projector is updating at that moment is locked by its transaction: the delete waits for it and then
+-- tests the order again (a newer record changed its updated_at_us or its status, so it is kept).
+--
+-- The projector after a delete: it writes only the record after its cursor (oe_projection_state.applied_seq), which a
+-- delete never moves, so it never writes a deleted order again, across restarts and replays. A record at or below the
+-- cursor that a source delivers again (a read from the start of a source's journal) is compared with the stored bytes
+-- of its journal_seq. When no row is stored, the record is a pruned skip (nothing written) only when all three hold:
+--   - its journal_seq is at or below oe_projection_pruned.up_to_seq;
+--   - its own time (at_us, the core's updatedAtUs of the record) is below oe_projection_pruned.max_before_us. The core
+--     stamps every record with its log time, which never decreases along the journal, so every record of an order is
+--     at or below the order's updated_at_us (the time of its last record), and a deleted order's updated_at_us is below
+--     the cutoff it was deleted with;
+--   - the order it names has no row.
+-- Any other missing row is a payload conflict, as before (a lost recent order among old deleted ones included). A
+-- trigger keeps up_to_seq: it runs as the owner after every statement that deletes event rows, whoever runs it, and
+-- resets the row when oe_order_events is truncated (a rebuild); it writes the row by upsert, so a deleted row comes
+-- back (with max_before_us 0: every later missing row is a conflict until the next delete records its cutoff).
+--
+-- oe_projection_pruned is projector state, like oe_projection_state: its wall-clock column reaches no projected row.
+
+CREATE TABLE oe_projection_pruned (
+    singleton             BOOLEAN     NOT NULL PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+    up_to_seq             BIGINT      NOT NULL DEFAULT 0 CHECK (up_to_seq >= 0), -- the greatest journal_seq deleted
+    max_before_us         BIGINT      NOT NULL DEFAULT 0,                        -- the greatest cutoff of a delete
+    updated_at            TIMESTAMPTZ                                            -- NULL: nothing deleted yet
+);
+INSERT INTO oe_projection_pruned (singleton) VALUES (TRUE);
+
+CREATE FUNCTION oe_projection_note_pruned() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        INSERT INTO oe_projection_pruned (singleton, up_to_seq, max_before_us, updated_at) VALUES (TRUE, 0, 0, NULL)
+            ON CONFLICT (singleton) DO UPDATE SET up_to_seq = 0, max_before_us = 0, updated_at = NULL;
+    ELSE
+        INSERT INTO oe_projection_pruned (singleton, up_to_seq, updated_at)
+            VALUES (TRUE, (SELECT coalesce(max(journal_seq), 0) FROM gone), clock_timestamp())
+            ON CONFLICT (singleton) DO UPDATE SET up_to_seq = GREATEST(oe_projection_pruned.up_to_seq, EXCLUDED.up_to_seq),
+                updated_at = EXCLUDED.updated_at;
+    END IF;
+    RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION oe_projection_note_pruned() FROM PUBLIC;
+CREATE TRIGGER oe_order_events_pruned AFTER DELETE ON oe_order_events REFERENCING OLD TABLE AS gone
+    FOR EACH STATEMENT EXECUTE FUNCTION oe_projection_note_pruned();
+CREATE TRIGGER oe_order_events_truncated AFTER TRUNCATE ON oe_order_events
+    FOR EACH STATEMENT EXECUTE FUNCTION oe_projection_note_pruned();
+
+-- The delete's candidates, oldest first (a partial index: open orders are not in it).
+CREATE INDEX oe_orders_terminal_age_key ON oe_orders (updated_at_us, order_id)
+    WHERE status IN ('FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED');
+-- The foreign key checks of a deleted event row (oe_orders.last_event_seq, oe_fills.event_seq) and of a deleted order
+-- (oe_fills.order_id), and the delete of an order's fills.
+CREATE INDEX oe_orders_last_event_key ON oe_orders (last_event_seq);
+CREATE INDEX oe_fills_order_key ON oe_fills (order_id);
+CREATE INDEX oe_fills_event_key ON oe_fills (event_seq);
+
+-- The delete (see above). STRICT: a NULL argument deletes nothing. The cutoff is recorded in the same transaction as
+-- the rows it deleted.
+CREATE FUNCTION gateway_history_prune_v2(before_us BIGINT, max_orders INTEGER,
+    OUT orders_deleted BIGINT, OUT fills_deleted BIGINT, OUT events_deleted BIGINT)
+    LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    WITH doomed AS (
+        DELETE FROM oe_orders
+         WHERE order_id IN (SELECT order_id FROM oe_orders
+                             WHERE status IN ('FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED') AND updated_at_us < before_us
+                             ORDER BY updated_at_us, order_id
+                             LIMIT greatest(max_orders, 0))
+           AND status IN ('FILLED', 'CANCELLED', 'REJECTED', 'EXPIRED') AND updated_at_us < before_us
+        RETURNING order_id
+    ), fills AS (
+        DELETE FROM oe_fills WHERE order_id IN (SELECT order_id FROM doomed) RETURNING 1
+    ), events AS (
+        DELETE FROM oe_order_events WHERE order_id IN (SELECT order_id FROM doomed) RETURNING 1
+    )
+    SELECT (SELECT count(*) FROM doomed), (SELECT count(*) FROM fills), (SELECT count(*) FROM events)
+      INTO orders_deleted, fills_deleted, events_deleted;
+    IF orders_deleted > 0 THEN
+        INSERT INTO oe_projection_pruned (singleton, max_before_us) VALUES (TRUE, before_us)
+            ON CONFLICT (singleton) DO UPDATE
+            SET max_before_us = GREATEST(oe_projection_pruned.max_before_us, EXCLUDED.max_before_us);
+    END IF;
+END
+$$;
+
+-- The definer functions resolve names in pg_catalog, then the schema this file is applied in (the projection's own,
+-- never a name a caller supplies), pg_temp last.
+DO $$
+BEGIN
+    EXECUTE format('ALTER FUNCTION oe_projection_note_pruned() SET search_path = pg_catalog, %I, pg_temp',
+        current_schema());
+    EXECUTE format('ALTER FUNCTION gateway_history_prune_v2(BIGINT, INTEGER) SET search_path = pg_catalog, %I, pg_temp',
+        current_schema());
+END
+$$;
+
+-- The pruner role: EXECUTE on the delete, nothing else. Roles belong to the server, so a concurrent create by another
+-- database's schema is not an error.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'oe_history_pruner') THEN
+        BEGIN
+            CREATE ROLE oe_history_pruner NOLOGIN;
+        EXCEPTION WHEN duplicate_object OR unique_violation THEN
+            NULL;
+        END;
+    END IF;
+END
+$$;
+REVOKE ALL ON FUNCTION gateway_history_prune_v2(BIGINT, INTEGER) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION gateway_history_prune_v2(BIGINT, INTEGER) TO oe_history_pruner;

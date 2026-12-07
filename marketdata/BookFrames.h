@@ -15,8 +15,8 @@
 // BookFrames - the JSON text of the public market frames this build sends, one function per frame. Pure, no state.
 //
 // Prices and quantities are decimal strings with at most 8 fraction digits, formatted from the int64 wire values with
-// integer arithmetic (rest::formatMoney, the v2 API's convention): no double exists anywhere here. The envelope ids the
-// edge relay inspects stay JSON numbers: marketId, bookVersion, fromVersion, timestamp. Neither `market` (a name; the
+// integer arithmetic (rest::formatMoney, the v2 API's convention): no double exists anywhere here. The envelope ids stay
+// JSON numbers: marketId, bookVersion, fromVersion, timestamp. Neither `market` (a name; the
 // names come from the gateway's market list) nor the old snapshot `version` is sent. Field order is fixed, so a frame
 // is a byte-for-byte golden value.
 //

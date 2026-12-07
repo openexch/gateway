@@ -297,8 +297,8 @@ ParseResult<ProjectorSettings> parseProjectorSettings(const Environment &env, co
     if (s.pgSchemaTimeoutMs < s.pgStatementTimeoutMs)
     {
         r.problem(X + "PG_SCHEMA_TIMEOUT_MS (" + std::to_string(s.pgSchemaTimeoutMs) + ") must be at least " + X +
-            "PG_STATEMENT_TIMEOUT_MS (" + std::to_string(s.pgStatementTimeoutMs) + "): the schema steps would get less "
-            "time than any other statement");
+            "PG_STATEMENT_TIMEOUT_MS (" + std::to_string(s.pgStatementTimeoutMs) + "): the schema would get less time "
+            "than any other statement");
     }
     if (s.sourceBackoffMaxMs < s.sourceBackoffMs)
     {

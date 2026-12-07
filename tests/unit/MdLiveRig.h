@@ -2,8 +2,8 @@
 #define GATEWAY_TESTS_MD_LIVE_RIG_H
 
 // The live trade side of oe-marketdata as the duty thread drives it (BookCore with a TradeCore attached), with fixed
-// clocks and a fixed market history, for the T0 cases (MarketDataLiveTest.cpp) and the frame samples the relay and
-// shape rows read (MarketDataTest.cpp).
+// clocks and a fixed market history, for the T0 cases (MarketDataLiveTest.cpp) and the frame samples the shape rows
+// read (MarketDataTest.cpp).
 
 #include <cstdint>
 #include <memory>

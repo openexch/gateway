@@ -33,11 +33,9 @@
 //                                max_orders per call; old open orders and new terminal ones kept whole, a shared trade's
 //                                other fill kept; a second pass deletes nothing; the cursor and up_to_seq; the readers
 //                                see a deleted order as an unknown one; a login outside the role is refused
-//   schema_upgrade               a database written by a version 1 binary (schema step 1 only, rows projected): the
-//                                migrate applies version 2 in place (UPGRADED), the rows and the cursor unchanged, both
-//                                sha256 recorded, the catalog equal to a fresh database's; PRESENT after; a recorded
-//                                sha256 of either step that is not the binary's, a version it does not carry, a record
-//                                with a gap: FOREIGN, nothing applied
+//   schema_record                an empty database: APPLIED, one row (version 1, the file's sha256); PRESENT after, the
+//                                projector goes on from its cursor; a recorded sha256 that is not the binary's, another
+//                                version, a second row, the relations without the record: FOREIGN, nothing changed
 //   prune_concurrent_writer      a delete while a projector transaction is open on the same order (waits, tests it again,
 //                                keeps it) and on another order (does not wait); no deadlock
 //   prune_then_project           apply, prune, apply more, restart, a source read again from the start: the deleted
@@ -232,16 +230,15 @@ struct Rig
         return true;
     }
 
-    // migrate (unless `schema` is false: the database holds a schema already, as an older binary left it), wait for
-    // the lease, load
-    bool start(std::int64_t waitMs = 5000, bool schema = true)
+    // migrate, wait for the lease, load
+    bool start(std::int64_t waitMs = 5000)
     {
         if (!connect())
         {
             return false;
         }
         std::string detail;
-        const SchemaVerdict v = schema ? migrate(conn, T, T, detail) : SchemaVerdict::PRESENT;
+        const SchemaVerdict v = migrate(conn, T, T, detail);
         if (SchemaVerdict::FAILED == v || SchemaVerdict::FOREIGN == v)
         {
             gwtest::fail(__FILE__, __LINE__, "schema: " + detail);
@@ -1789,80 +1786,67 @@ TEST(prune_story)
 }
 
 
-// A database a version 1 binary wrote, upgraded in place.
-TEST(schema_upgrade)
+// The schema record: an empty database gets the schema and one row (version 1, the file's sha256); a database that
+// records exactly that is PRESENT and the projector goes on from its cursor; any other record, or the relations without
+// the record, is FOREIGN with nothing changed.
+TEST(schema_record)
 {
-    const std::vector<ProjectionSchemaStep> &steps = projectionSchemaSteps();
-    CHECK(2 == steps.size() && 1 == steps[0].version && 2 == steps[1].version);
-    CHECK(std::string(projectionSchemaSha256()) == steps[1].sha256);
-    const std::string url = gwtest::freshDatabase("pj_upgrade");
-    // what a version 1 binary leaves: step 1 applied and recorded, history projected over it
-    gwtest::sql(url, std::string("BEGIN;\n") + steps[0].sql + "\nCREATE TABLE oe_projection_schema (version INTEGER NOT "
-        "NULL PRIMARY KEY, name TEXT NOT NULL, sha256 TEXT NOT NULL);\nCOMMIT;");
-    const std::string v1 = std::string("(1, 'history_projection', '") + steps[0].sha256 + "')";
-    const std::string v2 = std::string("(2, 'history_retention', '") + steps[1].sha256 + "')";
-    auto record = [&](const std::string &rows) {
-        gwtest::sql(url, "DELETE FROM oe_projection_schema; INSERT INTO oe_projection_schema (version, name, sha256) "
-            "VALUES " + rows);
-    };
-    record(v1);
+    const std::string url = gwtest::freshDatabase("pj_schema_record");
+    std::string detail;
+    SchemaVerdict v = migrateOnce(url, detail);
+    CHECK_MSG(SchemaVerdict::APPLIED == v, std::string(nameOf(v)) + ": " + detail);
+    std::printf("  %s: %s\n", nameOf(v), detail.c_str());
+    const std::string own = std::string("1:history_projection:") + projectionSchemaSha256();
+    CHECK(one(url, "SELECT string_agg(version || ':' || name || ':' || sha256, ',' ORDER BY version) FROM "
+        "oe_projection_schema") == own);
+    CHECK(one(url, "SELECT up_to_seq || ':' || (updated_at IS NULL) FROM oe_projection_pruned") == "0:true");
+    v = migrateOnce(url, detail);
+    CHECK_MSG(SchemaVerdict::PRESENT == v, std::string(nameOf(v)) + ": " + detail);
     const std::vector<JournalRecord> all = story();
     {
         Rig rig(url, 16);
-        CHECK(rig.start(5000, false));
+        CHECK(rig.start());
         rig.epoch(EPOCH);
         CHECK(projectRecords(rig, std::vector<JournalRecord>(all.begin(), all.end() - 2)));
         rig.release();
     }
     const std::int64_t n = static_cast<std::int64_t>(all.size()) - 2;
-    checkDense(url, n, "projected over version 1");
-    CHECK("" == one(url, "SELECT to_regclass('oe_projection_pruned')::text"));
+    checkDense(url, n, "projected");
     auto rowsSha = [&] {
         return dumpSha(url, "oe_order_events", "journal_seq", true) + dumpSha(url, "oe_orders", "order_id", true) +
             dumpSha(url, "oe_fills", "trade_id, order_id", true) + one(url, "SELECT applied_seq || ':' || "
             "applied_log_position || ':' || applied_order_id || ':' || epoch FROM oe_projection_state");
     };
     const std::string before = rowsSha();
-    // refusals first, each leaving the database as it was: nothing of version 2 applied
+    const std::string catalog = catalogOf(url);
+    const std::string sha = projectionSchemaSha256();
+    const std::string row = "(1, 'history_projection', '" + sha + "')";
+    auto record = [&](const std::string &rows) {
+        gwtest::sql(url, "DELETE FROM oe_projection_schema" +
+            (rows.empty() ? std::string() : "; INSERT INTO oe_projection_schema (version, name, sha256) VALUES " + rows));
+    };
     struct Refusal
     {
         std::string rows;
         std::string text;
     };
-    for (const Refusal &r : { Refusal{ "(1, 'history_projection', 'not-this-one')", "version 1 with sha256 not-this-one" },
-             Refusal{ v1 + ", (3, 'future', 'x')", "carries versions 1 to 2 only" },
-             Refusal{ v2, "version 2 without version 1" },
-             Refusal{ v1 + ", (2, 'history_retention', 'not-this-one')", "version 2 with sha256 not-this-one" } })
+    for (const Refusal &r : { Refusal{ "(1, 'history_projection', 'not-this-one')", "sha256 not-this-one" },
+             Refusal{ "(2, 'history_retention', '" + sha + "')", "version 2; this binary records version 1 only" },
+             Refusal{ row + ", (2, 'history_retention', 'x')", "records 2 history projection schema rows" },
+             Refusal{ "", "already exists" } })
     {
         record(r.rows);
-        std::string detail;
-        const SchemaVerdict v = migrateOnce(url, detail);
+        v = migrateOnce(url, detail);
         CHECK_MSG(SchemaVerdict::FOREIGN == v && std::string::npos != detail.find(r.text),
             std::string("refusal ") + nameOf(v) + ": " + detail + " (expected '" + r.text + "')");
-        CHECK("" == one(url, "SELECT to_regclass('oe_projection_pruned')::text"));
-        CHECK(before == rowsSha());
+        CHECK_MSG(before == rowsSha(), "a refusal changed the rows or the cursor");
+        CHECK_MSG(catalog == catalogOf(url), "a refusal changed the catalog");
         std::printf("  refused: %s\n", detail.c_str());
     }
-    // the upgrade in place
-    record(v1);
-    std::string detail;
-    SchemaVerdict v = migrateOnce(url, detail);
-    CHECK_MSG(SchemaVerdict::UPGRADED == v, std::string(nameOf(v)) + ": " + detail);
-    std::printf("  %s: %s\n", nameOf(v), detail.c_str());
-    CHECK_MSG(before == rowsSha(), "the rows or the cursor changed in the upgrade");
-    CHECK(one(url, "SELECT string_agg(version || ':' || name || ':' || sha256, ',' ORDER BY version) FROM "
-        "oe_projection_schema") == std::string("1:history_projection:") + steps[0].sha256 + ",2:history_retention:" +
-        steps[1].sha256);
-    CHECK(one(url, "SELECT up_to_seq || ':' || (updated_at IS NULL) FROM oe_projection_pruned") == "0:true");
+    // the record restored: present, and the projector goes on from its cursor
+    record(row);
     v = migrateOnce(url, detail);
     CHECK_MSG(SchemaVerdict::PRESENT == v, std::string(nameOf(v)) + ": " + detail);
-    // the same catalog as a database created by this binary
-    const std::string fresh = gwtest::freshDatabase("pj_upgrade_fresh");
-    v = migrateOnce(fresh, detail);
-    CHECK_MSG(SchemaVerdict::APPLIED == v, std::string(nameOf(v)) + ": " + detail);
-    const std::string upgradedCatalog = catalogOf(url);
-    CHECK_MSG(upgradedCatalog == catalogOf(fresh), "the upgraded catalog differs from a fresh one");
-    // the projector goes on from its cursor over the upgraded database
     {
         Rig rig(url, 16);
         CHECK(rig.start());
@@ -1870,36 +1854,7 @@ TEST(schema_upgrade)
         CHECK(projectRecords(rig, std::vector<JournalRecord>(all.end() - 2, all.end())));
         rig.release();
     }
-    checkDense(url, n + 2, "applied after the upgrade");
-    // a rollback to a version 1 binary: it refuses the database while version 2 is recorded; with the version-2 row
-    // deleted it runs (the version 2 objects stay, unused); the next upgrade applies step 2 again over them
-    const std::vector<ProjectionSchemaStep> v1Only(steps.begin(), steps.begin() + 1);
-    auto migrateAs = [&](const std::vector<ProjectionSchemaStep> &carried, std::string &d) {
-        PgConn conn;
-        PgOptions o;
-        o.url = url;
-        o.statementTimeoutMs = T;
-        std::string e;
-        if (!connectProjection(conn, o, e))
-        {
-            d = e;
-            return SchemaVerdict::FAILED;
-        }
-        return migrateSteps(conn, T, T, carried, d);
-    };
-    v = migrateAs(v1Only, detail);
-    CHECK_MSG(SchemaVerdict::FOREIGN == v && std::string::npos != detail.find("carries versions 1 to 1 only"),
-        std::string("a version 1 binary on a version 2 database: ") + nameOf(v) + ": " + detail);
-    gwtest::sql(url, "DELETE FROM oe_projection_schema WHERE version = 2");
-    v = migrateAs(v1Only, detail);
-    CHECK_MSG(SchemaVerdict::PRESENT == v, std::string("the version 1 binary after the row is deleted: ") + nameOf(v));
-    const std::string beforeReupgrade = rowsSha();
-    v = migrateOnce(url, detail);
-    CHECK_MSG(SchemaVerdict::UPGRADED == v, std::string("upgraded again: ") + nameOf(v) + ": " + detail);
-    CHECK_MSG(beforeReupgrade == rowsSha(), "the rows or the cursor changed in the second upgrade");
-    CHECK(catalogOf(url) == upgradedCatalog);
-    CHECK(one(url, "SELECT count(*) FROM oe_projection_pruned") == "1");
-    CHECK(one(url, "SELECT string_agg(version::text, ',' ORDER BY version) FROM oe_projection_schema") == "1,2");
+    checkDense(url, n + 2, "applied after the refusals");
 }
 
 // A delete running while a projector transaction is open: on the same order it waits for the row lock, then tests the
