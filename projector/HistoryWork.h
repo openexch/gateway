@@ -27,7 +27,7 @@
 // A record at or below the cursor is compared with the stored bytes of its sequence (from the database, or from this
 // batch when that sequence was applied by it): equal is a counted skip, different a payload conflict (the line carries
 // the sequence, the source and both SHA-256 values; nothing of it is written). A record whose sequence has no stored
-// row is a pruned skip when the retention delete removed its order (sql/history_projection_v2.sql): its sequence is at
+// row is a pruned skip when the retention delete removed its order (sql/history_projection.sql): its sequence is at
 // or below oe_projection_pruned.up_to_seq, its own time (updatedAtUs) is below oe_projection_pruned.max_before_us (the
 // greatest cutoff a delete ran with: every record of a deleted order is at or below that order's updated_at_us, the
 // core's log time never decreasing along the journal) and the order it names has no row. It counts as verified, not as equal, and

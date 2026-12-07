@@ -1,7 +1,5 @@
 #include "ProjectionStore.h"
 
-#include <algorithm>
-#include <iterator>
 #include <vector>
 
 #include "cluster_tools/runtime/Supervisor.h"
@@ -15,13 +13,14 @@ using pg::Result;
 
 namespace {
 
-const ProjectionSchemaStep PROJECTION_SCHEMA_STEPS[] = {
 #ifdef PROJ_NC_WALLCLOCK_COLUMN
-#include "gateway/projection_schema_nc_wallclock_column.inc" // test build only: version 1 plus a wall-clock column
+#include "gateway/projection_schema_nc_wallclock_column.inc" // test build only: the schema plus a wall-clock column
 #else
 #include "gateway/projection_schema.inc"
 #endif
-};
+
+constexpr const char *PROJECTION_SCHEMA_NAME = "history_projection";
+constexpr const char *PROJECTION_SCHEMA_FILE = "sql/history_projection.sql";
 
 // pg_advisory_xact_lock key of the schema step: the eight bytes "oeprojsc" as a big-endian int64.
 constexpr const char *SCHEMA_LOCK_KEY = "8026945547655607139";
@@ -78,7 +77,6 @@ const char *nameOf(SchemaVerdict v) noexcept
     switch (v)
     {
         case SchemaVerdict::APPLIED: return "applied";
-        case SchemaVerdict::UPGRADED: return "upgraded";
         case SchemaVerdict::PRESENT: return "present";
         case SchemaVerdict::FOREIGN: return "foreign";
         case SchemaVerdict::FAILED: break;
@@ -97,16 +95,9 @@ const char *nameOf(Hold h) noexcept
     return "failed";
 }
 
-const std::vector<ProjectionSchemaStep> &projectionSchemaSteps()
-{
-    static const std::vector<ProjectionSchemaStep> steps(std::begin(PROJECTION_SCHEMA_STEPS),
-        std::end(PROJECTION_SCHEMA_STEPS));
-    return steps;
-}
-
 const char *projectionSchemaSha256() noexcept
 {
-    return std::end(PROJECTION_SCHEMA_STEPS)[-1].sha256;
+    return PROJECTION_SCHEMA_SHA256;
 }
 
 std::string newWriterToken()
@@ -127,14 +118,6 @@ bool connectProjection(PgConn &conn, const PgOptions &o, std::string &error)
 
 SchemaVerdict migrate(PgConn &conn, std::int64_t timeoutMs, std::int64_t schemaTimeoutMs, std::string &detail)
 {
-    static_assert(std::size(PROJECTION_SCHEMA_STEPS) == PROJECTION_SCHEMA_VERSION, "one step per version");
-    return migrateSteps(conn, timeoutMs, schemaTimeoutMs, projectionSchemaSteps(), detail);
-}
-
-SchemaVerdict migrateSteps(PgConn &conn, std::int64_t timeoutMs, std::int64_t schemaTimeoutMs,
-    const std::vector<ProjectionSchemaStep> &steps, std::string &detail)
-{
-    const int carried = static_cast<int>(steps.size());
     Result r;
     std::string error;
     auto failed = [&](const std::string &step) {
@@ -167,65 +150,56 @@ SchemaVerdict migrateSteps(PgConn &conn, std::int64_t timeoutMs, std::int64_t sc
     {
         return failed("oe_projection_schema");
     }
-    // the record must be the binary's steps 1..n with their sha256, nothing else
+    // the record must be exactly this binary's schema: version 1 with the file's sha256, nothing else
     const int recorded = PQntuples(r.get());
-    for (int i = 0; i < recorded; ++i)
+    if (recorded > 1)
     {
-        const int version = std::stoi(PQgetvalue(r.get(), i, 0));
-        const std::string sha = PQgetvalue(r.get(), i, 1);
-        if (version > carried)
-        {
-            return refuse("the database records history projection schema version " + std::to_string(version) +
-                "; this binary carries versions 1 to " + std::to_string(carried) + " only");
-        }
-        if (version != i + 1)
-        {
-            return refuse("the database records history projection schema version " + std::to_string(version) +
-                " without version " + std::to_string(i + 1) + ": not a record this binary wrote");
-        }
-        const ProjectionSchemaStep &step = steps[static_cast<std::size_t>(i)];
-        if (sha != step.sha256)
-        {
-            return refuse("the database records history projection schema version " + std::to_string(version) +
-                " with sha256 " + sha + "; this binary's " + step.file + " has " + step.sha256);
-        }
+        return refuse("the database records " + std::to_string(recorded) +
+            " history projection schema rows; this binary records one (version " +
+            std::to_string(PROJECTION_SCHEMA_VERSION) + ")");
     }
-    if (recorded < carried &&
-        Exec::OK != conn.exec("SET LOCAL statement_timeout = " + std::to_string(schemaTimeoutMs), {}, timeoutMs, r,
+    if (1 == recorded)
+    {
+        const int version = std::stoi(PQgetvalue(r.get(), 0, 0));
+        const std::string sha = PQgetvalue(r.get(), 0, 1);
+        if (version != PROJECTION_SCHEMA_VERSION)
+        {
+            return refuse("the database records history projection schema version " + std::to_string(version) +
+                "; this binary records version " + std::to_string(PROJECTION_SCHEMA_VERSION) + " only");
+        }
+        if (sha != PROJECTION_SCHEMA_SHA256)
+        {
+            return refuse("the database records history projection schema sha256 " + sha + "; this binary's " +
+                PROJECTION_SCHEMA_FILE + " has " + PROJECTION_SCHEMA_SHA256);
+        }
+        if (Exec::OK != conn.exec("COMMIT", {}, timeoutMs, r, error, false))
+        {
+            return failed("COMMIT");
+        }
+        detail = "schema present";
+        return SchemaVerdict::PRESENT;
+    }
+    if (Exec::OK != conn.exec("SET LOCAL statement_timeout = " + std::to_string(schemaTimeoutMs), {}, timeoutMs, r,
             error, false))
     {
         return failed("SET LOCAL statement_timeout");
     }
-    for (int i = recorded; i < carried; ++i)
+    if (Exec::OK != conn.exec(PROJECTION_SCHEMA_SQL, {}, schemaTimeoutMs, r, error, true))
     {
-        const ProjectionSchemaStep &step = steps[static_cast<std::size_t>(i)];
-        if (Exec::OK != conn.exec(step.sql, {}, schemaTimeoutMs, r, error, true))
-        {
-            return failed(step.file);
-        }
-        if (Exec::OK != conn.exec("INSERT INTO oe_projection_schema (version, name, sha256) VALUES ($1, $2, $3)",
-                { std::to_string(step.version), step.name, step.sha256 }, timeoutMs, r, error, false))
-        {
-            return failed("oe_projection_schema");
-        }
+        return failed(PROJECTION_SCHEMA_FILE);
+    }
+    if (Exec::OK != conn.exec("INSERT INTO oe_projection_schema (version, name, sha256) VALUES ($1, $2, $3)",
+            { std::to_string(PROJECTION_SCHEMA_VERSION), PROJECTION_SCHEMA_NAME, PROJECTION_SCHEMA_SHA256 }, timeoutMs,
+            r, error, false))
+    {
+        return failed("oe_projection_schema");
     }
     if (Exec::OK != conn.exec("COMMIT", {}, schemaTimeoutMs, r, error, false))
     {
         return failed("COMMIT");
     }
-    const std::string newest = "schema version " + std::to_string(carried);
-    if (recorded == carried)
-    {
-        detail = newest + " present";
-        return SchemaVerdict::PRESENT;
-    }
-    if (0 == recorded)
-    {
-        detail = newest + " applied (versions 1 to " + std::to_string(carried) + ")";
-        return SchemaVerdict::APPLIED;
-    }
-    detail = newest + " applied in place on version " + std::to_string(recorded);
-    return SchemaVerdict::UPGRADED;
+    detail = "schema applied";
+    return SchemaVerdict::APPLIED;
 }
 
 WriterLease::Take WriterLease::takeover(PgConn &conn, std::int64_t timeoutMs, ProjectionState &state,

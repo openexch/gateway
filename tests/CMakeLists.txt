@@ -385,7 +385,7 @@ target_compile_options(gw_pg_tests PRIVATE ${GW_WARNINGS})
 # (sql/history_read_contract_v1.sql): the keyset walk under concurrent inserts, the routes over the real users and
 # history stores, pool exhaustion while login answers, and the causes of 503 HISTORY_UNAVAILABLE.
 set(GW_HISTORY_CONTRACT_DEFINITION GW_HISTORY_CONTRACT_SQL="${PROJECT_SOURCE_DIR}/sql/history_read_contract_v1.sql"
-    GW_HISTORY_PROJECTION_SQL="${PROJECT_SOURCE_DIR}/sql/history_projection_v1.sql"
+    GW_HISTORY_PROJECTION_SQL="${PROJECT_SOURCE_DIR}/sql/history_projection.sql"
     GW_MONEY_CONTRACT_SQL="${PROJECT_SOURCE_DIR}/sql/money_read_contract_v2.sql")
 add_executable(gw_pg_history_tests unit/TestMain.cpp pg/HistoryPgTest.cpp)
 target_include_directories(gw_pg_history_tests PRIVATE unit pg)
@@ -544,7 +544,7 @@ endforeach()
 if(GW_PG_TESTS)
     foreach(case apply_story fk_order_first_records crash_points overlap_compare dense_apply one_mapping_from_postgres
             read_contract_compat reference_equivalence beat_rule rebuild_reads reader_role_prepared projection_dense
-            projection_byte_equal prune_story schema_upgrade prune_then_project prune_concurrent_writer)
+            projection_byte_equal prune_story schema_record prune_then_project prune_concurrent_writer)
         add_test(NAME pg.projector.${case} COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/pg/pg_it.py"
             --binary "$<TARGET_FILE:gw_projector_pg_tests>" --image "${GW_PG_TEST_IMAGE}" ${case})
         set_tests_properties(pg.projector.${case} PROPERTIES TIMEOUT 300 LABELS "pg;projector" RUN_SERIAL TRUE)
