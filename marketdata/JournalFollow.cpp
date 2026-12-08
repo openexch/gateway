@@ -14,6 +14,8 @@
 
 #include "gateway/common/ExitCodes.h"
 
+#include "JournalSources.h"
+
 namespace openexchange { namespace gateway { namespace marketdata {
 
 namespace {
@@ -84,17 +86,11 @@ public:
         follow.probeInterval = std::chrono::milliseconds(s.sourceProbeMs);
         follow.backoff = std::chrono::milliseconds(s.sourceBackoffMs);
         follow.keyByArchiveId = false;
-        for (std::size_t i = 0; i < s.journal.archives.size(); ++i)
+        // every source presents the ME session's GATEWAY credential at archive connect (JournalSources.h)
+        const std::vector<aa::ArchiveSourceConfig> configs = meJournalSourceConfigs(s);
+        for (std::size_t i = 0; i < configs.size(); ++i)
         {
-            aa::ArchiveSourceConfig config;
-            config.identity.endpoint = s.journal.archives[i].text();
-            config.identity.controlStreamId = s.journal.controlStreamId;
-            config.identity.journalStreamId = s.journal.journalStreamId;
-            config.identity.channel = s.journal.journalChannel;
-            config.localHost = s.journal.localHost;
-            config.replayStreamId = s.journal.replayStreamId;
-            config.messageTimeoutNs = static_cast<std::uint64_t>(s.archiveTimeoutMs) * 1'000'000ULL;
-            config.keyByArchiveId = false;
+            const aa::ArchiveSourceConfig &config = configs[i];
             m_followers.push_back(std::make_unique<aa::ChainFollower>(i, config, follow, m_memo, context.aeron,
                 monitor(), [this] { invokerStep(); }, &shared.archiveMetrics, this, aa::ArchiveSourceSeams{},
                 [](const std::string &message) {

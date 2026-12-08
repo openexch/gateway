@@ -66,6 +66,13 @@ binaries (`<P>` is `GATEWAY` or `STREAM`):
 - `<P>_ADMIN_BIND`: IPv4, never the public bind.
 - `<P>_AUTH_MODES`.
 
+`oe-marketdata` holds a GATEWAY-class ME session with `ME_AUTH_CREDENTIAL` (`keyId:GATEWAY:secretHex`) and presents
+the same credential at connect to every archive of `MD_ME_JOURNAL_ARCHIVES`: the ME settlement journal archive admits
+only a reader whose GATEWAY key the member lists in `SETTLEMENT_JOURNAL_READER_KEY_IDS`, so add that key id there on
+every ME member. A credentialed reader sends no `stopReplay` (the archive refuses it from a reader); closing the
+replay subscription ends the replay. `oe-projector` reads the core's order journal archive, which has no
+authenticator, and presents no credentials.
+
 Sizes, timeouts and cadences are settings with defaults, not limits; `/health` shows the value in force.
 `<P>_DRIVER_TIMEOUT_MS` (default 10000) must be 3000 to 60000: below that a driver hiccup reads as a
 dead driver.
