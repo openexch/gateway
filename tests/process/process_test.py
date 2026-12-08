@@ -582,7 +582,24 @@ def footprint(ctx):
     print(json.dumps(rows, indent=2))
 
 
-CASES = {}
+def case_command_line(ctx):
+    """oe-gateway, oe-stream and oe-marketdata take no argument but exactly --version: anything else exits 64 (EX_USAGE)
+    before a setting is read, naming the argument (an empty environment, so a started process would exit 78)."""
+    env = {"PATH": os.environ.get("PATH", "")}
+    for name in ("oe-gateway", "oe-stream", "oe-marketdata"):
+        binary = ctx.binary(name)
+        done = subprocess.run([binary, "--version"], env=env, capture_output=True, text=True, timeout=10)
+        check(done.returncode == 0 and done.stdout.startswith(name + " "), f"{name} --version: exit {done.returncode} "
+              f"{done.stdout!r} {done.stderr!r}")
+        for argv, named in ((["--foo"], "--foo"), (["--version", "extra"], "extra"), (["--version", "--version"], "--version"),
+                            (["-v"], "-v"), (["version"], "version"), (["--VERSION"], "--VERSION"),
+                            (["--version=1"], "--version=1"), ([""], ""), (["--rebuild"], "--rebuild")):
+            done = subprocess.run([binary] + argv, env=env, capture_output=True, text=True, timeout=10)
+            check(done.returncode == 64 and f"argument '{named}' is not taken" in done.stderr and done.stdout == "",
+                  f"{name} {argv}: exit {done.returncode}, expected 64 naming {named!r}: {done.stdout!r} {done.stderr!r}")
+
+
+CASES = {"command_line": case_command_line}
 for _role in ("gateway", "stream"):
     for _name, _fn in (("config_refused", case_config_refused), ("config_bad_values", case_config_bad_values),
                        ("embedded_start_stop", case_embedded_start_stop),

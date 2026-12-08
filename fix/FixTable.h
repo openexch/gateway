@@ -26,13 +26,11 @@
 //     for the direction being decoded is "unsupported" (the application layer answers it); a known session MsgType
 //     without one is an invalid MsgType (11), as is a value outside this list.
 //
-// Every header and body rule has one of three uses:
+// Every header and body rule has one of two uses; a message takes exactly its USED fields and nothing else:
 //   USED       the gateway acts on the field; it may be required (missing: 1).
-//   IGNORED    the version defines the field for the message (or the header) and its presence cannot change what the
-//              client expects to happen; it is checked for format (and against its value list, if it has one) and
-//              then not handed on. An ignored field is never required, whatever the version says.
-//   REFUSED    the version defines the field for the message, but its meaning cannot be honoured and dropping it would
-//              mislead the client: refused (2) with a text naming it as not supported.
+//   REFUSED    the version defines the field for the message, but this gateway does not take it: refused (2) with a
+//              text naming it as not supported. A field is never taken and dropped: one the gateway would not act on
+//              (a repeated instrument, a sub ID, a client reference) is refused like one whose meaning it cannot honour.
 // A tag the version defines for the message that has no rule here is refused (2) like REFUSED: the default is strict.
 // Repeating groups are not taken by any message of the 4.4 table: a group count tag and its members are REFUSED, and
 // validate() refuses a table that uses or ignores a NumInGroup or data tag (the decoder has no group rule yet).
@@ -78,7 +76,6 @@ struct FieldDef
 enum class Use : std::uint8_t
 {
     USED,
-    IGNORED,
     REFUSED
 };
 const char *nameOf(Use u) noexcept;
@@ -145,13 +142,13 @@ struct Dictionary
 // The FIX 4.4 table (Fix44Table.cpp).
 const Dictionary &fix44();
 
-// The most fields a message can hold and still decode: BeginString, BodyLength, MsgType, the used and ignored header
-// rules, the largest used and ignored body list and CheckSum. validate() checks every table against it, so the
+// The most fields a message can hold and still decode: BeginString, BodyLength, MsgType, the used header rules, the
+// largest used body list and CheckSum. validate() checks every table against it, so the
 // decoder's fixed field array never overflows on a message that can be valid.
 inline constexpr std::size_t MAX_FIELDS = 64;
 
 // Every structural problem of a table (unsorted or repeated tags, a rule naming an unknown tag or a tag of the wrong
-// place, a used or ignored group or data tag, a required rule that is not USED, a value list on a type that has none,
+// place, a used group or data tag, a required rule that is not USED, a value list on a type that has none,
 // a repeated (msgType, direction), a message whose fields exceed MAX_FIELDS, a defined message whose MsgType is not
 // listed, a named tag of the version's range that the range does not define). Empty: the table is usable.
 std::vector<std::string> validate(const Dictionary &d);

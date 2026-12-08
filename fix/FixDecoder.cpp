@@ -8,7 +8,7 @@
 //   GW_NC_FIX_DUP_TAG_LAST_WINS       a repeated tag replaces the earlier value
 //   GW_NC_FIX_UNKNOWN_TAG_IGNORED     a tag outside the table is skipped
 //   GW_NC_FIX_PLAINTEXT_RULES_DIFFER  a plaintext decoder takes an empty value to the type check
-//   GW_NC_FIX_REFUSED_IGNORED         a REFUSED field is taken as IGNORED
+//   GW_NC_FIX_REFUSED_TAKEN           a REFUSED field is taken as USED
 
 namespace openexchange { namespace gateway { namespace fix {
 
@@ -171,7 +171,7 @@ const Field *Message::find(int tag) const noexcept
 {
     for (std::size_t i = 0; i < count_; ++i)
     {
-        if (fields_[i].tag == tag && !fields_[i].ignored)
+        if (fields_[i].tag == tag)
         {
             return &fields_[i];
         }
@@ -527,8 +527,8 @@ DecodeResult Decoder::decode(std::string_view b) const
             }
         }
         Use use = rule->use;
-#ifdef GW_NC_FIX_REFUSED_IGNORED
-        use = Use::REFUSED == use ? Use::IGNORED : use;
+#ifdef GW_NC_FIX_REFUSED_TAKEN
+        use = Use::USED;
 #endif
         if (Use::REFUSED == use)
         {
@@ -560,7 +560,7 @@ DecodeResult Decoder::decode(std::string_view b) const
         }
         if (nullptr != seen)
         {
-            *seen = Field{ tag, value, def, number, Use::IGNORED == use }; // only under the last-wins control
+            *seen = Field{ tag, value, def, number }; // only under the last-wins control
             continue;
         }
         if (m.count_ == MAX_FIELDS)
@@ -568,7 +568,7 @@ DecodeResult Decoder::decode(std::string_view b) const
             // unreachable with a table validate() accepts: every stored field is a distinct defined tag
             return reject(RejectReason::TAG_NOT_DEFINED_FOR_MESSAGE_TYPE, tag, "too many fields");
         }
-        m.fields_[m.count_++] = Field{ tag, value, def, number, Use::IGNORED == use };
+        m.fields_[m.count_++] = Field{ tag, value, def, number };
     }
     for (const FieldRule &rule : dict_.header)
     {

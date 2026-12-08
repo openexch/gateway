@@ -52,7 +52,8 @@ endif()
 
 add_executable(gw_unit_tests unit/TestMain.cpp unit/SettingsTest.cpp unit/AdminTest.cpp unit/WireGoldenTest.cpp
     unit/WireRefusalTest.cpp unit/WireClusterToolsGoldenTest.cpp unit/SessionTest.cpp unit/AuthTest.cpp
-    unit/GatewayApiTest.cpp unit/RestTest.cpp unit/RestRoutesTest.cpp unit/HistoryTest.cpp unit/LatencyHistogramTest.cpp)
+    unit/GatewayApiTest.cpp unit/RestTest.cpp unit/RestRoutesTest.cpp unit/HistoryTest.cpp unit/LatencyHistogramTest.cpp
+    unit/JsonTest.cpp)
 target_include_directories(gw_unit_tests PRIVATE unit golden "${GW_CT_GOLDEN_DIR}" "${GW_CT_FAKE_TRANSPORT_DIR}")
 target_compile_definitions(gw_unit_tests PRIVATE ${GW_WIRE_TEST_DEFINITIONS})
 target_link_libraries(gw_unit_tests PRIVATE oe_gateway_app gw_common)
@@ -731,14 +732,14 @@ set_tests_properties(fix.fuzz_replay PROPERTIES TIMEOUT 120)
 #   GW_NC_FIX_DUP_TAG_LAST_WINS       a repeated tag replaces the earlier value
 #   GW_NC_FIX_UNKNOWN_TAG_IGNORED     a tag outside the table is skipped
 #   GW_NC_FIX_PLAINTEXT_RULES_DIFFER  a plaintext decoder takes an empty value to the type check
-#   GW_NC_FIX_REFUSED_IGNORED         a field the table refuses for its meaning is taken and dropped
+#   GW_NC_FIX_REFUSED_TAKEN           a field the table refuses is taken
 set(GW_FIX_CODEC_CONTROLS
     "GW_NC_FIX_NO_CHECKSUM|fix_codec_checksum|bad CheckSum accepted"
     "GW_NC_FIX_LAX_BODYLENGTH|fix_codec_bodylength|wrong BodyLength accepted"
     "GW_NC_FIX_DUP_TAG_LAST_WINS|fix_codec_duplicate_tag|duplicate tag accepted"
     "GW_NC_FIX_UNKNOWN_TAG_IGNORED|fix_codec_unknown_tag|unknown tag ignored"
     "GW_NC_FIX_PLAINTEXT_RULES_DIFFER|fix_codec_same_rules_every_mode|rule differs between TLS and plaintext"
-    "GW_NC_FIX_REFUSED_IGNORED|fix_codec_refused_semantic|refused-semantic field ignored")
+    "GW_NC_FIX_REFUSED_TAKEN|fix_codec_refused_fields|refused field taken")
 set(GW_FIX_CODEC_TEST_SOURCES)
 foreach(_source IN LISTS GW_FIX_CODEC_SOURCES)
     list(APPEND GW_FIX_CODEC_TEST_SOURCES "${PROJECT_SOURCE_DIR}/${_source}")
@@ -756,6 +757,22 @@ foreach(control IN LISTS GW_FIX_CODEC_CONTROLS)
     target_compile_options(${target} PRIVATE ${GW_WARNINGS})
     add_test(NAME fix.${target} COMMAND ${target} ${case})
     set_tests_properties(fix.${target} PROPERTIES PASS_REGULAR_EXPRESSION "${text}")
+endforeach()
+
+# The release guard (cmake/TestControls.cmake): a test-only control on a published target fails the configure, by each
+# way in; a clean target and an oe-projector control build pass.
+foreach(case target_definition interface_definition target_option directory_definition cxx_flags config_flags
+        projector_control projector_control_build clean)
+    add_test(NAME build.test_controls.${case}
+        COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/controls"
+            -B "${CMAKE_CURRENT_BINARY_DIR}/controls-check/${case}" -DCASE=${case} -DGW_SOURCE_DIR=${PROJECT_SOURCE_DIR})
+    if(case STREQUAL "clean" OR case STREQUAL "projector_control_build")
+        set_tests_properties(build.test_controls.${case} PROPERTIES PASS_REGULAR_EXPRESSION
+            "no test-only control on a published target")
+    else()
+        set_tests_properties(build.test_controls.${case} PROPERTIES PASS_REGULAR_EXPRESSION
+            "a test-only control reaches a published target")
+    endif()
 endforeach()
 
 add_test(NAME lock COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/lock/lock_test.sh" "${PROJECT_SOURCE_DIR}" "${CMAKE_COMMAND}"
@@ -1168,6 +1185,11 @@ if(GW_TEST_BUILDS)
             set_tests_properties(process.${role}.${case} PROPERTIES TIMEOUT 120 LABELS process)
         endforeach()
     endforeach()
+    add_test(NAME process.command_line
+        COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/process/process_test.py"
+            --bin-dir "${PROJECT_BINARY_DIR}/bin" --work "${CMAKE_CURRENT_BINARY_DIR}/process-work/command_line"
+            command_line)
+    set_tests_properties(process.command_line PROPERTIES TIMEOUT 120 LABELS process)
     add_test(NAME process.gateway.public_bind_in_use
         COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/process/process_test.py"
             --bin-dir "${PROJECT_BINARY_DIR}/bin" --work "${CMAKE_CURRENT_BINARY_DIR}/process-work/gateway.public_bind_in_use"

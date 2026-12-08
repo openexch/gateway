@@ -520,3 +520,47 @@ TEST(md_ws_rate_limits)
     CHECK(d1.connect(plain.port(), 0, a));
     CHECK_MSG(!d2.connect(plain.port(), 0, b) && 429 == d2.status, "the client-IP header was read from an untrusted peer");
 }
+
+// Each client action takes its exact key set, each key once: {"action":"ping"}, {"action":"subscribe"|"refresh",
+// "marketId":<integer>}. One extra key, a missing key or a key named twice makes the frame BAD (an ERROR frame), never
+// an action.
+TEST(md_ws_client_frames_exact)
+{
+    using K = MdCommand::Kind;
+    struct Taken
+    {
+        const char *frame;
+        K kind;
+        std::int64_t marketId;
+    };
+    for (const Taken &t : { Taken{ R"({"action":"ping"})", K::PING, 0 },
+             Taken{ R"({"action":"subscribe","marketId":7})", K::SUBSCRIBE, 7 },
+             Taken{ R"({"marketId":7,"action":"subscribe"})", K::SUBSCRIBE, 7 },
+             Taken{ R"({"action":"refresh","marketId":9})", K::REFRESH, 9 } })
+    {
+        const MdCommand c = parseClientFrame(3, t.frame);
+        CHECK_MSG(t.kind == c.kind && t.marketId == c.marketId && 3 == c.connId, std::string(t.frame) + " -> " + c.text);
+    }
+    struct Refused
+    {
+        const char *frame;
+        const char *needle;
+    };
+    for (const Refused &r : { Refused{ R"({"action":"ping","marketId":7})", "unknown field marketId" },
+             Refused{ R"({"action":"ping","x":1})", "unknown field x" },
+             Refused{ R"({"action":"subscribe","marketId":7,"depth":10})", "unknown field depth" },
+             Refused{ R"({"action":"refresh","marketId":7,"userId":1})", "unknown field userId" },
+             Refused{ R"({"action":"subscribe","marketId":7,"Action":"ping"})", "unknown field Action" },
+             Refused{ R"({"action":"subscribe"})", "needs marketId" },
+             Refused{ R"({"action":"refresh"})", "needs marketId" },
+             Refused{ R"({"marketId":7})", "action is required" },
+             Refused{ R"({"action":"unsubscribe","marketId":7})", "unknown action" },
+             Refused{ R"({"action":"ping","action":"ping"})", "action is given twice" },
+             Refused{ R"({"action":"subscribe","marketId":7,"marketId":8})", "marketId is given twice" },
+             Refused{ R"({"action":"ping","action":"subscribe","marketId":7})", "action is given twice" },
+             Refused{ R"(["ping"])", "JSON object" }, Refused{ "{", "JSON object" } })
+    {
+        const MdCommand c = parseClientFrame(3, r.frame);
+        CHECK_MSG(K::BAD == c.kind && std::string::npos != c.text.find(r.needle), std::string(r.frame) + " -> " + c.text);
+    }
+}

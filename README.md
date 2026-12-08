@@ -34,17 +34,27 @@ The lock also pins Boost, OpenSSL and libpq by source tarball and sha256. Build 
 and the version headers against the lock. `-DGW_PG_TESTS=ON` runs the PostgreSQL tests in docker. A security
 fix in one of them is a re-pin of the lock.
 
+The test-only controls (`GW_NC_*`, `GW_TC_*`, `MD_NC_*`, `MD_TC_*`, and `PROJ_NC_*`/`PROJ_TC_*` outside an
+`OE_PROJECTOR_CONTROL` build) are defined only on test targets: configure fails when one reaches a published library
+or binary by any way in (target or source definitions and options, directory definitions, `CMAKE_<LANG>_FLAGS`).
+
 ## Run
 
-Every setting comes from the environment. Every problem is reported in one pass and the process exits 78.
+Every setting comes from the environment. Every problem is reported in one pass and the process exits 78. An
+unknown name with the process's own prefix is refused, and `oe-stream` also refuses every `GATEWAY_` name it does not
+read (the shared auth keys `GATEWAY_ALLOW_DEV_AUTH`, `GATEWAY_API_KEYS_FILE`, `GATEWAY_JWT_SECRET_FILE`,
+`GATEWAY_PG_URL`, `GATEWAY_TOKEN_CACHE_TTL_MS` and `GATEWAY_TOKEN_STALE_MS`): an `oe-gateway` setting in its
+environment would be ignored. The command line takes nothing but `--version` (`oe-projector` also `--rebuild`); any
+other argument exits 64 before a setting is read.
 `/health` lists every setting in force with its source, secrets redacted. Required settings for both
 binaries (`<P>` is `GATEWAY` or `STREAM`):
 
 - `<P>_DRIVER_MODE`: `embedded` (dev and demo) or `external` (production, the host `aeronmd`).
 - The driver directory for the chosen mode: `AERON_DIR` for external, `<P>_DRIVER_DIR` for embedded.
 - `<P>_CORE_INGRESS`.
-- `<P>_CORE_INGRESS_CHANNEL`: must name `term-length` and `mtu`.
-- `<P>_CORE_RESPONSE_CHANNEL`: must name `endpoint`, `term-length` and `mtu`.
+- `<P>_CORE_INGRESS_CHANNEL`: exactly `term-length` and `mtu` (any other Aeron parameter, or one named twice, refuses
+  the start).
+- `<P>_CORE_RESPONSE_CHANNEL`: exactly `endpoint`, `term-length` and `mtu`.
 - `CORE_AUTH_CREDENTIAL`: a gateway key.
 - `<P>_INSTANCE_ID`: a positive int64.
 - `GATEWAY_HTTP_BIND` or `STREAM_WS_BIND`.
@@ -70,7 +80,7 @@ driver timeout so the service manager retries it. Order the unit after `aeronmd`
 
 Admin endpoints are served on the admin bind only, from the moment the process binds: `/health`, `/ready`
 (503 lists the failing conditions by name, `driver_connected` first), `/ready/session` (oe-gateway) and
-`/metrics` (Prometheus).
+`/metrics` (Prometheus). Exact paths, `GET` only, no query string (405, 404, 400).
 
 `/ready` conditions, each failing one listed by name: `driver_connected`, `storage_space`,
 `session_connected`, `session_registered`, `config_loaded`, `gate_open`, `keepalive_fresh`, `timeout_streak`,
@@ -112,8 +122,9 @@ stop bound hit); 75 temporary; 78 configuration (set `RestartPreventExitStatus=7
 `POST /auth/register`, `POST /auth/login`, `POST /auth/logout` and `GET /auth/me`. `GATEWAY_AUTH_MODES` takes:
 
 - `api-key`: `X-API-Key`, keys from `GATEWAY_API_KEYS_FILE` as `key:userId`.
-- `jwt`: `Authorization: Bearer`, HS256, `exp` required, `sub` is the userId, secret from
-  `GATEWAY_JWT_SECRET_FILE`.
+- `jwt`: `Authorization: Bearer`, HS256, secret from `GATEWAY_JWT_SECRET_FILE`. The header is exactly
+  `{"alg":"HS256","typ":"JWT"}`; the payload takes `sub` (the userId) and `exp` (both required), `nbf` and `iat`, and
+  nothing else.
 - `demo`: an opaque token, stored as SHA-256 in PostgreSQL (`GATEWAY_PG_URL`). The schema is `db/migration`;
   `oe-gateway` applies it under an advisory lock and records its sha256, `oe-stream` only verifies it.
 - `dev`: only with `GATEWAY_ALLOW_DEV_AUTH=1`.
@@ -146,6 +157,10 @@ The full client reference (every route, body, status code, error string and stre
 - `POST /balances/deposit|withdraw`: only with the treasury lane, otherwise 404 FEATURE_DISABLED.
 - History: `GET /orders/history?limit=&cursor=&marketId=&status=` and `GET /fills?limit=&cursor=&marketId=&orderId=`,
   and `GET /orders/{orderId}` for an order that is no longer open (see History below).
+
+Every input takes an exact field set: a body field or query parameter the route does not name, a missing required
+field, a key named twice in a JSON object (at any depth) and a body on `GET`, `DELETE` or the preflight are refused
+with 400 VALIDATION, naming it.
 
 Money is a decimal string (at most 8 fraction digits) and ids are decimal strings. Errors are
 `{error, code, reason, detail, keyFinal}`. `keyFinal: true` appears only on a reject of a request that carried
@@ -232,7 +247,8 @@ anonymous connection that gets `engine` and `election` frames and nothing of any
 A query string is refused with 400. Any `userId` in a client frame closes the connection with 4003. Other
 close codes: 1008 auth failure or timeout, 1013 users store unavailable, ring full or the anonymous cap, 1001 idle.
 
-Client frames: `subscribe` `{channels: orders|fills|balances|engine, resume:{eventSeq}?}`, `unsubscribe`, `ping`.
+Client frames: `subscribe` `{channels: orders|fills|balances|engine, resume:{eventSeq}?}`, `unsubscribe`, `ping`,
+each with exactly these keys; another key or a key named twice is an `error` frame.
 Server frames: `subscribed`, `snapshot`, `order`, `fill`, `balance`, `admission`, `heartbeat` `{eventSeq}`,
 `pong`, `resync` `{reason}`, `error`, `engine`, `election`.
 

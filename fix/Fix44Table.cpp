@@ -200,24 +200,22 @@ constexpr FieldDef FIELDS[] = {
     { 9005, "OeResumeFromEventSeq", U, Y, {} },
 };
 
-// Uses (FixTable.h): USED, IGNORED (format-checked, then dropped; never required) and REFUSED (2, "not supported").
-constexpr Use I = Use::IGNORED;
+// Uses (FixTable.h): USED and REFUSED (2, "not supported"). A field is taken only when the gateway acts on it.
 constexpr Use X = Use::REFUSED;
 
-// After 8, 9 and 35. Sub and location IDs of the sender and target, PossResend (order creation is idempotent by
-// ClOrdID) and the informational header tags are ignored; anything that names another party, carries data or a hop
-// group is refused.
+// After 8, 9 and 35. Sub and location IDs of the sender and target, PossResend, the informational header tags and
+// anything that names another party, carries data or a hop group are refused.
 constexpr FieldRule HEADER[] = { { 49, true }, { 56, true }, { 34, true }, { 43, false }, { 52, true },
-    { 122, false }, { 50, false, I }, { 57, false, I }, { 142, false, I }, { 143, false, I }, { 97, false, I },
-    { 369, false, I }, { 347, false, I }, { 115, false, X }, { 116, false, X }, { 144, false, X }, { 128, false, X },
+    { 122, false }, { 50, false, X }, { 57, false, X }, { 142, false, X }, { 143, false, X }, { 97, false, X },
+    { 369, false, X }, { 347, false, X }, { 115, false, X }, { 116, false, X }, { 144, false, X }, { 128, false, X },
     { 129, false, X }, { 145, false, X }, { 90, false, X }, { 91, false, X }, { 212, false, X }, { 213, false, X },
     { 627, false, X }, { 628, false, X }, { 629, false, X }, { 630, false, X } };
 
 // Session level. Logon differs by direction: the client's carries the credential and the gateway's does not. The
 // session layer, not the table, answers a Logon without ResetSeqNumFlag (141 is optional here so that its absence
-// reaches the session layer's own answer) and one carrying 9005. TestMessageIndicator is taken only as N.
+// reaches the session layer's own answer) and one carrying 9005. TestMessageIndicator is refused.
 constexpr FieldRule LOGON_IN[] = { { 98, true }, { 108, true }, { 141, false }, { 553, false },
-    { 554, true }, { 789, false }, { 9001, false }, { 9005, false }, { 464, false, I }, { 95, false, X },
+    { 554, true }, { 789, false }, { 9001, false }, { 9005, false }, { 464, false, X }, { 95, false, X },
     { 96, false, X }, { 383, false, X }, { 384, false, X }, { 372, false, X }, { 385, false, X } };
 constexpr FieldRule LOGON_OUT[] = { { 98, true }, { 108, true }, { 141, true }, { 9001, false } };
 constexpr FieldRule HEARTBEAT[] = { { 112, false } };
@@ -233,8 +231,8 @@ constexpr FieldRule LOGOUT[] = { { 58, false }, { 354, false, X }, { 355, false,
 // message that carries it: it must name the session's own user.
 constexpr FieldRule NEW_ORDER_SINGLE[] = { { 11, true }, { 1, false }, { 18, false }, { 111, false }, { 55, true },
     { 54, true }, { 38, true }, { 40, true }, { 44, false }, { 99, false }, { 59, true }, { 126, false },
-    // ignored: the client's own references and text, the 4.4 TransactTime (the core stamps the order), HandlInst 1
-    { 21, false, I }, { 60, false, I }, { 58, false, I }, { 526, false, I }, { 583, false, I },
+    // refused: the client's own references and text, TransactTime (the core stamps the order), HandlInst
+    { 21, false, X }, { 60, false, X }, { 58, false, X }, { 526, false, X }, { 583, false, X },
     // refused: execution, settlement, routing, instrument and reporting instructions this gateway cannot honour
     { 15, false, X }, { 22, false, X }, { 48, false, X }, { 63, false, X }, { 64, false, X }, { 65, false, X },
     { 75, false, X }, { 77, false, X }, { 78, false, X }, { 100, false, X }, { 110, false, X }, { 114, false, X },
@@ -244,18 +242,18 @@ constexpr FieldRule NEW_ORDER_SINGLE[] = { { 11, true }, { 1, false }, { 18, fal
     { 453, false, X }, { 460, false, X }, { 516, false, X }, { 528, false, X }, { 529, false, X }, { 544, false, X },
     { 581, false, X }, { 660, false, X }, { 847, false, X }, { 854, false, X }, { 354, false, X },
     { 355, false, X } };
-// The cancel acts on OrigClOrdID (or OrderID) alone: the instrument, side, quantity and time it repeats are ignored.
+// The cancel acts on OrigClOrdID (or OrderID) alone: the instrument, side, quantity and time it would repeat are refused.
 constexpr FieldRule ORDER_CANCEL_REQUEST[] = { { 41, true }, { 37, false }, { 11, true }, { 1, false },
-    { 55, false, I }, { 54, false, I }, { 60, false, I }, { 38, false, I }, { 152, false, I }, { 48, false, I },
-    { 22, false, I }, { 65, false, I }, { 167, false, I }, { 207, false, I }, { 460, false, I }, { 58, false, I },
-    { 526, false, I }, { 583, false, I },
+    { 55, false, X }, { 54, false, X }, { 60, false, X }, { 38, false, X }, { 152, false, X }, { 48, false, X },
+    { 22, false, X }, { 65, false, X }, { 167, false, X }, { 207, false, X }, { 460, false, X }, { 58, false, X },
+    { 526, false, X }, { 583, false, X },
     // refused: a conditional cancel (OrigOrdModTime), a list, parties, compliance reporting
     { 66, false, X }, { 586, false, X }, { 453, false, X }, { 376, false, X }, { 516, false, X }, { 581, false, X },
     { 660, false, X }, { 354, false, X }, { 355, false, X } };
 // at least one of 37 and 11: the application layer's rule (BusinessMessageReject 5)
 constexpr FieldRule ORDER_STATUS_REQUEST[] = { { 37, false }, { 11, false }, { 790, false }, { 1, false },
-    { 55, false, I }, { 54, false, I }, { 48, false, I }, { 22, false, I }, { 65, false, I }, { 167, false, I },
-    { 207, false, I }, { 460, false, I }, { 526, false, I }, { 583, false, I },
+    { 55, false, X }, { 54, false, X }, { 48, false, X }, { 22, false, X }, { 65, false, X }, { 167, false, X },
+    { 207, false, X }, { 460, false, X }, { 526, false, X }, { 583, false, X },
     { 453, false, X }, { 660, false, X } };
 // Symbol and Side select; any other selector would narrow the answer in a way this gateway does not apply.
 constexpr FieldRule ORDER_MASS_STATUS_REQUEST[] = { { 584, true }, { 585, true }, { 55, false }, { 54, false },

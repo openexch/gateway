@@ -5,6 +5,8 @@
 
 #include <boost/json.hpp>
 
+#include "gateway/common/Json.h"
+
 namespace openexchange { namespace gateway { namespace api {
 
 namespace json = boost::json;
@@ -174,13 +176,18 @@ std::optional<json::object> readBody(const HttpExchange &ex, std::initializer_li
         bad = error(400, code::VALIDATION, "the body must be JSON", "Content-Type must be application/json");
         return std::nullopt;
     }
-    boost::system::error_code ec;
-    json::value v = json::parse(ex.body(), ec);
-    if (ec)
+    JsonParse parsed = parseJson(ex.body());
+    if (JsonParse::Outcome::DUPLICATE_KEY == parsed.outcome)
     {
-        bad = error(400, code::VALIDATION, "the body is not valid JSON", ec.message());
+        bad = error(400, code::VALIDATION, "a field is repeated", "field '" + parsed.detail + "' is given twice");
         return std::nullopt;
     }
+    if (!parsed.ok())
+    {
+        bad = error(400, code::VALIDATION, "the body is not valid JSON", parsed.detail);
+        return std::nullopt;
+    }
+    json::value &v = parsed.value;
     if (!v.is_object())
     {
         bad = error(400, code::VALIDATION, "the body must be a JSON object");

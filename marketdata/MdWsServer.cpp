@@ -25,6 +25,7 @@
 #include <boost/json.hpp>
 
 #include "gateway/common/Api.h"
+#include "gateway/common/Json.h"
 
 #include "CandleRoute.h"
 
@@ -48,50 +49,6 @@ std::int64_t monoNs()
 std::int64_t monoMs()
 {
     return monoNs() / 1'000'000LL;
-}
-
-// The client frame -> a command (or a BAD command naming what was wrong). Runs on an I/O thread.
-MdCommand parseClientFrame(std::uint64_t connId, const std::string &text)
-{
-    MdCommand c;
-    c.connId = connId;
-    c.kind = MdCommand::Kind::BAD;
-    boost::system::error_code ec;
-    const json::value v = json::parse(text, ec);
-    if (ec || !v.is_object())
-    {
-        c.text = "a client frame is a JSON object with an action";
-        return c;
-    }
-    const json::object &o = v.get_object();
-    const json::value *action = o.if_contains("action");
-    if (nullptr == action || !action->is_string())
-    {
-        c.text = "action is required: subscribe, refresh or ping";
-        return c;
-    }
-    const json::string &a = action->get_string();
-    if ("ping" == a)
-    {
-        c.kind = MdCommand::Kind::PING;
-        return c;
-    }
-    if ("subscribe" != a && "refresh" != a)
-    {
-        c.text = "unknown action '" + std::string(a.data(), a.size()) + "': subscribe, refresh or ping";
-        return c;
-    }
-    const json::value *market = o.if_contains("marketId");
-    if (nullptr == market || !(market->is_int64() || market->is_uint64()))
-    {
-        c.text = std::string(a.data(), a.size()) + " needs marketId, a JSON integer";
-        return c;
-    }
-    const std::int64_t id = market->is_int64() ? market->get_int64() : static_cast<std::int64_t>(
-        std::min<std::uint64_t>(market->get_uint64(), static_cast<std::uint64_t>(INT64_MAX)));
-    c.kind = "subscribe" == a ? MdCommand::Kind::SUBSCRIBE : MdCommand::Kind::REFRESH;
-    c.marketId = id;
-    return c;
 }
 
 class WsSession;
@@ -633,6 +590,64 @@ void MdWsServer::Impl::accept()
         }
         accept();
     });
+}
+
+MdCommand parseClientFrame(std::uint64_t connId, const std::string &text)
+{
+    MdCommand c;
+    c.connId = connId;
+    c.kind = MdCommand::Kind::BAD;
+    const JsonParse parsed = parseJson(text);
+    if (JsonParse::Outcome::DUPLICATE_KEY == parsed.outcome)
+    {
+        c.text = "field " + parsed.detail + " is given twice";
+        return c;
+    }
+    if (!parsed.ok() || !parsed.value.is_object())
+    {
+        c.text = "a client frame is a JSON object with an action";
+        return c;
+    }
+    const json::object &o = parsed.value.get_object();
+    const json::value *action = o.if_contains("action");
+    if (nullptr == action || !action->is_string())
+    {
+        c.text = "action is required: subscribe, refresh or ping";
+        return c;
+    }
+    const json::string &a = action->get_string();
+    const bool ping = "ping" == a;
+    if (!ping && "subscribe" != a && "refresh" != a)
+    {
+        c.text = "unknown action '" + std::string(a.data(), a.size()) + "': subscribe, refresh or ping";
+        return c;
+    }
+    for (const auto &kv : o)
+    {
+        const std::string_view key(kv.key().data(), kv.key().size());
+        if ("action" != key && (ping || "marketId" != key))
+        {
+            c.text = "unknown field " + std::string(key) + " (" + std::string(a.data(), a.size()) +
+                (ping ? " takes action only)" : " takes action and marketId)");
+            return c;
+        }
+    }
+    if (ping)
+    {
+        c.kind = MdCommand::Kind::PING;
+        return c;
+    }
+    const json::value *market = o.if_contains("marketId");
+    if (nullptr == market || !(market->is_int64() || market->is_uint64()))
+    {
+        c.text = std::string(a.data(), a.size()) + " needs marketId, a JSON integer";
+        return c;
+    }
+    const std::int64_t id = market->is_int64() ? market->get_int64() : static_cast<std::int64_t>(
+        std::min<std::uint64_t>(market->get_uint64(), static_cast<std::uint64_t>(INT64_MAX)));
+    c.kind = "subscribe" == a ? MdCommand::Kind::SUBSCRIBE : MdCommand::Kind::REFRESH;
+    c.marketId = id;
+    return c;
 }
 
 MdWsServer::MdWsServer(MdWsSettings settings, MdCommandRing &commands, CandleRoute *candles,

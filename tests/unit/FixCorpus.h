@@ -32,7 +32,6 @@ struct Case
     std::optional<std::string> seq; // a number or "none"
     std::vector<std::pair<int, std::string>> fields;
     std::vector<std::pair<int, std::int64_t>> numbers;
-    std::vector<int> ignored;
     bool outbound() const { return file.rfind("out_", 0) == 0; }
 };
 
@@ -171,10 +170,6 @@ inline std::vector<Case> load()
                     bad();
                 }
                 c.fields.emplace_back(std::stoi(rest.substr(0, a)), unescape(rest.substr(a + 1)));
-            }
-            else if ("ignored" == key)
-            {
-                c.ignored.push_back(std::stoi(rest));
             }
             else if ("number" == key)
             {

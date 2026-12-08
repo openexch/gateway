@@ -5,9 +5,9 @@
 
 int main(int argc, char **argv)
 {
-    if (openexchange::gateway::versionRequested(argc, argv))
+    if (const int code = openexchange::gateway::commandLine(argc, argv, "oe-stream"); code >= 0)
     {
-        return openexchange::gateway::printVersion("oe-stream");
+        return code;
     }
     cluster_tools::runtime::Supervisor::blockSignals(); // before any thread (the embedded driver and Aeron included)
     cluster_tools::runtime::Supervisor::ignoreSigpipe();

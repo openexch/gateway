@@ -19,7 +19,8 @@
 // subscription (the duty thread's BookCore), and the duty thread never touches a socket.
 //
 // Path /ws, and GET /api/candles (CandleRoute, with its CORS preflight), nothing else (404). Client frames, JSON: {"action":"subscribe","marketId":N}, {"action":"refresh",
-// "marketId":N}, {"action":"ping"}. Anything else becomes an ERROR frame (BAD_REQUEST) sent in order by the duty thread.
+// "marketId":N}, {"action":"ping"}, each with exactly these keys. Anything else (an extra or missing key, a key named twice)
+// becomes an ERROR frame (BAD_REQUEST) sent in order by the duty thread.
 // A frame above MD_WS_MAX_FRAME closes 1009. Every accepted action goes to the duty thread through the bounded command
 // ring (MD_COMMAND_RING); a full ring drops the action and counts it (the open itself is closed 1013).
 //
@@ -64,6 +65,11 @@ struct MdCommand
 };
 
 using MdCommandRing = MpmcRing<MdCommand>;
+
+// A client frame -> its command, or a BAD command naming what was wrong (runs on an I/O thread). Each action takes an
+// exact key set: {"action":"ping"}, {"action":"subscribe"|"refresh","marketId":<integer>}. A key outside the set, a
+// missing key, a key named twice or anything but one JSON object refuses the frame.
+MdCommand parseClientFrame(std::uint64_t connId, const std::string &text);
 
 struct MdWsSettings
 {

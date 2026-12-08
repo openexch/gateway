@@ -48,8 +48,8 @@
 //   5  VALUE_INCORRECT                    a value outside the tag's value list
 // MsgType (always the first body field): empty is 4; a value the table does not list, or a session MsgType without a
 // definition for the decoder's direction, is 11 (INVALID_MSG_TYPE); an application MsgType without one is UNSUPPORTED:
-// the header fields are checked, the body is not read (the application layer answers it). An IGNORED field passes the
-// checks 4, 6 and 5 and is then dropped from the message's getters (FixTable.h). After the last field: a required
+// the header fields are checked, the body is not read (the application layer answers it). Every field the decoder takes
+// is a USED one (FixTable.h): there is no field that is checked and then dropped. After the last field: a required
 // header tag missing, then a required body tag missing, each in table order, is 1 (REQUIRED_TAG_MISSING).
 //
 // Transport: a decoder is built for a TLS or a plaintext connection; no rule depends on it.
@@ -120,7 +120,6 @@ struct Field
     std::string_view value;
     const FieldDef *def = nullptr;
     std::int64_t number = 0;
-    bool ignored = false; // an IGNORED field: listed by fields(), never returned by find() and the getters
 };
 
 // A decoded message: views into the decoded bytes (valid while they are), the fields from MsgType on in wire order

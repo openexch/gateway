@@ -278,7 +278,9 @@ std::string renderMetrics(const AdminView &v)
 rt::HttpResponse adminRoute(const rt::HttpRequest &request, const AdminView &view)
 {
     rt::HttpResponse r;
-    const std::string path = request.path.substr(0, request.path.find('?'));
+    // exact paths, GET only, no query string: a query (even an empty "?") is refused, never dropped
+    const std::size_t question = request.path.find('?');
+    const std::string path = request.path.substr(0, question);
     const bool known = "/health" == path || "/ready" == path || "/metrics" == path ||
         ("/ready/session" == path && (Role::GATEWAY == view.role || Role::MARKETDATA == view.role)) ||
         ("/ready/book" == path && Role::MARKETDATA == view.role);
@@ -292,6 +294,12 @@ rt::HttpResponse adminRoute(const rt::HttpRequest &request, const AdminView &vie
     {
         r.status = 405;
         r.body = "method not allowed\n";
+        return r;
+    }
+    if (std::string::npos != question)
+    {
+        r.status = 400;
+        r.body = "the admin endpoints take no query string\n";
         return r;
     }
     if ("/health" == path)

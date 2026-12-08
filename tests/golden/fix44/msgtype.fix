@@ -8,8 +8,7 @@
 #   msgtype <value>, seq <n>|none   the MsgType and MsgSeqNum the result reports
 #   field <tag> <value>         a decoded message's fields from MsgType on, every one, in wire order
 #   number <tag> <n>            a field's value read by type (10^-8 units, ms since the epoch, the integer)
-#   ignored <tag>               an IGNORED field: listed among the fields, never returned by the getters
-# Rows ignored_<MsgType|header> and refused_<MsgType|header> cover the field classes of the table per message.
+# Rows refused_<MsgType|header> cover the fields the table refuses, per message (a message takes its USED fields only).
 
 case mt_unknown
 row msgtype
@@ -81,7 +80,7 @@ expect reject 13 49
 
 case mt_new_order_single_is_supported
 row unsupported
-wire 8=FIX.4.4|9=120|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=173|
+wire 8=FIX.4.4|9=95|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=204|
 expect message
 
 case mt_lowercase_of_a_supported_type

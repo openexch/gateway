@@ -166,35 +166,77 @@ TEST(password_format_kept)
 TEST(jwt_verdicts)
 {
     const std::int64_t now = 1'800'000'000;
+    const std::string H = R"({"alg":"HS256","typ":"JWT"})";
     CHECK(jwt::verifyHs256(jwtFor("1001", now + 60), JWT_SECRET, now).verdict == jwt::Verdict::OK);
     CHECK(jwt::verifyHs256(jwtFor("1001", now + 60), JWT_SECRET, now).userId == 1001);
     CHECK(jwt::verifyHs256(jwtFor("1001", now), JWT_SECRET, now).verdict == jwt::Verdict::EXPIRED);
     CHECK(jwt::verifyHs256(jwtFor("1001", now - 1), JWT_SECRET, now).verdict == jwt::Verdict::EXPIRED);
     CHECK(jwt::verifyHs256(jwtFor("1001", now + 60, "another-test-secret-0123456789abcdef"), JWT_SECRET, now).verdict ==
         jwt::Verdict::BAD_SIGNATURE);
-    const std::string noExp = jwt::signHs256(R"({"alg":"HS256"})", R"({"sub":"1001"})", JWT_SECRET);
+    const std::string noExp = jwt::signHs256(H, R"({"sub":"1001"})", JWT_SECRET);
     CHECK(jwt::verifyHs256(noExp, JWT_SECRET, now).verdict == jwt::Verdict::MISSING_EXP);
-    const std::string stringExp = jwt::signHs256(R"({"alg":"HS256"})", R"({"sub":"1001","exp":"9999999999"})", JWT_SECRET);
+    const std::string stringExp = jwt::signHs256(H, R"({"sub":"1001","exp":"9999999999"})", JWT_SECRET);
     CHECK(jwt::verifyHs256(stringExp, JWT_SECRET, now).verdict == jwt::Verdict::MISSING_EXP);
-    const std::string future = jwt::signHs256(R"({"alg":"HS256"})",
+    const std::string future = jwt::signHs256(H,
         R"({"sub":"1001","exp":)" + std::to_string(now + 600) + R"(,"nbf":)" + std::to_string(now + 60) + "}", JWT_SECRET);
     CHECK(jwt::verifyHs256(future, JWT_SECRET, now).verdict == jwt::Verdict::NOT_YET_VALID);
-    CHECK(jwt::verifyHs256(jwtFor("1001", now + 60, JWT_SECRET, R"({"alg":"none"})"), JWT_SECRET, now).verdict ==
-        jwt::Verdict::BAD_ALGORITHM);
-    CHECK(jwt::verifyHs256(jwtFor("1001", now + 60, JWT_SECRET, R"({"alg":"HS512"})"), JWT_SECRET, now).verdict ==
-        jwt::Verdict::BAD_ALGORITHM);
-    CHECK(jwt::verifyHs256(jwtFor("1001", now + 60, JWT_SECRET, R"({"alg":"HS256","crit":["x"]})"), JWT_SECRET, now)
-              .verdict == jwt::Verdict::BAD_ALGORITHM);
     for (const char *sub : { "0", "-5", "01", "abc", "9223372036854775808", "" })
     {
         CHECK_MSG(jwt::verifyHs256(jwtFor(sub, now + 60), JWT_SECRET, now).verdict == jwt::Verdict::BAD_SUBJECT, sub);
     }
-    const std::string numericSub = jwt::signHs256(R"({"alg":"HS256"})",
-        R"({"sub":1001,"exp":)" + std::to_string(now + 60) + "}", JWT_SECRET);
+    const std::string numericSub = jwt::signHs256(H, R"({"sub":1001,"exp":)" + std::to_string(now + 60) + "}", JWT_SECRET);
     CHECK(jwt::verifyHs256(numericSub, JWT_SECRET, now).verdict == jwt::Verdict::BAD_SUBJECT);
     CHECK(jwt::verifyHs256("a.b", JWT_SECRET, now).verdict == jwt::Verdict::MALFORMED);
     CHECK(jwt::verifyHs256("a.b.c.d", JWT_SECRET, now).verdict == jwt::Verdict::MALFORMED);
     CHECK(jwt::verifyHs256(jwtFor("1001", now + 60) + "=", JWT_SECRET, now).verdict == jwt::Verdict::MALFORMED);
+}
+
+// The header is exactly {alg, typ}: each member required, any other refused, a member named twice refused.
+TEST(jwt_header_exact)
+{
+    const std::int64_t now = 1'800'000'000;
+    const auto verdictOf = [&](const std::string &header) {
+        return jwt::verifyHs256(jwtFor("1001", now + 60, JWT_SECRET, header), JWT_SECRET, now).verdict;
+    };
+    CHECK(verdictOf(R"({"alg":"HS256","typ":"JWT"})") == jwt::Verdict::OK);
+    CHECK(verdictOf(R"({"typ":"JWT","alg":"HS256"})") == jwt::Verdict::OK); // order is free
+    for (const char *header : { R"({"alg":"HS256"})", R"({"typ":"JWT"})", R"({})", R"({"alg":"none","typ":"JWT"})",
+             R"({"alg":"HS512","typ":"JWT"})", R"({"alg":"HS256","typ":"jwt"})", R"({"alg":"HS256","typ":1})",
+             R"({"alg":"HS256","typ":"JWT","crit":["x"]})", R"({"alg":"HS256","typ":"JWT","kid":"k1"})",
+             R"({"alg":"HS256","typ":"JWT","cty":"JWT"})" })
+    {
+        CHECK_MSG(verdictOf(header) == jwt::Verdict::BAD_HEADER, header);
+    }
+    for (const char *header : { R"({"alg":"HS256","typ":"JWT","alg":"none"})", R"({"alg":"none","alg":"HS256","typ":"JWT"})",
+             R"({"alg":"HS256","typ":"JWT","typ":"JWT"})" })
+    {
+        CHECK_MSG(verdictOf(header) == jwt::Verdict::MALFORMED, header);
+    }
+}
+
+// The payload takes sub, exp, nbf and iat, nothing else; sub and exp are required; a claim named twice is refused.
+TEST(jwt_claims_exact)
+{
+    const std::int64_t now = 1'800'000'000;
+    const std::string H = R"({"alg":"HS256","typ":"JWT"})";
+    const std::string exp = std::to_string(now + 60);
+    const auto verdictOf = [&](const std::string &payload) {
+        return jwt::verifyHs256(jwt::signHs256(H, payload, JWT_SECRET), JWT_SECRET, now).verdict;
+    };
+    CHECK(verdictOf(R"({"sub":"1001","exp":)" + exp + "}") == jwt::Verdict::OK);
+    CHECK(verdictOf(R"({"sub":"1001","exp":)" + exp + R"(,"nbf":)" + std::to_string(now - 5) + R"(,"iat":)" +
+              std::to_string(now - 5) + "}") == jwt::Verdict::OK);
+    for (const std::string extra : { R"("aud":"x")", R"("iss":"x")", R"("jti":"1")", R"("userId":"7")", R"("scope":"admin")",
+             R"("Sub":"7")" })
+    {
+        CHECK_MSG(verdictOf(R"({"sub":"1001","exp":)" + exp + "," + extra + "}") == jwt::Verdict::UNKNOWN_CLAIM, extra);
+    }
+    CHECK(verdictOf(R"({"sub":"1001","exp":)" + exp + R"(,"iat":"yesterday"})") == jwt::Verdict::UNKNOWN_CLAIM);
+    CHECK(verdictOf(R"({"exp":)" + exp + "}") == jwt::Verdict::BAD_SUBJECT);
+    CHECK(verdictOf(R"({"sub":"1001"})") == jwt::Verdict::MISSING_EXP);
+    CHECK(verdictOf(R"({"sub":"1001","sub":"7","exp":)" + exp + "}") == jwt::Verdict::MALFORMED);
+    CHECK(verdictOf(R"({"sub":"1001","exp":)" + exp + R"(,"exp":)" + std::to_string(now + 99999) + "}") ==
+        jwt::Verdict::MALFORMED);
 }
 
 // ---- credential files
@@ -465,7 +507,7 @@ TEST(auth_modes_alone_and_combined)
         // the refusals are 401, whatever the combination
         for (const AuthResult &r : { resolveNow(a, std::nullopt, std::string("test-key-unknown-zzzzzzzz")),
                  resolveNow(a, "Bearer " + jwtFor("1001", now - 1), std::nullopt),
-                 resolveNow(a, "Bearer " + jwt::signHs256(R"({"alg":"HS256"})", R"({"sub":"1001"})", JWT_SECRET),
+                 resolveNow(a, "Bearer " + jwt::signHs256(R"({"alg":"HS256","typ":"JWT"})", R"({"sub":"1001"})", JWT_SECRET),
                      std::nullopt),
                  resolveNow(a, "Bearer " + jwtFor("1001", now + 60), API_KEY), // two credentials
                  resolveNow(a, "Basic dXNlcjpwYXNz", std::nullopt), resolveNow(a, "Bearer ", std::nullopt),

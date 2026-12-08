@@ -292,9 +292,22 @@ void GatewayApi::handle(Ex ex)
 {
     const std::string_view path = ex->path();
     const std::string_view method = ex->method();
+    // GET, DELETE and the preflight read no body, so they take none: a body is refused, never ignored
+    const auto bodyRefused = [&](const char *name) {
+        if (("GET" != method && "DELETE" != method && "OPTIONS" != method) || ex->body().empty())
+        {
+            return false;
+        }
+        finish(ex, name, api::error(400, api::code::VALIDATION, "this request takes no body",
+            std::string(method) + " " + std::string(path.substr(0, 64)) + " reads no body; send none"));
+        return true;
+    };
     if ("OPTIONS" == method)
     {
-        preflight(ex);
+        if (!bodyRefused("preflight"))
+        {
+            preflight(ex);
+        }
         return;
     }
     if (0 != path.rfind(API, 0))
@@ -335,7 +348,10 @@ void GatewayApi::handle(Ex ex)
         {
             if (method == r.method)
             {
-                (this->*r.fn)(ex);
+                if (!bodyRefused(r.name))
+                {
+                    (this->*r.fn)(ex);
+                }
                 return;
             }
             allowed += (allowed.empty() ? "" : ", ") + std::string(r.method);
@@ -371,6 +387,10 @@ void GatewayApi::handle(Ex ex)
         {
             finish(ex, name, api::error(400, api::code::VALIDATION, "invalid orderId",
                 "the path's orderId must be a positive decimal integer"));
+            return;
+        }
+        if (bodyRefused(name))
+        {
             return;
         }
         if (trail)

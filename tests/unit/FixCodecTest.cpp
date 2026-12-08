@@ -122,7 +122,7 @@ std::string soh(std::string s)
 }
 
 const std::string HEADER = "49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|";
-const std::string ORDER_BODY = "11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=2|44=10|59=1|";
+const std::string ORDER_BODY = "11=order-1|55=BTC-USD|54=1|38=1|40=2|44=10|59=1|";
 
 std::string order(const std::string &header = HEADER, const std::string &body = ORDER_BODY)
 {
@@ -228,16 +228,6 @@ TEST(fix_codec_golden_corpus)
             {
                 CHECK_MSG(r.message.number(tag) == value, where + " number " + std::to_string(tag));
             }
-            for (const int tag : c.ignored)
-            {
-                bool listed = false;
-                for (const Field &f : r.message.fields())
-                {
-                    listed = listed || (f.tag == tag && f.ignored);
-                }
-                CHECK_MSG(listed && nullptr == r.message.find(tag) && !r.message.text(tag),
-                    where + " ignored " + std::to_string(tag));
-            }
         }
     }
 }
@@ -264,34 +254,25 @@ TEST(fix_codec_rows_covered)
         CHECK_MSG(accepting > 0 && refusing > 0, std::string(row) + ": " + std::to_string(accepting) +
                 " accepting, " + std::to_string(refusing) + " refusing");
     }
-    // the field classes, per inbound message and for the header: an ignored field taken and one refused for its
-    // format or value; a refused field refused
+    // per inbound message and for the header: a refused field refused (a message takes its USED fields only)
     for (const char *where : { "header", "A", "D", "F", "H", "AF" })
     {
-        int ignoredTaken = 0;
-        int ignoredChecked = 0;
         int refused = 0;
         for (const fixcorpus::Case &c : fixcorpus::load())
         {
             for (const std::string &r : c.rows)
             {
-                if (r == std::string("ignored_") + where)
-                {
-                    ("message" == c.expect ? ignoredTaken : ignoredChecked)++;
-                }
                 refused += r == std::string("refused_") + where && 2 == c.reason ? 1 : 0;
             }
         }
-        const bool needIgnored = std::string("AF") != where; // the mass status request ignores nothing
-        CHECK_MSG((!needIgnored || (ignoredTaken > 0 && ignoredChecked > 0)) && refused > 0,
-            std::string(where) + ": " + std::to_string(ignoredTaken) + " ignored taken, " +
-                std::to_string(ignoredChecked) + " ignored refused by format, " + std::to_string(refused) + " refused");
+        CHECK_MSG(refused > 0, std::string(where) + ": " + std::to_string(refused) + " refused");
     }
 }
 
-TEST(fix_codec_refused_semantic)
+TEST(fix_codec_refused_fields)
 {
-    // every REFUSED rule of the table, in the header and in each inbound message, is answered 2 wherever it stands
+    // every REFUSED rule of the table, in the header and in each inbound message, is answered 2 wherever it stands, and
+    // the table has no other use than USED and REFUSED: nothing is taken and dropped
     const Decoder d(fix44(), DecoderOptions{});
     const std::map<std::string, std::string> bodies = {
         { "A", "98=0|108=30|141=Y|554=pw|" },
@@ -307,7 +288,7 @@ TEST(fix_codec_refused_semantic)
         { "AF", "584=m|585=7|" },
     };
     int checked = 0;
-    int ignored = 0;
+    int taken = 0;
     for (const auto &[type, body] : bodies)
     {
         const MessageDef *def = fix44().message(type, Direction::IN);
@@ -319,9 +300,9 @@ TEST(fix_codec_refused_semantic)
             if (!(Outcome::REJECT == r.outcome && RejectReason::TAG_NOT_DEFINED_FOR_MESSAGE_TYPE == r.reason &&
                     tag == r.refTagId))
             {
-                if (0 == ignored++)
+                if (0 == taken++)
                 {
-                    std::printf("  refused-semantic field ignored: MsgType %s tag %d: %s\n", type.c_str(), tag,
+                    std::printf("  refused field taken: MsgType %s tag %d: %s\n", type.c_str(), tag,
                         describe(d, r).c_str());
                 }
             }
@@ -342,8 +323,7 @@ TEST(fix_codec_refused_semantic)
         }
     }
     CHECK(checked > 80);
-    CHECK_MSG(0 == ignored, std::to_string(ignored) + " of " + std::to_string(checked) +
-            ": refused-semantic field ignored");
+    CHECK_MSG(0 == taken, std::to_string(taken) + " of " + std::to_string(checked) + ": refused field taken");
 }
 
 TEST(fix_codec_same_rules_every_mode)
@@ -362,7 +342,7 @@ TEST(fix_codec_same_rules_every_mode)
     {
         inputs.push_back(base.substr(0, n));
     }
-    inputs.push_back(order(HEADER, "11=|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|"));
+    inputs.push_back(order(HEADER, "11=|55=BTC-USD|54=1|38=1|40=1|59=3|"));
     const Decoder tls(fix44(), DecoderOptions{ 4096, Transport::TLS, Direction::IN });
     const Decoder plain(fix44(), DecoderOptions{ 4096, Transport::PLAINTEXT, Direction::IN });
     int differ = 0;

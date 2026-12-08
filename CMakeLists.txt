@@ -263,3 +263,8 @@ include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
+
+# No test-only control (GW_NC_*, MD_NC_*, ...) is defined for a library or binary that is published (cmake/TestControls.cmake).
+include(TestControls)
+gw_refuse_test_controls(gw_common gw_order_entry oe_gateway_app oe_stream_app oe_projector_app oe_marketdata_app
+    oe_fix_codec oe-gateway oe-stream oe-projector oe-marketdata)

@@ -316,6 +316,74 @@ TEST(api_requests_never_name_a_user)
     CHECK(rig.asked.empty());
 }
 
+// A body takes its exact field set: every required field present, nothing else, each named once. Boost.JSON keeps the
+// last of two members with one key; the gateway refuses the body instead, so the value a reader of the first member
+// sees can never differ from the one the gateway acts on.
+TEST(api_bodies_exact_and_never_repeated)
+{
+    Rig rig;
+    rig.start();
+    CHECK(201 == rig.post("/api/v2/auth/register", creds("alice", "secret-1")).status);
+    HttpResult r = rig.post("/api/v2/auth/login", creds("alice", "secret-1"));
+    CHECK_MSG(200 == r.status, what(r));
+    r = rig.post("/api/v2/auth/login", R"({"password":"secret-1","username":"alice"})"); // order is free
+    CHECK_MSG(200 == r.status, what(r));
+    struct Case
+    {
+        std::string body;
+        const char *needle;
+    };
+    const std::vector<Case> cases = {
+        { R"({"username":"alice","password":"secret-1","otp":"123456"})", "otp" },
+        { R"({"username":"alice","password":"secret-1","remember":true})", "remember" },
+        { R"({"username":"alice","password":"secret-1","Username":"alice"})", "Username" },
+        { R"({"username":"alice"})", "password" },
+        { R"({"password":"secret-1"})", "username" },
+        { R"({})", "username" },
+        { R"({"username":"nobody","username":"alice","password":"secret-1"})", "given twice" },
+        { R"({"username":"alice","password":"wrong-pass","password":"secret-1"})", "given twice" },
+        { R"({"username":"alice","username":"alice","password":"secret-1"})", "given twice" },
+    };
+    for (const Case &c : cases)
+    {
+        r = rig.post("/api/v2/auth/login", c.body);
+        CHECK_MSG(400 == r.status && "VALIDATION" == codeOf(r) && r.body.find(c.needle) != std::string::npos,
+            c.body + " -> " + what(r));
+    }
+    r = rig.post("/api/v2/auth/register", R"({"username":"bob_1","password":"secret-1","password":"secret-2"})");
+    CHECK_MSG(400 == r.status && r.body.find("is repeated") != std::string::npos, what(r));
+    CHECK(1 == rig.rows());
+}
+
+// GET, DELETE and the CORS preflight read no body: a body is refused (400), never ignored.
+TEST(api_bodyless_routes_refuse_a_body)
+{
+    Rig rig;
+    rig.start();
+    const std::vector<std::pair<std::string, std::string>> key = { { "X-API-Key", API_KEY } };
+    HttpResult r = httpCall(rig.port, "GET", "/api/v2/auth/me", "", key);
+    CHECK_MSG(200 == r.status, what(r));
+    for (const char *target : { "/api/v2/auth/me", "/api/v2/markets", "/api/v2/status", "/api/v2/orders",
+             "/api/v2/orders/history", "/api/v2/fills", "/api/v2/balances", "/api/v2/balances/movements",
+             "/api/v2/orders/5", "/api/v2/orders/5/trail" })
+    {
+        for (const std::string &body : { std::string("{}"), std::string(R"({"marketId":1})"), std::string("x") })
+        {
+            r = httpCall(rig.port, "GET", target, body, key);
+            CHECK_MSG(400 == r.status && "VALIDATION" == codeOf(r) && r.body.find("takes no body") != std::string::npos,
+                std::string("GET ") + target + " " + body + " -> " + what(r));
+        }
+    }
+    r = httpCall(rig.port, "DELETE", "/api/v2/orders/5", "{}", key);
+    CHECK_MSG(400 == r.status && r.body.find("takes no body") != std::string::npos, what(r));
+    r = httpCall(rig.port, "OPTIONS", "/api/v2/auth/login", "{}", { { "Origin", "https://app.example.test" } });
+    CHECK_MSG(400 == r.status && r.body.find("takes no body") != std::string::npos, what(r));
+    r = httpCall(rig.port, "OPTIONS", "/api/v2/auth/login", "", { { "Origin", "https://app.example.test" } });
+    CHECK_MSG(204 == r.status, what(r));
+    r = rig.post("/api/v2/auth/logout", "{}", key);
+    CHECK_MSG(400 == r.status && r.body.find("takes no body") != std::string::npos, what(r));
+}
+
 TEST(api_identity_check)
 {
     Rig rig;
@@ -378,7 +446,7 @@ TEST(api_credentials_at_the_edge)
 {
     Rig rig;
     rig.start();
-    const std::string token = jwt::signHs256(R"({"alg":"HS256"})", R"({"sub":"777","exp":4000000000})", JWT_SECRET);
+    const std::string token = jwt::signHs256(R"({"alg":"HS256","typ":"JWT"})", R"({"sub":"777","exp":4000000000})", JWT_SECRET);
     HttpResult r = rig.get("/api/v2/auth/me", bearer(token));
     CHECK_MSG(200 == r.status && r.body == R"({"userId":"777","username":null})", what(r));
     r = rig.get("/api/v2/auth/me", bearer("dev:31"));

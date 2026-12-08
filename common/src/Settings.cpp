@@ -228,10 +228,32 @@ void checkChannel(SettingsReader &r, const std::string &name, const std::string 
         r.problem(name + ": " + error);
         return;
     }
+    // the exact parameter set: an ingress base channel takes term-length and mtu, a response channel endpoint,
+    // term-length and mtu; each is required, any other parameter (or one named twice) is refused
+    const std::vector<const char *> want = response ? std::vector<const char *>{ "endpoint", "term-length", "mtu" }
+                                                    : std::vector<const char *>{ "term-length", "mtu" };
     std::set<std::string> keys;
+    bool refused = false;
     for (const auto &kv : *params)
     {
-        keys.insert(kv.first);
+        bool allowed = false;
+        for (const char *k : want)
+        {
+            allowed = allowed || kv.first == k;
+        }
+        if (!allowed)
+        {
+            r.problem(name + ": parameter '" + kv.first + "' is not taken (" +
+                (response ? "endpoint, term-length and mtu" : "term-length and mtu") + " only), got '" + uri + "'");
+            refused = true;
+            continue;
+        }
+        if (!keys.insert(kv.first).second)
+        {
+            r.problem(name + ": parameter '" + kv.first + "' is given twice in '" + uri + "'");
+            refused = true;
+            continue;
+        }
         if ("mtu" == kv.first && !isChannelMtu(kv.second))
         {
             r.problem(name + ": mtu must be a decimal multiple of 32 in 32..65504 (the core members' value, 8192 in "
@@ -244,8 +266,7 @@ void checkChannel(SettingsReader &r, const std::string &name, const std::string 
         }
     }
     std::string missing;
-    for (const char *k : response ? std::vector<const char *>{ "endpoint", "term-length", "mtu" }
-                                  : std::vector<const char *>{ "term-length", "mtu" })
+    for (const char *k : want)
     {
         if (0 == keys.count(k))
         {
@@ -256,6 +277,10 @@ void checkChannel(SettingsReader &r, const std::string &name, const std::string 
     {
         r.problem(name + " must name " + (response ? "endpoint, term-length and mtu" : "term-length and mtu") +
             " explicitly (missing: " + missing + "), got '" + uri + "'");
+        return;
+    }
+    if (refused)
+    {
         return;
     }
     if (response)
@@ -483,8 +508,7 @@ void parseCommon(SettingsReader &r, Role role, const rt::DirProbe &probe, Common
     }
     c.tokenCacheTtlMs = r.positive("GATEWAY_TOKEN_CACHE_TTL_MS", c.tokenCacheTtlMs);
     c.tokenStaleMs = r.positive("GATEWAY_TOKEN_STALE_MS", c.tokenStaleMs);
-    // A second spelling of the stale bound must never be ignored (oe-stream would otherwise skip it silently, since
-    // it does not refuse unknown GATEWAY_ names): one name, refused by name in both binaries.
+    // A second spelling of the stale bound is refused by name, with the name to use, in both binaries.
     if (r.isSet("GATEWAY_TOKEN_CACHE_STALE_MS"))
     {
         r.problem("GATEWAY_TOKEN_CACHE_STALE_MS is not read: use GATEWAY_TOKEN_STALE_MS (the stale bound of the token "
@@ -1130,7 +1154,9 @@ ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt
             ") must be below STREAM_ENGINE_POLL_MS (" + std::to_string(s.enginePollMs) + ")");
     }
 
-    r.refuseUnknown({ "STREAM_" });
+    // the GATEWAY_ names oe-stream reads (the auth keys both binaries share) and nothing else: an oe-gateway setting in
+    // oe-stream's environment would be ignored here, so it is refused
+    r.refuseUnknown({ "STREAM_", "GATEWAY_" });
     out.errors = r.errors();
     out.records = r.records();
     return out;
