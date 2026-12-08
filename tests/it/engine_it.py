@@ -15,8 +15,9 @@ Rows:
   cap       with STREAM_ENGINE_FRAME_MIN_MS=1000 under a moving log, at most one engine frame per second (+1 slack) and
             no two frames closer than the cap; run at a 250 ms poll and again on a second stream at the default poll
             (1000 ms), where a frame held by the cap must not wait a whole extra round
-  follower  a follower SIGKILLed: its row turns unreachable from its own failed poll (connection refused), the leader and
-            the other follower keep their rows; restarted, its row comes back as a follower
+  follower  a follower SIGKILLed: its row turns unreachable from its own failed poll (connection refused; the first
+            frame may name the broken connection of a poll open at the kill), the leader and the other follower keep
+            their rows; restarted, its row comes back as a follower
   election  the leader SIGKILLed: an election frame phase end names the old leader and the new one (the member whose own
             /metrics says leader), the new term is higher; the engine frame's lastElection agrees; the old leader's row
             is unreachable. A `start` frame is reported when a round saw the election in progress.
@@ -300,7 +301,15 @@ def run(args, cluster, procs):
     ok = wait_until(lambda: (row(latest(ws), follower) or {}).get("role") == "unreachable", 10, every=0.05)
     r = row(latest(ws), follower) or {}
     check(ok, f"follower: node {follower} unreachable {time.time() - t_kill:.2f} s after its SIGKILL", json.dumps(r))
-    check("refused" in (r.get("error") or ""), f"follower: the reason is its own failed poll ({r.get('error')})")
+    # The first failed poll can be one whose connection was open when the member died: that connection breaks, which
+    # docs/api.md 5.3 names unreachable. Every later poll connects to a port nobody listens on: refused. A changed row
+    # goes out within the frame cap, so the refused row must follow within a few seconds.
+    check(r.get("error") in ("refused", "unreachable"),
+          f"follower: the first failed poll's reason is refused or a broken connection ({r.get('error')})")
+    ok = wait_until(lambda: (row(latest(ws), follower) or {}).get("error") == "refused", 5, every=0.05)
+    r = row(latest(ws), follower) or {}
+    check(ok and r.get("role") == "unreachable",
+          f"follower: the reason is its own failed poll, connection refused ({r.get('role')}, {r.get('error')})")
     check(r.get("commitPosition") is None and r.get("term") is None, "follower: no value shown for the dead node")
     f = latest(ws)
     check(f["core"]["leaderId"] == leader and row(f, leader)["role"] == "leader" and row(f, other)["role"] == "follower",
