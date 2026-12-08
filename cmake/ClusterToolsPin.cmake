@@ -6,7 +6,7 @@
 
 function(gw_read_lock lock_file)
     file(READ "${lock_file}" _lock)
-    foreach(_key cluster_tools_ref cluster_tools_tarball_sha256 money_schema_ref money_schema_sha256 money_schema_id
+    foreach(_key cluster_tools_ref cluster_tools_tarball_sha256 money_schema_blob money_schema_sha256 money_schema_id
             money_schema_version)
         string(JSON _value ERROR_VARIABLE _err GET "${_lock}" "${_key}")
         if(_err)
@@ -51,7 +51,7 @@ function(gw_check_cluster_tools_package)
     endif()
     if(NOT cluster_tools_MONEY_SCHEMA_SHA256 STREQUAL GW_LOCK_money_schema_sha256)
         message(FATAL_ERROR "the cluster_tools package carries money schema sha256 '${cluster_tools_MONEY_SCHEMA_SHA256}'; "
-            "dependencies.lock pins ${GW_LOCK_money_schema_sha256} (core ${GW_LOCK_money_schema_ref})")
+            "dependencies.lock pins ${GW_LOCK_money_schema_sha256} (core blob ${GW_LOCK_money_schema_blob})")
     endif()
     if(DEFINED cluster_tools_MONEY_SCHEMA_ID)
         set(_money_id "${cluster_tools_MONEY_SCHEMA_ID}")

@@ -19,15 +19,15 @@ pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1: $2"; FAILURES=$((FAILURES + 1)); }
 
 REF=1111111111111111111111111111111111111111
-MONEY_REF=2222222222222222222222222222222222222222
+MONEY_BLOB=2222222222222222222222222222222222222222
 MONEY_SHA=3333333333333333333333333333333333333333333333333333333333333333
 
-# fake_tarball <name> <top-dir> <money-sha-in-tree>: a cluster-tools tree with only its lock
+# fake_tarball <name> <top-dir> <money-sha-in-tree> [<money-blob-in-tree>]: a cluster-tools tree with only its lock
 fake_tarball() {
     local dir="$WORK/src-$1"
     mkdir -p "$dir/$2"
     cat > "$dir/$2/dependencies.lock" <<JSON
-{"money_schema_repo": "openexch/core", "money_schema_ref": "$MONEY_REF", "money_schema_sha256": "$3",
+{"money_schema_repo": "openexch/core", "money_schema_blob": "${4:-$MONEY_BLOB}", "money_schema_sha256": "$3",
  "money_schema_id": 2}
 JSON
     tar -czf "$WORK/$1.tar.gz" -C "$dir" "$2"
@@ -43,7 +43,7 @@ write_lock() {
   "cluster_tools_tarball_url": "$3",
   "cluster_tools_tarball_sha256": "$4",
   "money_schema_repo": "openexch/core",
-  "money_schema_ref": "$MONEY_REF",
+  "money_schema_blob": "$MONEY_BLOB",
   "money_schema_path": "core-common/src/main/resources/sbe/money-schema.xml",
   "money_schema_sha256": "$MONEY_SHA",
   "money_schema_id": 2,
@@ -106,6 +106,17 @@ else
     fail lock.refuses_a_money_schema_drift "$(cat "$WORK/drift.err")"
 fi
 
+# 4b. a tree that pins the same sha256 under another blob id is refused too (both content ids must agree)
+BLOB_SHA=$(fake_tarball blob "cluster-tools-$REF" "$MONEY_SHA" "5555555555555555555555555555555555555555")
+write_lock "$WORK/blob.lock" "$REF" "$URL" "$BLOB_SHA"
+if run_fetch blob "$WORK/blob.lock" "$WORK/blob.tar.gz"; then
+    fail lock.refuses_a_money_schema_blob_drift "accepted"
+elif grep -q "pins the money schema blob 5555555555555555555555555555555555555555" "$WORK/blob.err"; then
+    pass lock.refuses_a_money_schema_blob_drift
+else
+    fail lock.refuses_a_money_schema_blob_drift "$(cat "$WORK/blob.err")"
+fi
+
 # 5. a URL that names another commit, and a ref that is not a full sha, are refused before any download
 write_lock "$WORK/url.lock" "$REF" "https://codeload.github.com/openexch/cluster-tools/tar.gz/main" "$GOOD_SHA"
 if run_fetch url "$WORK/url.lock" "$WORK/good.tar.gz"; then
@@ -131,7 +142,8 @@ lock = json.load(open(sys.argv[1]))
 assert re.fullmatch(r"[0-9a-f]{40}", lock["cluster_tools_ref"]), "cluster_tools_ref"
 assert re.fullmatch(r"[0-9a-f]{64}", lock["cluster_tools_tarball_sha256"]), "cluster_tools_tarball_sha256"
 assert lock["cluster_tools_ref"] in lock["cluster_tools_tarball_url"], "url names the ref"
-assert re.fullmatch(r"[0-9a-f]{40}", lock["money_schema_ref"]), "money_schema_ref"
+assert re.fullmatch(r"[0-9a-f]{40}", lock["money_schema_blob"]), "money_schema_blob"
+assert "money_schema_ref" not in lock, "the money schema is pinned by content, never by a commit"
 assert re.fullmatch(r"[0-9a-f]{64}", lock["money_schema_sha256"]), "money_schema_sha256"
 assert isinstance(lock["money_schema_version"], int) and isinstance(lock["money_schema_id"], int)
 for dep in ("boost", "openssl", "libpq"):

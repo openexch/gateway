@@ -1,17 +1,20 @@
 #!/bin/bash
-# Re-pins cluster-tools: one command; it changes dependencies.lock and, when the money schema commit moves, the T1 core
-# jar pin of tests/it/t1-inputs.lock.
+# Re-pins cluster-tools: one command; it changes dependencies.lock and, when the money schema moves, the T1 core jar
+# pin of tests/it/t1-inputs.lock.
 #
 #   scripts/repin-cluster-tools.sh <40-hex cluster-tools commit sha>
 #
 # Downloads the source tarball of that commit, computes its sha256, reads the money schema pin from the tree's own
-# dependencies.lock, downloads that schema at its commit, checks its sha256 against the tree's lock and reads its
-# version, then rewrites the cluster_tools_* and money_schema_* entries of this repository's lock. Nothing is taken
-# from a branch tip: the argument is a full commit sha. Run scripts/fetch-cluster-tools.sh afterwards (CI does) to
-# verify the new pin end to end; review the diff it prints before committing.
+# dependencies.lock (content ids: money_schema_blob and money_schema_sha256), reads that blob from core main's history
+# (scripts/fetch-money-schema.sh on a blob:none clone of core: the blob must have been the schema file on core main),
+# reads its version, then rewrites the cluster_tools_* and money_schema_* entries of this repository's lock. Nothing is
+# taken from a branch tip: the argument is a full commit sha, and it must be on cluster-tools main. Run
+# scripts/fetch-cluster-tools.sh afterwards (CI does) to verify the new pin end to end; review the diff it prints before
+# committing.
 #
-# The T1 core jar (core-cluster.jar built at money_schema_ref) is pinned by that ref and the jar's sha256. When the
-# money schema commit moves, core_jar_ref follows it and core_jar_sha256 is emptied: the sha256 is the built jar's, so
+# The T1 core jar (core-cluster.jar) is built from a core main commit whose money-schema.xml is money_schema_blob and is
+# pinned by that commit and the jar's sha256. When the blob at core_jar_ref is not the new one, core_jar_ref moves to
+# the first core main commit that carries the new blob and core_jar_sha256 is emptied: the sha256 is the built jar's, so
 # it is never guessed here. The script prints the two ways to pin it (a local core build, or the sha256 the CI t1-build
 # job prints for the empty pin before it fails).
 set -euo pipefail
@@ -27,6 +30,9 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 REPO=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["cluster_tools_repo"])' "$LOCK")
+bash "$HERE/scripts/clone-main.sh" "https://github.com/$REPO.git" "$WORK/ct-main"
+git -C "$WORK/ct-main" merge-base --is-ancestor "$REF" refs/remotes/origin/main 2>/dev/null \
+    || { echo "FATAL: $REF is not on $REPO main's history; pin a main commit" >&2; exit 1; }
 URL="https://codeload.github.com/$REPO/tar.gz/$REF"
 curl -sfL --retry 3 "$URL" -o "$WORK/ct.tar.gz"
 TARBALL_SHA=$(sha256sum "$WORK/ct.tar.gz" | cut -d' ' -f1)
@@ -36,31 +42,29 @@ CT_LOCK="$WORK/x/cluster-tools-$REF/dependencies.lock"
 
 read_ct() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$CT_LOCK" "$1"; }
 MONEY_REPO=$(read_ct money_schema_repo)
-MONEY_REF=$(read_ct money_schema_ref)
+MONEY_BLOB=$(read_ct money_schema_blob)
 MONEY_PATH=$(read_ct money_schema_path)
 MONEY_SHA=$(read_ct money_schema_sha256)
 MONEY_ID=$(read_ct money_schema_id)
-# pinned by sha256 and checked right below: retrying on any error cannot let a wrong file through
-curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20 "https://raw.githubusercontent.com/$MONEY_REPO/$MONEY_REF/$MONEY_PATH" -o "$WORK/money.xml"
-GOT=$(sha256sum "$WORK/money.xml" | cut -d' ' -f1)
-[ "$GOT" = "$MONEY_SHA" ] || { echo "FATAL: money schema at $MONEY_REF is $GOT, cluster-tools $REF pins $MONEY_SHA" >&2; exit 1; }
+bash "$HERE/scripts/clone-main.sh" "https://github.com/$MONEY_REPO.git" "$WORK/core-main"
+bash "$HERE/scripts/fetch-money-schema.sh" "$WORK/core-main" "$WORK/money.xml" "$CT_LOCK"
 MONEY_VERSION=$(python3 -I -c '
 import sys, xml.etree.ElementTree as ET
 root = ET.parse(sys.argv[1]).getroot()
 print(root.attrib["version"])' "$WORK/money.xml")
 
 cp "$LOCK" "$WORK/lock.before"
-python3 -I - "$LOCK" "$REF" "$URL" "$TARBALL_SHA" "$MONEY_REPO" "$MONEY_REF" "$MONEY_PATH" "$MONEY_SHA" "$MONEY_ID" \
+python3 -I - "$LOCK" "$REF" "$URL" "$TARBALL_SHA" "$MONEY_REPO" "$MONEY_BLOB" "$MONEY_PATH" "$MONEY_SHA" "$MONEY_ID" \
     "$MONEY_VERSION" <<'PY'
 import json, sys
-path, ref, url, tsha, mrepo, mref, mpath, msha, mid, mver = sys.argv[1:]
+path, ref, url, tsha, mrepo, mblob, mpath, msha, mid, mver = sys.argv[1:]
 lock = json.load(open(path))
 lock.update({
     "cluster_tools_ref": ref,
     "cluster_tools_tarball_url": url,
     "cluster_tools_tarball_sha256": tsha,
     "money_schema_repo": mrepo,
-    "money_schema_ref": mref,
+    "money_schema_blob": mblob,
     "money_schema_path": mpath,
     "money_schema_sha256": msha,
     "money_schema_id": int(mid),
@@ -71,27 +75,32 @@ with open(path, "w") as f:
     f.write("\n")
 PY
 diff -u "$WORK/lock.before" "$LOCK" || true
-echo "re-pinned cluster-tools to $REF (tarball $TARBALL_SHA, money schema v$MONEY_VERSION at $MONEY_REF)" >&2
+echo "re-pinned cluster-tools to $REF (tarball $TARBALL_SHA, money schema v$MONEY_VERSION blob $MONEY_BLOB)" >&2
 
-# the T1 core jar follows the money schema commit; its sha256 is the built jar's, never guessed
+# the T1 core jar is built from a core main commit carrying the pinned blob; its sha256 is the built jar's, never guessed
+T1_REF=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["core_jar_ref"])' "$T1_LOCK")
+T1_BLOB=$(git -C "$WORK/core-main" rev-parse --verify --quiet "$T1_REF:$MONEY_PATH" || true)
 cp "$T1_LOCK" "$WORK/t1.before"
-T1_MOVED=$(python3 -I -c '
+if [ "$T1_BLOB" = "$MONEY_BLOB" ] && git -C "$WORK/core-main" merge-base --is-ancestor "$T1_REF" refs/remotes/origin/main; then
+    T1_MOVED=no
+else
+    MONEY_REF=$(git -C "$WORK/core-main" log --reverse --format=%H --find-object="$MONEY_BLOB" refs/remotes/origin/main \
+        -- "$MONEY_PATH" | head -n1)
+    python3 -I -c '
 import json, sys
 path, mref = sys.argv[1:]
 lock = json.load(open(path))
-if lock.get("core_jar_ref") == mref:
-    print("no")
-else:
-    lock["core_jar_ref"] = mref
-    lock["core_jar_sha256"] = ""
-    with open(path, "w") as f:
-        json.dump(lock, f, indent=2)
-        f.write("\n")
-    print("yes")' "$T1_LOCK" "$MONEY_REF")
+lock["core_jar_ref"] = mref
+lock["core_jar_sha256"] = ""
+with open(path, "w") as f:
+    json.dump(lock, f, indent=2)
+    f.write("\n")' "$T1_LOCK" "$MONEY_REF"
+    T1_MOVED=yes
+fi
 if [ "$T1_MOVED" = yes ]; then
     diff -u "$WORK/t1.before" "$T1_LOCK" || true
     cat >&2 <<EOF
-T1: core_jar_ref is now $MONEY_REF and core_jar_sha256 is empty. Pin the jar's sha256 in $(basename "$T1_LOCK") by one of:
+T1: core_jar_ref is now $MONEY_REF (the first core main commit with money schema blob $MONEY_BLOB) and core_jar_sha256 is empty. Pin the jar's sha256 in $(basename "$T1_LOCK") by one of:
   - a core checkout at that commit:
       git -C <core> fetch origin $MONEY_REF && git -C <core> checkout --detach $MONEY_REF
       (cd <core> && mvn -B -pl core-cluster -am -DskipTests package)
@@ -100,5 +109,5 @@ T1: core_jar_ref is now $MONEY_REF and core_jar_sha256 is empty. Pin the jar's s
     empty pin; that hex is the value (the core build is reproducible).
 EOF
 else
-    echo "T1: core_jar_ref is already $MONEY_REF; $(basename "$T1_LOCK") unchanged" >&2
+    echo "T1: core_jar_ref $T1_REF already carries blob $MONEY_BLOB; $(basename "$T1_LOCK") unchanged" >&2
 fi

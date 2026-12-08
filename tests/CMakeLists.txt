@@ -24,24 +24,24 @@ if(NOT EXISTS "${GW_CT_GOLDEN_DIR}/golden_frames.inc" OR NOT EXISTS "${GW_CLUSTE
         "(no adapters/sbe/tests/golden/golden_frames.inc or dependencies.lock)")
 endif()
 file(READ "${GW_CLUSTER_TOOLS_SOURCE_DIR}/dependencies.lock" _ct_lock)
-string(JSON _ct_money_ref ERROR_VARIABLE _err GET "${_ct_lock}" money_schema_ref)
-if(_err OR NOT _ct_money_ref STREQUAL GW_LOCK_money_schema_ref)
+string(JSON _ct_money_blob ERROR_VARIABLE _err GET "${_ct_lock}" money_schema_blob)
+string(JSON _ct_money_sha ERROR_VARIABLE _err2 GET "${_ct_lock}" money_schema_sha256)
+if(_err OR _err2 OR NOT _ct_money_blob STREQUAL GW_LOCK_money_schema_blob
+        OR NOT _ct_money_sha STREQUAL GW_LOCK_money_schema_sha256)
     message(FATAL_ERROR "the cluster-tools tree at ${GW_CLUSTER_TOOLS_SOURCE_DIR} pins money schema "
-        "'${_ct_money_ref}'; dependencies.lock pins ${GW_LOCK_money_schema_ref}")
+        "blob '${_ct_money_blob}' sha256 '${_ct_money_sha}'; dependencies.lock pins blob ${GW_LOCK_money_schema_blob} "
+        "sha256 ${GW_LOCK_money_schema_sha256}")
 endif()
-file(STRINGS "${GW_CT_GOLDEN_DIR}/golden_frames.inc" _ct_golden_core REGEX "^// core: Build-Sha " LIMIT_COUNT 1)
-string(REGEX REPLACE "^// core: Build-Sha ([0-9a-f]+).*" "\\1" _ct_golden_core "${_ct_golden_core}")
-string(LENGTH "${_ct_golden_core}" _ct_golden_core_length)
-if(_ct_golden_core_length LESS 7)
-    message(FATAL_ERROR "${GW_CT_GOLDEN_DIR}/golden_frames.inc names no core Build-Sha")
-endif()
-string(SUBSTRING "${GW_LOCK_money_schema_ref}" 0 ${_ct_golden_core_length} _lock_prefix)
-if(NOT _ct_golden_core STREQUAL _lock_prefix)
-    message(FATAL_ERROR "${GW_CT_GOLDEN_DIR}/golden_frames.inc was written by core ${_ct_golden_core}; "
-        "dependencies.lock pins ${GW_LOCK_money_schema_ref}")
+file(STRINGS "${GW_CT_GOLDEN_DIR}/golden_frames.inc" _ct_golden_core REGEX "^// core: money schema sha256 "
+    LIMIT_COUNT 1)
+string(REGEX REPLACE "^// core: money schema sha256 ([0-9a-f]+).*" "\\1" _ct_golden_core "${_ct_golden_core}")
+if(NOT _ct_golden_core STREQUAL GW_LOCK_money_schema_sha256)
+    message(FATAL_ERROR "${GW_CT_GOLDEN_DIR}/golden_frames.inc was written by a core jar with money schema sha256 "
+        "'${_ct_golden_core}'; dependencies.lock pins ${GW_LOCK_money_schema_sha256}")
 endif()
 
-set(GW_WIRE_TEST_DEFINITIONS ${GW_MONEY_SCHEMA_DEFINITIONS} GW_MONEY_SCHEMA_REF="${GW_LOCK_money_schema_ref}")
+set(GW_WIRE_TEST_DEFINITIONS ${GW_MONEY_SCHEMA_DEFINITIONS}
+    GW_MONEY_SCHEMA_SHA256="${GW_LOCK_money_schema_sha256}")
 
 # The session tests drive the wrapper over the cluster-tools FakeTransport (client/tests of the same verified tree).
 set(GW_CT_FAKE_TRANSPORT_DIR "${GW_CLUSTER_TOOLS_SOURCE_DIR}/client/tests")

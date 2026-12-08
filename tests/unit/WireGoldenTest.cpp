@@ -225,9 +225,10 @@ std::vector<std::uint8_t> registration(cluster_tools::client::SessionClass sessi
 
 TEST(wire_golden_corpus_is_the_pinned_core)
 {
-    CHECK_MSG(std::string(GOLDEN_CORE_BUILD_SHA) == GW_MONEY_SCHEMA_REF,
-        std::string("gateway_frames.inc was generated from core ") + GOLDEN_CORE_BUILD_SHA +
-            "; dependencies.lock pins " + GW_MONEY_SCHEMA_REF + " (tests/golden/regen.sh)");
+    CHECK_MSG(std::string(GOLDEN_CORE_MONEY_SCHEMA_SHA256) == GW_MONEY_SCHEMA_SHA256,
+        std::string("gateway_frames.inc was generated from a core jar with money schema sha256 ") +
+            GOLDEN_CORE_MONEY_SCHEMA_SHA256 + "; dependencies.lock pins " + GW_MONEY_SCHEMA_SHA256 +
+            " (tests/golden/regen.sh)");
     CHECK(GW_MONEY_SCHEMA_ID == MONEY_SCHEMA_ID);
     CHECK(GW_MONEY_SCHEMA_VERSION == MONEY_SCHEMA_VERSION);
     CHECK(12 == MONEY_SCHEMA_VERSION);

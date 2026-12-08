@@ -13,6 +13,25 @@ permissions:
   contents: read
 
 jobs:
+  # The commits this repository pins are main commits of their repositories, never a branch commit a squash merge drops:
+  # cluster_tools_ref here (scripts/repin-cluster-tools.sh refuses another too); core_jar_ref is checked in t1-build.
+  pins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: cluster_tools_ref is on cluster-tools main
+        run: |
+          set -euo pipefail
+          lock() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' dependencies.lock "$1"; }
+          REF=$(lock cluster_tools_ref)
+          scripts/clone-main.sh "https://github.com/$(lock cluster_tools_repo).git" "${RUNNER_TEMP}/ct-main"
+          git -C "${RUNNER_TEMP}/ct-main" merge-base --is-ancestor "$REF" refs/remotes/origin/main \
+            || { echo "::error::dependencies.lock cluster_tools_ref $REF is not on $(lock cluster_tools_repo) main's history"; exit 1; }
+          echo "cluster_tools_ref $REF is on $(lock cluster_tools_repo) main"
+
   build-test:
     runs-on: ubuntu-24.04
     # The build, the unit and integration tests and the negative-control builds together take about 45 minutes on a
@@ -209,10 +228,10 @@ jobs:
 
   # T1 (ctest -L t1): the gateway, stream and projector binaries against a real three-member core cluster and a
   # PostgreSQL container. The inputs are pinned in tests/it/t1-inputs.lock: core-cluster.jar is built from openexch/core
-  # at core_jar_ref, which must be the money_schema_ref of dependencies.lock, and must hash to core_jar_sha256 (the core
-  # build is reproducible: project.build.outputTimestamp); CoreProbe.java is taken from probe_repo at probe_ref and must
-  # hash to probe_source_sha256. No core jar is published for a money schema commit, hence the build here, cached by its
-  # ref and sha256 so that it runs once per pin. Every case is RUN_SERIAL (a core cluster takes the host), so the cases
+  # at core_jar_ref, which must be on core main's history and carry the money schema of dependencies.lock
+  # (money_schema_blob at money_schema_path), and must hash to core_jar_sha256 (the core build is reproducible:
+  # project.build.outputTimestamp); CoreProbe.java is taken from probe_repo at probe_ref and must hash to
+  # probe_source_sha256. The jar is built here, cached by its ref and sha256 so that it runs once per pin. Every case is RUN_SERIAL (a core cluster takes the host), so the cases
   # are split over runners (t1), never run side by side on one.
   t1-build:
     runs-on: ubuntu-24.04
@@ -254,13 +273,24 @@ jobs:
           for key in ("core_jar_sha256", "probe_source_sha256"):
               if not re.fullmatch(r"[0-9a-f]{64}", t1[key]) and not (key == "core_jar_sha256" and t1[key] == ""):
                   raise SystemExit(f"t1-inputs.lock: {key} must be a sha256, got {t1[key]!r}")
-          if t1["core_jar_ref"] != lock["money_schema_ref"]:
-              raise SystemExit(f"t1-inputs.lock: core_jar_ref {t1['core_jar_ref']} is not the money_schema_ref "
-                               f"{lock['money_schema_ref']} of dependencies.lock: build core-cluster.jar at that commit "
-                               "and pin its ref and sha256")
           for key, value in t1.items():
               print(f"{key}={value}")
           PY
+
+      # core_jar_ref is a core main commit (never a branch commit a squash merge drops) whose money-schema.xml is the
+      # blob dependencies.lock pins: checked on every run, cache hit or not
+      - name: Check core_jar_ref against core main and the money schema pin
+        env:
+          CORE_JAR_REF: ${{ steps.pins.outputs.core_jar_ref }}
+        run: |
+          set -euo pipefail
+          lock() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' dependencies.lock "$1"; }
+          scripts/clone-main.sh "https://github.com/$(lock money_schema_repo).git" "${RUNNER_TEMP}/core-main"
+          git -C "${RUNNER_TEMP}/core-main" merge-base --is-ancestor "${CORE_JAR_REF}" refs/remotes/origin/main \
+            || { echo "::error::t1-inputs.lock core_jar_ref ${CORE_JAR_REF} is not on core main's history"; exit 1; }
+          have=$(git -C "${RUNNER_TEMP}/core-main" rev-parse "${CORE_JAR_REF}:$(lock money_schema_path)")
+          [ "$have" = "$(lock money_schema_blob)" ] \
+            || { echo "::error::core ${CORE_JAR_REF} has money schema blob $have; dependencies.lock pins $(lock money_schema_blob)"; exit 1; }
 
       - name: Restore core-cluster.jar of the pin
         id: core-cache
