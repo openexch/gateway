@@ -1045,14 +1045,25 @@ TEST(history_read_order_under_concurrent_apply)
     const std::string url = historyDatabase("gw_hist_order");
     const std::int64_t user = 41;
     // the writer: one transaction per batch, the rows of events (n + 1 .. n + 5) and the heartbeat's cursor moved with
-    // them; fill f of event e is trade e
+    // them; fill f of event e is trade e. It writes until the reader is done; the reader is done once it has read
+    // kPages pages AND the writer has committed kEvents events, so the reads overlap at least that much writing however
+    // the two threads are scheduled. Both counts are bounded by one overall deadline that fails the case by name.
+    constexpr int kPages = 300;
+    constexpr std::int64_t kEvents = 500;
+    const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(60);
     sql(url, "UPDATE gateway_history_heartbeat_v1 SET applied_event_seq = 0");
     std::atomic<bool> writing{ true };
     std::atomic<std::int64_t> committed{ 0 };
+    std::string writerError; // set by the writer before it stops on a failed batch; read after join
     std::thread writer([&] {
         PGconn *c = PQconnectdb(url.c_str());
+        if (CONNECTION_OK != PQstatus(c))
+        {
+            writerError = std::string("connect: ") + PQerrorMessage(c);
+            writing = false;
+        }
         std::int64_t n = 0;
-        while (writing.load() && n < 20'000)
+        while (writing.load())
         {
             const std::string from = std::to_string(n + 1);
             const std::string to = std::to_string(n + 5);
@@ -1061,7 +1072,17 @@ TEST(history_read_order_under_concurrent_apply)
                 "g FROM generate_series(" + from + ", " + to + ") g; SELECT pg_sleep(0.002); UPDATE "
                 "gateway_history_heartbeat_v1 SET applied_event_seq = " + to + ", beat_at = clock_timestamp(); COMMIT")
                 .c_str());
+            const bool ok = PGRES_COMMAND_OK == PQresultStatus(r);
+            if (!ok)
+            {
+                writerError = "batch " + from + ".." + to + ": " + PQerrorMessage(c);
+            }
             PQclear(r);
+            if (!ok)
+            {
+                writing = false;
+                break;
+            }
             n += 5;
             committed = n;
         }
@@ -1070,9 +1091,16 @@ TEST(history_read_order_under_concurrent_apply)
     PgHistoryStore store(historySettings(url));
     int pages = 0;
     int lacking = 0;
+    std::set<std::int64_t> seenAsOf; // the distinct asOf.eventSeq values the pages carried: the reads saw the writes
     std::string example;
-    while (pages < 300)
+    bool timedOut = false;
+    while (writing.load() && (pages < kPages || committed.load() < kEvents))
     {
+        if (std::chrono::steady_clock::now() > giveUp)
+        {
+            timedOut = true;
+            break;
+        }
         history::PageRequest req;
         req.kind = history::Kind::FILLS;
         req.userId = user;
@@ -1085,6 +1113,7 @@ TEST(history_read_order_under_concurrent_apply)
             break;
         }
         pages++;
+        seenAsOf.insert(page.eventSeq);
         // the newest 1000 rows: every trade in (eventSeq - 999 .. eventSeq] must be there
         std::set<std::int64_t> trades;
         for (const std::string &item : page.items)
@@ -1105,8 +1134,15 @@ TEST(history_read_order_under_concurrent_apply)
     }
     writing = false;
     writer.join();
-    std::printf("  read order: %d pages over %lld committed events\n", pages, static_cast<long long>(committed.load()));
-    CHECK_MSG(committed.load() > 100, "the writer committed " + std::to_string(committed.load()) + " events");
+    std::printf("  read order: %d pages over %lld committed events, %zu distinct asOf.eventSeq\n", pages,
+        static_cast<long long>(committed.load()), seenAsOf.size());
+    CHECK_MSG(writerError.empty(), "the writer stopped on a failed batch: " + writerError);
+    CHECK_MSG(!timedOut, "60 s passed with " + std::to_string(pages) + " of " + std::to_string(kPages) + " pages read and " +
+        std::to_string(committed.load()) + " of " + std::to_string(kEvents) + " events committed");
+    CHECK_MSG(pages >= kPages && committed.load() >= kEvents, "the reads overlapped " + std::to_string(committed.load()) +
+        " committed events over " + std::to_string(pages) + " pages");
+    CHECK_MSG(seenAsOf.size() > 1, "the pages saw the writer move asOf.eventSeq (" + std::to_string(seenAsOf.size()) +
+        " distinct values)");
     if (lacking > 0)
     {
         CHECK_MSG(false, "asOf.eventSeq claims rows the page lacks: " + std::to_string(lacking) + " pages, first " +

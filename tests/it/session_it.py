@@ -14,8 +14,8 @@ Checks:
         re-offered, one order per key (a second create with each key answers duplicate with the same order)
   timeout  egress muted past the deadline -> OUTCOME_UNKNOWN; the retry with the same key while the first reply arrives:
         the first reply is dropped and counted, the retry gets its own answer (duplicate, its own correlation id)
-  budget  a burst of balance reads above the bucket: queued, then OVERLOADED at the deadline; the core sees at most
-        rate x 1.2 per second
+  budget  a burst of balance reads above the bucket: queued, then OVERLOADED at the deadline (a read whose token came
+        in the last moment is OUTCOME_UNKNOWN); every read has an outcome; the core sees at most rate x 1.2 per second
   streak  N creates time out in a row (N = the ready timeout streak): /ready fails timeout_streak while /ready/session
         holds; late replies do not clear it, one reply does
   ack loss  a create applied by the core with its ack unread; the session is closed 1..N duty cycles later (random, the
@@ -421,15 +421,32 @@ def run(args, cluster):
     N = 400
     start = time.time()
     tickets = b.submit(f"balances {N} 1001", N)
+    # every read ends by its own deadline, so the wait ends on the last outcome; the bound only catches a lost one
     outs = b.wait_outcomes(tickets, deadline_s + 20)
+    missing = sum(1 for o in outs if o is None)
     answered = [o for o in outs if o and o["kind"] == "REPLY"]
     overloaded = [o for o in outs if o and o["kind"] == "OVERLOADED"]
+    # A token can come in the last moment before the shared deadline: that read is offered (the session offers until
+    # the deadline's own cycle) and its reply cannot come back in time, so it ends OUTCOME_UNKNOWN (504), as any
+    # request offered and unanswered at its deadline does. It reached the core, so it counts toward the core's rate.
+    late = [o for o in outs if o and o["kind"] == "OUTCOME_UNKNOWN"]
+    other = [o for o in outs if o and o["kind"] not in ("REPLY", "OVERLOADED", "OUTCOME_UNKNOWN")]
+    offered = len(answered) + len(late)
     seconds = max(float(max(int(o["ms"]) for o in answered)) / 1000.0, deadline_s) if answered else deadline_s
-    per_s = len(answered) / seconds
-    print(f"query budget: {len(answered)} answered, {len(overloaded)} OVERLOADED, {per_s:.1f}/s over {seconds:.1f} s "
+    per_s = offered / seconds
+    print(f"query budget: {len(answered)} answered, {len(late)} OUTCOME_UNKNOWN at the deadline, {len(overloaded)} "
+          f"OVERLOADED, {len(other)} other, {missing} without an outcome; {per_s:.1f}/s offered over {seconds:.1f} s "
           f"(bound {rate * 1.2:.1f}/s), wall {time.time() - start:.1f} s", flush=True)
-    check(len(answered) + len(overloaded) == N and len(overloaded) > 0, "queued, then OVERLOADED at the deadline",
-          f"{len(answered)} + {len(overloaded)}")
+    for o in late:
+        print(f"query budget: late read {json.dumps(o)}", flush=True)
+    check(missing == 0, f"every read has an outcome ({missing} of {N} without one: a lost outcome)")
+    check(not other, "every read is answered, OVERLOADED or OUTCOME_UNKNOWN", str(other[:3]))
+    check(len(answered) + len(late) + len(overloaded) == N and len(overloaded) > 0,
+          "queued, then OVERLOADED at the deadline", f"{len(answered)} + {len(late)} + {len(overloaded)}")
+    # waitms is the read's wait for its budget token: a late read got its token within the last second of its deadline
+    check(all(int(o["offers"]) >= 1 and int(o["waitms"]) >= (deadline_s - 1) * 1000 for o in late) and len(late) <= burst,
+          f"an OUTCOME_UNKNOWN read was offered in the last second before its deadline ({len(late)}, at most {burst})",
+          str(late[:3]))
     check(per_s <= rate * 1.2, "the core sees at most rate x 1.2 queries per second", f"{per_s:.1f}/s")
     check(all(int(o["offers"]) == 0 for o in overloaded), "an OVERLOADED read was never offered")
     no_refused(b, "B")
