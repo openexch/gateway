@@ -11,7 +11,7 @@
 # Rows refused_<MsgType|header> cover the fields the table refuses, per message (a message takes its USED fields only).
 
 case f_by_orig_clordid
-wire 8=FIX.4.4|9=76|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|10=054|
+wire 8=FIX.4.4|9=117|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|10=144|
 expect message
 msgtype F
 field 35 F
@@ -21,9 +21,12 @@ field 34 2
 field 52 20261128-12:00:00.000
 field 41 order-1
 field 11 cancel-1
+field 55 BTC-USD
+field 54 1
+field 60 20261128-12:00:00.000
 
 case f_by_order_id
-wire 8=FIX.4.4|9=84|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|41=order-1|11=cancel-1|10=159|
+wire 8=FIX.4.4|9=125|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|41=order-1|11=cancel-1|55=BTC-USD|54=2|60=20261128-12:00:00.000|10=250|
 expect message
 field 35 F
 field 49 CLIENT1
@@ -33,32 +36,48 @@ field 52 20261128-12:00:00.000
 field 37 1001
 field 41 order-1
 field 11 cancel-1
+field 55 BTC-USD
+field 54 2
+field 60 20261128-12:00:00.000
 
 case f_orig_clordid_missing
 row required
-wire 8=FIX.4.4|9=73|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|11=cancel-1|10=128|
+wire 8=FIX.4.4|9=114|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|11=cancel-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|10=218|
 expect reject 1 41
+
+case f_transact_time_missing
+row required
+# TransactTime is required by 4.4 on the cancel
+wire 8=FIX.4.4|9=92|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|55=BTC-USD|54=1|10=166|
+expect reject 1 60
+text required tag 60 (TransactTime) missing
+
+case f_symbol_missing
+row required
+wire 8=FIX.4.4|9=106|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|54=1|60=20261128-12:00:00.000|10=244|
+expect reject 1 55
+
+case f_side_missing
+row required
+wire 8=FIX.4.4|9=112|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|55=BTC-USD|60=20261128-12:00:00.000|10=179|
+expect reject 1 54
 
 case f_order_qty
 row refused_F
+# OrderQty is optional in 4.4 and the cancel does not use it: refused
 wire 8=FIX.4.4|9=122|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|55=BTC-USD|54=1|38=1|60=20261128-12:00:00.000|10=102|
-expect reject 2 55
+expect reject 2 38
 
-case f_without_the_repeated_order_fields
-wire 8=FIX.4.4|9=76|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|10=054|
-expect message
-field 35 F
-field 49 CLIENT1
-field 56 OEX
-field 34 2
-field 52 20261128-12:00:00.000
-field 41 order-1
-field 11 cancel-1
+case f_side_still_checked
+row type
+# a required tag the cancel does not act on is still checked for format
+wire 8=FIX.4.4|9=118|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|55=BTC-USD|54=12|60=20261128-12:00:00.000|10=195|
+expect reject 6 54
 
-case f_refused_side_whatever_its_value
-row refused_F
-wire 8=FIX.4.4|9=82|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|54=12|10=061|
-expect reject 2 54
+case f_transact_time_still_checked
+row type
+wire 8=FIX.4.4|9=113|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|55=BTC-USD|54=1|60=20261128-25:00:00|10=210|
+expect reject 6 60
 
 case f_refused_instrument_and_references
 row refused_F
@@ -67,22 +86,22 @@ expect reject 2 526
 
 case f_conditional_cancel
 row refused_F
-wire 8=FIX.4.4|9=98|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|586=20261128-11:00:00|10=116|
+wire 8=FIX.4.4|9=139|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|586=20261128-11:00:00|55=BTC-USD|54=1|60=20261128-12:00:00.000|10=206|
 expect reject 2 586
 
 case f_list
 row refused_F
-wire 8=FIX.4.4|9=86|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|66=list-1|10=251|
+wire 8=FIX.4.4|9=127|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|66=list-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|10=085|
 expect reject 2 66
 
 case f_parties
 row refused_F
-wire 8=FIX.4.4|9=91|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|453=1|448=desk|10=195|
+wire 8=FIX.4.4|9=132|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|453=1|448=desk|55=BTC-USD|54=1|60=20261128-12:00:00.000|10=029|
 expect reject 2 453
 
 case f_same_text_in_two_tags
 row duplicate
-wire 8=FIX.4.4|9=75|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=order-1|10=235|
+wire 8=FIX.4.4|9=116|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|10=069|
 expect message
 field 35 F
 field 49 CLIENT1
@@ -91,3 +110,27 @@ field 34 2
 field 52 20261128-12:00:00.000
 field 41 order-1
 field 11 order-1
+field 55 BTC-USD
+field 54 1
+field 60 20261128-12:00:00.000
+
+case f_spec_required_set
+# the FIX 4.4 required set (11, 41, 55, 54, 60): taken
+wire 8=FIX.4.4|9=117|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|10=144|
+expect message
+field 35 F
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 41 order-1
+field 11 cancel-1
+field 55 BTC-USD
+field 54 1
+field 60 20261128-12:00:00.000
+
+case f_optional_tag_not_used
+row refused_F
+# Text (58) is optional in 4.4 and the gateway does not act on it: refused
+wire 8=FIX.4.4|9=130|35=F|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|41=order-1|11=cancel-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|58=cancel it|10=153|
+expect reject 2 58

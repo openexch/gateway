@@ -200,7 +200,14 @@ constexpr FieldDef FIELDS[] = {
     { 9005, "OeResumeFromEventSeq", U, Y, {} },
 };
 
-// Uses (FixTable.h): USED and REFUSED (2, "not supported"). A field is taken only when the gateway acts on it.
+// Uses (FixTable.h): USED and REFUSED (2, "not supported"). A message takes exactly the tags FIX 4.4 makes required
+// for it plus the tags the gateway acts on; every other tag the version defines for it is refused. The 4.4 required
+// sets (header 8, 9, 34, 35, 49, 52, 56; Logon 98, 108; TestRequest 112; ResendRequest 7, 16; Reject 45;
+// SequenceReset 36; NewOrderSingle 11, 54, 40, 60 and the Instrument block's Symbol 55; OrderCancelRequest 11, 41, 54,
+// 60, 55; OrderStatusRequest 11, 54, 55; OrderMassStatusRequest 584, 585) are taken from the FIX 4.4 data
+// dictionaries of QuickFIX (spec/FIX44.xml) and QuickFIX/J (quickfixj-messages-fix44 FIX44.xml); docs/api.md lists
+// the accepted set of each message. A required tag the gateway does not act on (TransactTime: the core stamps the
+// order; the cancel's and status request's Symbol and Side) is taken and checked for format, then not used.
 constexpr Use X = Use::REFUSED;
 
 // After 8, 9 and 35. Sub and location IDs of the sender and target, PossResend, the informational header tags and
@@ -230,9 +237,9 @@ constexpr FieldRule LOGOUT[] = { { 58, false }, { 354, false, X }, { 355, false,
 // is the application layer's decision (an ExecutionReport reject, not a session Reject). Account is used on every
 // message that carries it: it must name the session's own user.
 constexpr FieldRule NEW_ORDER_SINGLE[] = { { 11, true }, { 1, false }, { 18, false }, { 111, false }, { 55, true },
-    { 54, true }, { 38, true }, { 40, true }, { 44, false }, { 99, false }, { 59, true }, { 126, false },
-    // refused: the client's own references and text, TransactTime (the core stamps the order), HandlInst
-    { 21, false, X }, { 60, false, X }, { 58, false, X }, { 526, false, X }, { 583, false, X },
+    { 54, true }, { 60, true }, { 38, true }, { 40, true }, { 44, false }, { 99, false }, { 59, true }, { 126, false },
+    // refused: the client's own references and text, HandlInst (optional in 4.4)
+    { 21, false, X }, { 58, false, X }, { 526, false, X }, { 583, false, X },
     // refused: execution, settlement, routing, instrument and reporting instructions this gateway cannot honour
     { 15, false, X }, { 22, false, X }, { 48, false, X }, { 63, false, X }, { 64, false, X }, { 65, false, X },
     { 75, false, X }, { 77, false, X }, { 78, false, X }, { 100, false, X }, { 110, false, X }, { 114, false, X },
@@ -242,17 +249,18 @@ constexpr FieldRule NEW_ORDER_SINGLE[] = { { 11, true }, { 1, false }, { 18, fal
     { 453, false, X }, { 460, false, X }, { 516, false, X }, { 528, false, X }, { 529, false, X }, { 544, false, X },
     { 581, false, X }, { 660, false, X }, { 847, false, X }, { 854, false, X }, { 354, false, X },
     { 355, false, X } };
-// The cancel acts on OrigClOrdID (or OrderID) alone: the instrument, side, quantity and time it would repeat are refused.
+// The cancel acts on OrigClOrdID (or OrderID) alone. Symbol, Side and TransactTime are required by 4.4: taken, checked
+// for format, not used; the optional quantity and instrument fields it would repeat are refused.
 constexpr FieldRule ORDER_CANCEL_REQUEST[] = { { 41, true }, { 37, false }, { 11, true }, { 1, false },
-    { 55, false, X }, { 54, false, X }, { 60, false, X }, { 38, false, X }, { 152, false, X }, { 48, false, X },
+    { 55, true }, { 54, true }, { 60, true }, { 38, false, X }, { 152, false, X }, { 48, false, X },
     { 22, false, X }, { 65, false, X }, { 167, false, X }, { 207, false, X }, { 460, false, X }, { 58, false, X },
     { 526, false, X }, { 583, false, X },
     // refused: a conditional cancel (OrigOrdModTime), a list, parties, compliance reporting
     { 66, false, X }, { 586, false, X }, { 453, false, X }, { 376, false, X }, { 516, false, X }, { 581, false, X },
     { 660, false, X }, { 354, false, X }, { 355, false, X } };
-// at least one of 37 and 11: the application layer's rule (BusinessMessageReject 5)
-constexpr FieldRule ORDER_STATUS_REQUEST[] = { { 37, false }, { 11, false }, { 790, false }, { 1, false },
-    { 55, false, X }, { 54, false, X }, { 48, false, X }, { 22, false, X }, { 65, false, X }, { 167, false, X },
+// ClOrdID, Symbol and Side are required by 4.4; OrderID is optional and, when present, selects the order.
+constexpr FieldRule ORDER_STATUS_REQUEST[] = { { 37, false }, { 11, true }, { 790, false }, { 1, false },
+    { 55, true }, { 54, true }, { 48, false, X }, { 22, false, X }, { 65, false, X }, { 167, false, X },
     { 207, false, X }, { 460, false, X }, { 526, false, X }, { 583, false, X },
     { 453, false, X }, { 660, false, X } };
 // Symbol and Side select; any other selector would narrow the answer in a way this gateway does not apply.

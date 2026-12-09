@@ -40,3 +40,18 @@ case lo_text_tab
 row nonascii
 wire 8=FIX.4.4|9=60|35=5|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|58=a\x09b|10=020|
 expect reject 6 58
+
+case lo_spec_required_set
+# 4.4 requires no body tag on Logout
+wire 8=FIX.4.4|9=53|35=5|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|10=159|
+expect message
+field 35 5
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+
+case lo_optional_tag_not_used
+# EncodedTextLen (354) is optional in 4.4 and the gateway does not act on it: refused
+wire 8=FIX.4.4|9=75|35=5|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|58=bye|354=4|355=abcd|10=001|
+expect reject 2 354

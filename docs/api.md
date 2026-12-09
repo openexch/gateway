@@ -1062,3 +1062,37 @@ entry of `TICKERS`) are the matching engine's journal time of the newest trade; 
 the matching engine's sending time of the book frame; the envelope `timestamp` of `TRADES_BATCH` and `TICKERS`, and
 `PONG`'s, is the time `oe-marketdata` sent the frame. A candle's `time` (`CANDLE_HISTORY`, `CANDLE_UPDATE`,
 `GET /api/candles`) is its bucket start in epoch microseconds.
+
+## 10. FIX 4.4 inbound messages (codec)
+
+The FIX codec (`fix/`, `oe_fix_codec`) decodes a FIX 4.4 session strictly. A message takes exactly the tags FIX 4.4
+makes required for it plus the tags the gateway acts on. A required tag is checked for format even when the gateway
+then does not act on it. Every other tag that 4.4 defines for the message, header tags included, is refused with a
+session Reject, SessionRejectReason 2 ("not supported"), whatever its value. A tag 4.4 does not define for the message
+is also refused (2), and a tag outside 4.4 is refused (0). A missing required tag is refused (1) and a repeated tag
+(13). Nothing is taken and dropped.
+
+The 4.4 required sets come from the FIX 4.4 data dictionaries of QuickFIX (`spec/FIX44.xml`) and QuickFIX/J
+(`quickfixj-messages-fix44`, `FIX44.xml`). The sets are the fields marked `required='Y'`, with required components
+expanded. Both dictionaries mark the Instrument component required on NewOrderSingle, OrderCancelRequest and
+OrderStatusRequest, and its Symbol (55) is the one Instrument field taken. HandlInst (21) is optional in 4.4 and is
+refused.
+
+| Message | Required (4.4) | Required (gateway) | Optional, taken | Refused, for example |
+|---|---|---|---|---|
+| Standard header | 49, 56, 34, 52 (8, 9, 35 frame the message) | | 43 PossDupFlag, 122 OrigSendingTime | 50, 57, 142, 143, 97, 115, 128, 369, 347 |
+| Logon `A` | 98, 108 | 554 Password | 141, 553, 789, 9001, 9005 | 464, 95/96, 383, 384 |
+| Heartbeat `0` | | | 112 | header optional tags only |
+| TestRequest `1` | 112 | | | header optional tags only |
+| ResendRequest `2` | 7, 16 | | | header optional tags only |
+| Reject `3` | 45 | | 371, 372, 373, 58 | 354/355 |
+| SequenceReset `4` | 36 | | 123 | header optional tags only |
+| Logout `5` | | | 58 | 354/355 |
+| NewOrderSingle `D` | 11, 55, 54, 60, 40 | 38 OrderQty, 59 TimeInForce | 1, 18, 111, 44, 99, 126 | 21 HandlInst, 58, 526, 583, 15, 48, 110, 152, 432, 453, ... |
+| OrderCancelRequest `F` | 11, 41, 55, 54, 60 | | 37, 1 | 38, 152, 48, 58, 66, 526, 583, 586, 453, ... |
+| OrderStatusRequest `H` | 11, 55, 54 | | 37, 790, 1 | 48, 22, 526, 583, 453, ... |
+| OrderMassStatusRequest `AF` | 584, 585 | | 55, 54, 1 | 48, 336, 453, 625, ... |
+
+The gateway acts on neither TransactTime (60, because the core stamps the order) nor the Symbol and Side of a cancel or
+status request (the order is named by its ids). These tags are still required and are checked for format.
+`fix/Fix44Table.cpp` holds the full refused list of every message.

@@ -46,3 +46,19 @@ case rj_ref_seq_num_missing
 row required
 wire 8=FIX.4.4|9=59|35=3|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|373=1|10=175|
 expect reject 1 45
+
+case rj_spec_required_set
+# the FIX 4.4 required set (45): taken
+wire 8=FIX.4.4|9=58|35=3|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|45=3|10=124|
+expect message
+field 35 3
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 45 3
+
+case rj_optional_tag_not_used
+# EncodedTextLen (354) is optional in 4.4 and the gateway does not act on it: refused
+wire 8=FIX.4.4|9=73|35=3|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|45=3|354=4|355=abcd|10=236|
+expect reject 2 354

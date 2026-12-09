@@ -80,3 +80,21 @@ case af_security_id
 row refused_AF
 wire 8=FIX.4.4|9=92|35=AF|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|584=mass-7|585=1|55=BTC-USD|48=BTCUSD|10=005|
 expect reject 2 48
+
+case af_spec_required_set
+# the FIX 4.4 required set (584, 585): taken
+wire 8=FIX.4.4|9=71|35=AF|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|584=mass-8|585=7|10=000|
+expect message
+field 35 AF
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 584 mass-8
+field 585 7
+
+case af_optional_tag_not_used
+row refused_AF
+# TradingSessionSubID (625) is optional in 4.4 and the gateway does not act on it: refused
+wire 8=FIX.4.4|9=79|35=AF|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|584=mass-9|585=7|625=PRE|10=203|
+expect reject 2 625

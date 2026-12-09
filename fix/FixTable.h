@@ -27,7 +27,8 @@
 //     without one is an invalid MsgType (11), as is a value outside this list.
 //
 // Every header and body rule has one of two uses; a message takes exactly its USED fields and nothing else:
-//   USED       the gateway acts on the field; it may be required (missing: 1).
+//   USED       the version makes the field required for the message, or the gateway acts on it; either way it is
+//              checked for format. A required field is USED (missing: 1), even one the gateway then does not act on.
 //   REFUSED    the version defines the field for the message, but this gateway does not take it: refused (2) with a
 //              text naming it as not supported. A field is never taken and dropped: one the gateway would not act on
 //              (a repeated instrument, a sub ID, a client reference) is refused like one whose meaning it cannot honour.

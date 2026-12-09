@@ -14,7 +14,7 @@ case d_limit_gtc
 row type
 row enum
 row empty
-wire 8=FIX.4.4|9=109|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1.5|40=2|44=50000.25|59=1|10=138|
+wire 8=FIX.4.4|9=134|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1.5|40=2|44=50000.25|59=1|10=068|
 expect message
 msgtype D
 seq 2
@@ -26,19 +26,21 @@ field 52 20261128-12:00:00.000
 field 11 order-1
 field 55 BTC-USD
 field 54 1
+field 60 20261128-12:00:00.000
 field 38 1.5
 field 40 2
 field 44 50000.25
 field 59 1
 number 38 150000000
 number 44 5000025000000
+number 60 1795867200000
 number 34 2
 number 52 1795867200000
 
 case d_every_optional_tag
 row not_defined
 row unknown_tag
-wire 8=FIX.4.4|9=187|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=0b7f6c2e-5a1d-4c3e-9f20-1a2b3c4d5e6f|1=42|18=6|111=0.5|55=ETH-USD|54=2|38=10|40=4|44=2000|99=1999.5|59=6|126=20261129-00:00:00.000|10=021|
+wire 8=FIX.4.4|9=208|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=0b7f6c2e-5a1d-4c3e-9f20-1a2b3c4d5e6f|1=42|18=6|111=0.5|55=ETH-USD|54=2|60=20261128-12:00:00|38=10|40=4|44=2000|99=1999.5|59=6|126=20261129-00:00:00.000|10=013|
 expect message
 field 35 D
 field 49 CLIENT1
@@ -51,6 +53,7 @@ field 18 6
 field 111 0.5
 field 55 ETH-USD
 field 54 2
+field 60 20261128-12:00:00
 field 38 10
 field 40 4
 field 44 2000
@@ -63,7 +66,7 @@ number 126 1795910400000
 
 case d_header_tags_in_any_order
 row order
-wire 8=FIX.4.4|9=95|35=D|34=2|52=20261128-12:00:00.000|56=OEX|49=CLIENT1|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=204|
+wire 8=FIX.4.4|9=120|35=D|34=2|52=20261128-12:00:00.000|56=OEX|49=CLIENT1|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=173|
 expect message
 field 35 D
 field 34 2
@@ -73,13 +76,14 @@ field 49 CLIENT1
 field 11 order-1
 field 55 BTC-USD
 field 54 1
+field 60 20261128-12:00:00.000
 field 38 1
 field 40 1
 field 59 3
 
 case d_quantity_leading_zeros
 row type
-wire 8=FIX.4.4|9=100|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=001.50|40=1|59=3|10=226|
+wire 8=FIX.4.4|9=125|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=001.50|40=1|59=3|10=165|
 expect message
 field 35 D
 field 49 CLIENT1
@@ -89,6 +93,7 @@ field 52 20261128-12:00:00.000
 field 11 order-1
 field 55 BTC-USD
 field 54 1
+field 60 20261128-12:00:00.000
 field 38 001.50
 field 40 1
 field 59 3
@@ -96,7 +101,7 @@ number 38 150000000
 
 case d_price_at_the_int64_bound
 row type
-wire 8=FIX.4.4|9=128|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=2|38=0.00000001|40=2|44=92233720368.54775807|59=1|10=099|
+wire 8=FIX.4.4|9=153|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=2|60=20261128-12:00:00.000|38=0.00000001|40=2|44=92233720368.54775807|59=1|10=029|
 expect message
 field 35 D
 field 49 CLIENT1
@@ -106,6 +111,7 @@ field 52 20261128-12:00:00.000
 field 11 order-1
 field 55 BTC-USD
 field 54 2
+field 60 20261128-12:00:00.000
 field 38 0.00000001
 field 40 2
 field 44 92233720368.54775807
@@ -115,7 +121,7 @@ number 44 9223372036854775807
 
 case d_time_in_force_missing
 row required
-wire 8=FIX.4.4|9=90|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|10=232|
+wire 8=FIX.4.4|9=115|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|10=210|
 expect reject 1 59
 text required tag 59 (TimeInForce) missing
 msgtype D
@@ -123,45 +129,45 @@ seq 2
 
 case d_sender_comp_id_missing
 row required
-wire 8=FIX.4.4|9=84|35=D|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=047|
+wire 8=FIX.4.4|9=109|35=D|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=025|
 expect reject 1 49
 text required tag 49 (SenderCompID) missing
 
 case d_cash_order_qty
 row refused_D
-wire 8=FIX.4.4|9=98|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|152=100|40=1|59=3|10=092|
+wire 8=FIX.4.4|9=123|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|152=100|40=1|59=3|10=061|
 expect reject 2 152
 text tag 152 (CashOrderQty) is not supported on MsgType D
 
 case d_parties_group
 row refused_D
-wire 8=FIX.4.4|9=124|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|453=1|448=desk-7|447=D|452=3|55=BTC-USD|54=1|38=1|40=1|59=3|10=022|
+wire 8=FIX.4.4|9=149|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|453=1|448=desk-7|447=D|452=3|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=217|
 expect reject 2 453
 
 case d_expire_date
 row refused_D
-wire 8=FIX.4.4|9=113|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=2|44=1|59=6|432=20261129|10=060|
+wire 8=FIX.4.4|9=138|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=2|44=1|59=6|432=20261129|10=255|
 expect reject 2 432
 
 case d_gateway_tag_of_another_message
 row not_defined
-wire 8=FIX.4.4|9=102|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|9001=Y|10=082|
+wire 8=FIX.4.4|9=127|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|9001=Y|10=021|
 expect reject 2 9001
 
 case d_trailer_tag_in_the_body
 row not_defined
-wire 8=FIX.4.4|9=108|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|93=4|89=abcd|10=014|
+wire 8=FIX.4.4|9=133|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|93=4|89=abcd|10=200|
 expect reject 2 93
 
 case d_on_behalf_of_comp_id
 row refused_header
-wire 8=FIX.4.4|9=105|35=D|49=CLIENT1|56=OEX|115=OTHER|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=075|
+wire 8=FIX.4.4|9=130|35=D|49=CLIENT1|56=OEX|115=OTHER|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=005|
 expect reject 2 115
 text tag 115 (OnBehalfOfCompID) is not supported on MsgType D
 
 case d_deliver_to_comp_id
 row refused_header
-wire 8=FIX.4.4|9=105|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|128=OTHER|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=079|
+wire 8=FIX.4.4|9=130|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|128=OTHER|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=009|
 expect reject 2 128
 
 case d_sender_sub_id
@@ -171,174 +177,174 @@ expect reject 2 50
 
 case d_unknown_tag
 row unknown_tag
-wire 8=FIX.4.4|9=102|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|7777=x|55=BTC-USD|54=1|38=1|40=1|59=3|10=131|
+wire 8=FIX.4.4|9=127|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|7777=x|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=070|
 expect reject 0 7777
 text invalid tag number 7777
 seq 2
 
 case d_tag_with_a_leading_zero
 row unknown_tag
-wire 8=FIX.4.4|9=96|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|055=BTC-USD|54=1|38=1|40=1|59=3|10=253|
+wire 8=FIX.4.4|9=121|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|055=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=222|
 expect reject 0 0
 text invalid tag number
 
 case d_field_without_equals
 row unknown_tag
-wire 8=FIX.4.4|9=87|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55|54=1|38=1|40=1|59=3|10=158|
+wire 8=FIX.4.4|9=112|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=127|
 expect reject 0 0
 
 case d_tag_of_ten_digits
 row unknown_tag
-wire 8=FIX.4.4|9=103|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|1000000055=BTC-USD|54=1|38=1|40=1|59=3|10=115|
+wire 8=FIX.4.4|9=128|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|1000000055=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=054|
 expect reject 0 0
 
 case d_symbol_twice
 row duplicate
-wire 8=FIX.4.4|9=106|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|55=ETH-USD|38=1|40=1|59=3|10=151|
+wire 8=FIX.4.4|9=131|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|55=ETH-USD|60=20261128-12:00:00.000|38=1|40=1|59=3|10=081|
 expect reject 13 55
 text tag 55 (Symbol) appears more than once
 seq 2
 
 case d_begin_string_again
 row duplicate
-wire 8=FIX.4.4|9=105|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|8=FIX.4.4|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=021|
+wire 8=FIX.4.4|9=130|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|8=FIX.4.4|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=207|
 expect reject 13 8
 
 case d_msg_type_again
 row duplicate
-wire 8=FIX.4.4|9=100|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|35=D|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=217|
+wire 8=FIX.4.4|9=125|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|35=D|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=156|
 expect reject 13 35
 
 case d_sequence_number_twice
 row duplicate
-wire 8=FIX.4.4|9=100|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|34=3|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=199|
+wire 8=FIX.4.4|9=125|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|34=3|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=138|
 expect reject 13 34
 seq 2
 
 case d_sending_time_after_the_body
 row order
-wire 8=FIX.4.4|9=95|35=D|49=CLIENT1|56=OEX|34=2|11=order-1|52=20261128-12:00:00.000|55=BTC-USD|54=1|38=1|40=1|59=3|10=204|
+wire 8=FIX.4.4|9=120|35=D|49=CLIENT1|56=OEX|34=2|11=order-1|52=20261128-12:00:00.000|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=173|
 expect reject 14 52
 text tag 52 (SendingTime) out of order: a header tag after the body
 
 case d_poss_dup_after_the_body
 row order
-wire 8=FIX.4.4|9=100|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|43=Y|10=237|
+wire 8=FIX.4.4|9=125|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|43=Y|10=176|
 expect reject 14 43
 
 case d_empty_clordid
 row empty
-wire 8=FIX.4.4|9=88|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=|55=BTC-USD|54=1|38=1|40=1|59=3|10=084|
+wire 8=FIX.4.4|9=113|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=053|
 expect reject 4 11
 text tag 11 (ClOrdID) without a value
 
 case d_empty_quantity
 row empty
-wire 8=FIX.4.4|9=94|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=|40=1|59=3|10=154|
+wire 8=FIX.4.4|9=119|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=|40=1|59=3|10=132|
 expect reject 4 38
 
 case d_side_3
 row enum
-wire 8=FIX.4.4|9=95|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=3|38=1|40=1|59=3|10=206|
+wire 8=FIX.4.4|9=120|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=3|60=20261128-12:00:00.000|38=1|40=1|59=3|10=175|
 expect reject 5 54
 text value incorrect for tag 54 (Side)
 
 case d_ord_type_pegged
 row enum
-wire 8=FIX.4.4|9=95|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=P|59=3|10=235|
+wire 8=FIX.4.4|9=120|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=P|59=3|10=204|
 expect reject 5 40
 
 case d_time_in_force_day
 row enum
-wire 8=FIX.4.4|9=95|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=0|10=201|
+wire 8=FIX.4.4|9=120|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=0|10=170|
 expect reject 5 59
 
 case d_handl_inst_2
-row enum
 row refused_D
+# HandlInst is optional in 4.4 and the gateway does not use it: refused whatever its value
 wire 8=FIX.4.4|9=125|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|21=2|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=133|
 expect reject 2 21
 
 case d_exec_inst_other
 row enum
-wire 8=FIX.4.4|9=105|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|18=E|55=BTC-USD|54=1|38=1|40=2|44=1|59=1|10=182|
+wire 8=FIX.4.4|9=130|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|18=E|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=2|44=1|59=1|10=112|
 expect reject 5 18
 
 case d_side_two_characters
 row type
-wire 8=FIX.4.4|9=96|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=12|38=1|40=1|59=3|10=255|
+wire 8=FIX.4.4|9=121|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=12|60=20261128-12:00:00.000|38=1|40=1|59=3|10=224|
 expect reject 6 54
 
 case d_quantity_nine_fraction_digits
 row type
-wire 8=FIX.4.4|9=105|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1.123456789|40=1|59=3|10=255|
+wire 8=FIX.4.4|9=130|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1.123456789|40=1|59=3|10=185|
 expect reject 6 38
 text incorrect data format for tag 38 (OrderQty)
 
 case d_quantity_signed
 row type
-wire 8=FIX.4.4|9=96|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=-1|40=1|59=3|10=250|
+wire 8=FIX.4.4|9=121|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=-1|40=1|59=3|10=219|
 expect reject 6 38
 
 case d_quantity_plus_sign
 row type
-wire 8=FIX.4.4|9=96|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=+1|40=1|59=3|10=248|
+wire 8=FIX.4.4|9=121|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=+1|40=1|59=3|10=217|
 expect reject 6 38
 
 case d_quantity_exponent
 row type
-wire 8=FIX.4.4|9=97|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1e5|40=1|59=3|10=104|
+wire 8=FIX.4.4|9=122|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1e5|40=1|59=3|10=073|
 expect reject 6 38
 
 case d_price_above_the_int64_bound
 row type
-wire 8=FIX.4.4|9=119|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=2|44=92233720368.54775808|59=1|10=181|
+wire 8=FIX.4.4|9=144|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=2|44=92233720368.54775808|59=1|10=111|
 expect reject 6 44
 
 case d_price_trailing_point
 row type
-wire 8=FIX.4.4|9=101|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=2|44=1.|59=1|10=244|
+wire 8=FIX.4.4|9=126|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=2|44=1.|59=1|10=183|
 expect reject 6 44
 
 case d_price_leading_point
 row type
-wire 8=FIX.4.4|9=101|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=2|44=.5|59=1|10=248|
+wire 8=FIX.4.4|9=126|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=2|44=.5|59=1|10=187|
 expect reject 6 44
 
 case d_transact_time_november_31
 row type
 wire 8=FIX.4.4|9=116|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261131-12:00:00|38=1|40=1|59=3|10=238|
-expect reject 2 60
+expect reject 6 60
 
 case d_transact_time_microseconds
 row type
 wire 8=FIX.4.4|9=123|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000000|38=1|40=1|59=3|10=064|
-expect reject 2 60
+expect reject 6 60
 
 case d_sequence_number_not_a_number
 row type
-wire 8=FIX.4.4|9=97|35=D|49=CLIENT1|56=OEX|34=two|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=246|
+wire 8=FIX.4.4|9=122|35=D|49=CLIENT1|56=OEX|34=two|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=215|
 expect reject 6 34
 seq none
 
 case d_symbol_not_ascii
 row nonascii
-wire 8=FIX.4.4|9=94|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-\xC3\xA9|54=1|38=1|40=1|59=3|10=075|
+wire 8=FIX.4.4|9=119|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-\xc3\xa9|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=053|
 expect reject 6 55
 
 case d_clordid_control_character
 row nonascii
-wire 8=FIX.4.4|9=96|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order\x07-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=212|
+wire 8=FIX.4.4|9=121|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order\x07-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=181|
 expect reject 6 11
 
 case d_clordid_delete_character
 row nonascii
-wire 8=FIX.4.4|9=94|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order\x7F|55=BTC-USD|54=1|38=1|40=1|59=3|10=236|
+wire 8=FIX.4.4|9=119|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order\x7f|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=214|
 expect reject 6 11
 
 case d_clordid_with_a_space
 row nonascii
-wire 8=FIX.4.4|9=95|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order 1|55=BTC-USD|54=1|38=1|40=1|59=3|10=191|
+wire 8=FIX.4.4|9=120|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order 1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=160|
 expect message
 field 35 D
 field 49 CLIENT1
@@ -348,13 +354,14 @@ field 52 20261128-12:00:00.000
 field 11 order 1
 field 55 BTC-USD
 field 54 1
+field 60 20261128-12:00:00.000
 field 38 1
 field 40 1
 field 59 3
 
 case d_first_refusal_wins
 row unknown_tag
-wire 8=FIX.4.4|9=95|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=|7777=x|55=BTC-USD|54=1|38=1|40=1|59=3|10=228|
+wire 8=FIX.4.4|9=120|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=|7777=x|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=197|
 expect reject 4 11
 
 case d_refused_fields
@@ -362,91 +369,82 @@ row refused_D
 wire 8=FIX.4.4|9=169|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|21=1|526=ref-7|583=link-2|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=2|44=10|59=1|58=from the desk|10=128|
 expect reject 2 21
 
-case d_refused_transact_time_whatever_its_value
-row refused_D
+case d_transact_time_hour_25
+row type
 wire 8=FIX.4.4|9=116|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-25:00:00|38=1|40=1|59=3|10=248|
-expect reject 2 60
+expect reject 6 60
 
 case d_without_transact_time
+row required
 wire 8=FIX.4.4|9=95|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=204|
-expect message
-field 35 D
-field 49 CLIENT1
-field 56 OEX
-field 34 2
-field 52 20261128-12:00:00.000
-field 11 order-1
-field 55 BTC-USD
-field 54 1
-field 38 1
-field 40 1
-field 59 3
+expect reject 1 60
+text required tag 60 (TransactTime) missing
 
 case d_min_qty
 row refused_D
-wire 8=FIX.4.4|9=109|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|110=0.5|40=2|44=10|59=1|10=097|
+wire 8=FIX.4.4|9=134|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|110=0.5|40=2|44=10|59=1|10=027|
 expect reject 2 110
 text tag 110 (MinQty) is not supported on MsgType D
 
 case d_ex_destination
 row refused_D
-wire 8=FIX.4.4|9=104|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|100=XNAS|55=BTC-USD|54=1|38=1|40=1|59=3|10=252|
+wire 8=FIX.4.4|9=129|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|100=XNAS|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=191|
 expect reject 2 100
 
 case d_currency
 row refused_D
-wire 8=FIX.4.4|9=102|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|15=USD|10=129|
+wire 8=FIX.4.4|9=127|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|15=USD|10=068|
 expect reject 2 15
 
 case d_settlement
 row refused_D
-wire 8=FIX.4.4|9=112|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|63=0|64=20261130|55=BTC-USD|54=1|38=1|40=1|59=3|10=000|
+wire 8=FIX.4.4|9=137|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|63=0|64=20261130|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=195|
 expect reject 2 63
 
 case d_position_effect
 row refused_D
-wire 8=FIX.4.4|9=100|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|77=O|10=234|
+wire 8=FIX.4.4|9=125|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|77=O|10=173|
 expect reject 2 77
 
 case d_peg_offset
 row refused_D
-wire 8=FIX.4.4|9=110|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=2|44=10|59=1|211=-0.5|10=136|
+wire 8=FIX.4.4|9=135|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=2|44=10|59=1|211=-0.5|10=075|
 expect reject 2 211
 
 case d_max_show
 row refused_D
-wire 8=FIX.4.4|9=108|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=10|40=2|44=10|59=1|210=1|10=047|
+wire 8=FIX.4.4|9=133|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=10|40=2|44=10|59=1|210=1|10=233|
 expect reject 2 210
 
 case d_allocations_group
 row refused_D
-wire 8=FIX.4.4|9=115|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|78=1|79=acct-2|80=1|55=BTC-USD|54=1|38=1|40=1|59=3|10=082|
+wire 8=FIX.4.4|9=140|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|78=1|79=acct-2|80=1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=012|
 expect reject 2 78
 
 case d_security_id
 row refused_D
-wire 8=FIX.4.4|9=116|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|48=US0000000000|22=4|54=1|38=1|40=1|59=3|10=254|
+wire 8=FIX.4.4|9=141|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|48=US0000000000|22=4|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=184|
 expect reject 2 48
 
 case d_order_capacity
 row refused_D
-wire 8=FIX.4.4|9=101|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|528=A|10=014|
+wire 8=FIX.4.4|9=126|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|528=A|10=209|
 expect reject 2 528
 
 case d_unclassified_tag_of_the_message
 row refused_D
-wire 8=FIX.4.4|9=107|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|117=quote-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=089|
+wire 8=FIX.4.4|9=132|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|117=quote-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=019|
 expect reject 2 117
 text tag 117 not defined for MsgType D
 
 case d_version_tag_of_another_message
 row not_defined
-wire 8=FIX.4.4|9=104|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|262=md-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=250|
+wire 8=FIX.4.4|9=129|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|262=md-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=189|
 expect reject 2 262
 
 case d_unassigned_version_tag
 row unknown_tag
-wire 8=FIX.4.4|9=100|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|20=0|55=BTC-USD|54=1|38=1|40=1|59=3|10=191|
+wire 8=FIX.4.4|9=125|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|20=0|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=130|
 expect reject 0 20
 
 case d_refused_header_tag_after_the_body
@@ -457,10 +455,33 @@ expect reject 2 50
 
 case d_on_behalf_of_sub_id
 row refused_header
-wire 8=FIX.4.4|9=108|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|116=trader-2|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=174|
+wire 8=FIX.4.4|9=133|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|116=trader-2|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=104|
 expect reject 2 116
 
 case d_hops_group
 row refused_header
-wire 8=FIX.4.4|9=109|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|627=1|628=HUB|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=195|
+wire 8=FIX.4.4|9=134|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|627=1|628=HUB|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=125|
 expect reject 2 627
+
+case d_spec_required_set
+# the FIX 4.4 required set (11, 55, 54, 60, 40) and the tags the gateway needs (38, 59): taken
+wire 8=FIX.4.4|9=120|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=173|
+expect message
+field 35 D
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 11 order-1
+field 55 BTC-USD
+field 54 1
+field 60 20261128-12:00:00.000
+field 38 1
+field 40 1
+field 59 3
+
+case d_optional_tag_not_used
+row refused_D
+# Text (58) is optional in 4.4 and the gateway does not act on it: refused
+wire 8=FIX.4.4|9=129|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|58=hello|10=117|
+expect reject 2 58

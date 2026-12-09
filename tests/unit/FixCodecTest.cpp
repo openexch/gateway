@@ -6,7 +6,8 @@
 //   fix_codec_golden_corpus            every corpus case decodes to its expectation, once per transport mode
 //   fix_codec_rows_covered             every framing and field rule has an accepting and a refusing corpus case,
 //                                      and every field class of every inbound message its cases
-//   fix_codec_refused_semantic         every REFUSED field of the table is refused, never dropped
+//   fix_table_spec_required            every tag FIX 4.4 requires on an inbound message is a required USED rule
+//   fix_codec_refused_fields           every REFUSED field of the table is refused, never dropped
 //   fix_codec_same_rules_every_mode    TLS and plaintext decoders answer every corpus case and mutation alike
 //   fix_codec_checksum                 every wrong CheckSum value is refused
 //   fix_codec_bodylength               every wrong BodyLength value is refused
@@ -25,7 +26,9 @@
 #include <map>
 #include <random>
 #include <set>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "Check.h"
 #include "FixCorpus.h"
@@ -122,7 +125,7 @@ std::string soh(std::string s)
 }
 
 const std::string HEADER = "49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|";
-const std::string ORDER_BODY = "11=order-1|55=BTC-USD|54=1|38=1|40=2|44=10|59=1|";
+const std::string ORDER_BODY = "11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=2|44=10|59=1|";
 
 std::string order(const std::string &header = HEADER, const std::string &body = ORDER_BODY)
 {
@@ -269,6 +272,49 @@ TEST(fix_codec_rows_covered)
     }
 }
 
+TEST(fix_table_spec_required)
+{
+    // The FIX 4.4 required sets of the standard header and every inbound message, from the QuickFIX and QuickFIX/J 4.4
+    // data dictionaries (FIX44.xml, required='Y', required components expanded; Symbol for the Instrument block). 8, 9
+    // and 35 are framing. Each is a required USED rule: taken and checked for format, never refused.
+    const std::map<std::string, std::vector<int>> spec = {
+        { "A", { 98, 108 } },
+        { "0", {} },
+        { "1", { 112 } },
+        { "2", { 7, 16 } },
+        { "3", { 45 } },
+        { "4", { 36 } },
+        { "5", {} },
+        { "D", { 11, 54, 40, 60, 55 } },
+        { "F", { 11, 41, 54, 60, 55 } },
+        { "H", { 11, 54, 55 } },
+        { "AF", { 584, 585 } },
+    };
+    auto required = [](std::span<const FieldRule> rules, int tag) {
+        for (const FieldRule &rule : rules)
+        {
+            if (rule.tag == tag)
+            {
+                return rule.required && Use::USED == rule.use;
+            }
+        }
+        return false;
+    };
+    for (int tag : { 34, 49, 52, 56 })
+    {
+        CHECK_MSG(required(fix44().header, tag), "header " + std::to_string(tag));
+    }
+    for (const auto &[type, tags] : spec)
+    {
+        const MessageDef *def = fix44().message(type, Direction::IN);
+        CHECK_MSG(nullptr != def, type);
+        for (int tag : tags)
+        {
+            CHECK_MSG(required(def->body, tag), type + " " + std::to_string(tag));
+        }
+    }
+}
+
 TEST(fix_codec_refused_fields)
 {
     // every REFUSED rule of the table, in the header and in each inbound message, is answered 2 wherever it stands, and
@@ -283,8 +329,8 @@ TEST(fix_codec_refused_fields)
         { "4", "36=5|" },
         { "5", "" },
         { "D", ORDER_BODY },
-        { "F", "41=order-1|11=cancel-1|" },
-        { "H", "37=1001|" },
+        { "F", "41=order-1|11=cancel-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|" },
+        { "H", "11=order-1|55=BTC-USD|54=1|" },
         { "AF", "584=m|585=7|" },
     };
     int checked = 0;

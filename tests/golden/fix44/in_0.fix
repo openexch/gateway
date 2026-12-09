@@ -78,3 +78,19 @@ case hb_poss_dup_not_boolean
 row type
 wire 8=FIX.4.4|9=58|35=0|49=CLIENT1|56=OEX|34=2|43=1|52=20261128-12:00:00.000|10=117|
 expect reject 6 43
+
+case hb_spec_required_set
+# 4.4 requires no body tag on Heartbeat
+wire 8=FIX.4.4|9=53|35=0|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|10=154|
+expect message
+field 35 0
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+
+case hb_optional_tag_not_used
+row refused_header
+# Heartbeat defines no optional body tag the gateway leaves unused; the header optional SenderSubID (50) is refused
+wire 8=FIX.4.4|9=74|35=0|49=CLIENT1|50=desk-1|56=OEX|34=2|52=20261128-12:00:00.000|112=TEST-1|10=181|
+expect reject 2 50

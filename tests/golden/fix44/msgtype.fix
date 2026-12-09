@@ -80,7 +80,7 @@ expect reject 13 49
 
 case mt_new_order_single_is_supported
 row unsupported
-wire 8=FIX.4.4|9=95|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|38=1|40=1|59=3|10=204|
+wire 8=FIX.4.4|9=120|35=D|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|10=173|
 expect message
 
 case mt_lowercase_of_a_supported_type

@@ -25,3 +25,20 @@ case tr_without_id
 row required
 wire 8=FIX.4.4|9=53|35=1|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|10=155|
 expect reject 1 112
+
+case tr_spec_required_set
+# the FIX 4.4 required set (112): taken
+wire 8=FIX.4.4|9=64|35=1|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|112=TEST-1|10=013|
+expect message
+field 35 1
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 112 TEST-1
+
+case tr_optional_tag_not_used
+row refused_header
+# TestRequest has no optional body tag; the header optional PossResend (97) is refused
+wire 8=FIX.4.4|9=69|35=1|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|97=N|112=TEST-1|10=014|
+expect reject 2 97
