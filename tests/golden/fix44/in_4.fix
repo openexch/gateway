@@ -8,8 +8,7 @@
 #   msgtype <value>, seq <n>|none   the MsgType and MsgSeqNum the result reports
 #   field <tag> <value>         a decoded message's fields from MsgType on, every one, in wire order
 #   number <tag> <n>            a field's value read by type (10^-8 units, ms since the epoch, the integer)
-#   ignored <tag>               an IGNORED field: listed among the fields, never returned by the getters
-# Rows ignored_<MsgType|header> and refused_<MsgType|header> cover the field classes of the table per message.
+# Rows refused_<MsgType|header> cover the fields the table refuses, per message (a message takes its USED fields only).
 
 case sr_gap_fill
 wire 8=FIX.4.4|9=65|35=4|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|123=Y|36=10|10=214|
@@ -33,3 +32,20 @@ case sr_gap_fill_lowercase
 row type
 wire 8=FIX.4.4|9=65|35=4|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|123=y|36=10|10=246|
 expect reject 6 123
+
+case sr_spec_required_set
+# the FIX 4.4 required set (36): taken
+wire 8=FIX.4.4|9=59|35=4|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|36=10|10=172|
+expect message
+field 35 4
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 36 10
+
+case sr_optional_tag_not_used
+row refused_header
+# SequenceReset's one optional body tag, GapFillFlag, is used; the header optional SenderLocationID (142) is refused
+wire 8=FIX.4.4|9=67|35=4|49=CLIENT1|142=LDN|56=OEX|34=2|52=20261128-12:00:00.000|36=10|10=094|
+expect reject 2 142

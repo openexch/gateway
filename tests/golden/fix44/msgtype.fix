@@ -8,8 +8,7 @@
 #   msgtype <value>, seq <n>|none   the MsgType and MsgSeqNum the result reports
 #   field <tag> <value>         a decoded message's fields from MsgType on, every one, in wire order
 #   number <tag> <n>            a field's value read by type (10^-8 units, ms since the epoch, the integer)
-#   ignored <tag>               an IGNORED field: listed among the fields, never returned by the getters
-# Rows ignored_<MsgType|header> and refused_<MsgType|header> cover the field classes of the table per message.
+# Rows refused_<MsgType|header> cover the fields the table refuses, per message (a message takes its USED fields only).
 
 case mt_unknown
 row msgtype

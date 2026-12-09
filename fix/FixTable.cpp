@@ -30,7 +30,6 @@ const char *nameOf(Use u) noexcept
     switch (u)
     {
     case Use::USED: return "USED";
-    case Use::IGNORED: return "IGNORED";
     case Use::REFUSED: return "REFUSED";
     }
     return "?";

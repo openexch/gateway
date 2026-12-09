@@ -322,6 +322,54 @@ TEST(ws_user_in_a_frame_closes_4003)
     CHECK_MSG(4003 == c.closeCode, "a userId in a client frame closes 4003, got " + std::to_string(c.closeCode));
 }
 
+// Every op takes its exact key set, each key once: an extra key, a missing one or a key named twice is an error
+// VALIDATION and the op is not acted on; the exact frame is taken.
+TEST(ws_frames_exact_and_never_repeated)
+{
+    Edge edge;
+    WsClient c;
+    CHECK(c.connect(edge.port(), { { "Authorization", "Bearer dev:508" } }));
+    const auto errorOf = [&](const std::string &frame) {
+        c.send(frame);
+        const auto e = c.until("error");
+        return e ? std::string(e->at("code").as_string()) + " " + std::string(e->at("error").as_string())
+                 : std::string("<no error frame>");
+    };
+    c.send(R"({"op":"ping"})");
+    CHECK_MSG(c.until("pong").has_value(), "the exact ping is answered");
+    struct Case
+    {
+        const char *frame;
+        const char *needle;
+    };
+    for (const Case &k : { Case{ R"({"op":"ping","x":1})", "unknown field x" },
+             Case{ R"({"op":"subscribe","channels":["orders"],"since":0})", "unknown field since" },
+             Case{ R"({"op":"unsubscribe","channels":["orders"],"resume":{"eventSeq":0}})", "unknown field resume" },
+             Case{ R"({"op":"subscribe"})", "channels" },
+             Case{ R"({"channels":["orders"]})", "names its op" },
+             Case{ R"({"op":"ping","op":"ping"})", "op is given twice" },
+             Case{ R"({"op":"subscribe","channels":["engine"],"channels":["orders"]})", "channels is given twice" },
+             Case{ R"({"op":"subscribe","channels":["orders"],"resume":{"eventSeq":0,"eventSeq":5}})",
+                 "eventSeq is given twice" } })
+    {
+        const std::string got = errorOf(k.frame);
+        CHECK_MSG(0 == got.rfind("VALIDATION ", 0) && std::string::npos != got.find(k.needle),
+            std::string(k.frame) + " -> " + got);
+    }
+    c.send(R"({"op":"subscribe","channels":["orders"]})");
+    const auto sub = c.until("subscribed");
+    CHECK_MSG(sub && 1 == sub->at("channels").as_array().size(), "the exact subscribe is taken");
+
+    // before the credential: an auth frame that names its token twice is not taken
+    WsClient a;
+    CHECK(a.connect(edge.port()));
+    a.send(R"({"op":"auth","token":"nobody","token":"dev:509"})");
+    const auto e = a.until("error");
+    CHECK_MSG(e && "VALIDATION" == e->at("code").as_string() &&
+            std::string::npos != std::string(e->at("error").as_string()).find("token is given twice"),
+        "a repeated token is refused");
+}
+
 TEST(ws_no_foreign_event)
 {
     Edge edge;

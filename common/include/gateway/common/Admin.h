@@ -11,7 +11,8 @@
 #include "gateway/common/Settings.h"
 #include "gateway/common/Status.h"
 
-// The admin endpoints, served on the admin bind only (never on the public listener), GET only:
+// The admin endpoints, served on the admin bind only (never on the public listener). Exact paths (anything else 404),
+// GET only (405), no query string (400, an empty "?" included):
 //   /health          200 while the media driver is connected and the duty heartbeat is younger than the watchdog
 //                    bound, else 503 (status STARTING before the driver connects, STALLED after); JSON: process, version,
 //                    build sha, cluster-tools sha, money schema, driver mode and dir, duty heartbeat age, session

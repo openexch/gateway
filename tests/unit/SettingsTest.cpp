@@ -243,7 +243,7 @@ TEST(channels_must_name_mtu_term_length_and_endpoint)
         "GATEWAY_CORE_INGRESS_CHANNEL", "missing: term-length, mtu");
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_CORE_INGRESS_CHANNEL",
                     "aeron:udp?endpoint=10.0.0.1:9010|term-length=4m|mtu=8192" } })),
-        "GATEWAY_CORE_INGRESS_CHANNEL", "must not carry endpoint=");
+        "GATEWAY_CORE_INGRESS_CHANNEL", "parameter 'endpoint' is not taken");
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_CORE_RESPONSE_CHANNEL", "aeron:udp?term-length=4m|mtu=8192" } })),
         "GATEWAY_CORE_RESPONSE_CHANNEL", "missing: endpoint");
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_CORE_RESPONSE_CHANNEL",
@@ -252,6 +252,39 @@ TEST(channels_must_name_mtu_term_length_and_endpoint)
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_CORE_RESPONSE_CHANNEL", "aeron:ipc?term-length=4m" } })),
         "GATEWAY_CORE_RESPONSE_CHANNEL", "aeron:udp");
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_CORE_INGRESS", "10.0.0.1:9010" } })), "GATEWAY_CORE_INGRESS");
+}
+
+// The exact parameter set of each channel: the required ones are accepted in any order; any other Aeron parameter, or
+// one named twice, is refused by name (it would change the channel the core members expect without a check here).
+TEST(channels_take_exactly_their_parameters)
+{
+    for (const std::string ok : { "aeron:udp?term-length=4m|mtu=8192", "aeron:udp?mtu=8192|term-length=4m" })
+    {
+        const auto r = gw(with(gatewayEnv(), { { "GATEWAY_CORE_INGRESS_CHANNEL", ok } }));
+        CHECK_MSG(r.ok(), ok + joined(r.errors));
+    }
+    const auto resp = gw(with(gatewayEnv(), { { "GATEWAY_CORE_RESPONSE_CHANNEL",
+        "aeron:udp?mtu=8192|endpoint=10.0.0.9:0|term-length=4m" } }));
+    CHECK_MSG(resp.ok(), joined(resp.errors));
+    for (const std::string extra : { "interface=10.0.0.0/24", "ttl=4", "so-sndbuf=2m", "so-rcvbuf=2m", "rcv-wnd=1m",
+             "linger=0", "reliable=false", "sparse=true", "control=10.0.0.1:1", "control-mode=dynamic", "tags=1,2",
+             "session-id=5", "alias=x", "Mtu=8192" })
+    {
+        const std::string key = extra.substr(0, extra.find('='));
+        onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_CORE_INGRESS_CHANNEL",
+                        "aeron:udp?term-length=4m|mtu=8192|" + extra } })),
+            "GATEWAY_CORE_INGRESS_CHANNEL", "parameter '" + key + "' is not taken");
+        onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_CORE_RESPONSE_CHANNEL",
+                        "aeron:udp?endpoint=10.0.0.9:0|term-length=4m|mtu=8192|" + extra } })),
+            "GATEWAY_CORE_RESPONSE_CHANNEL", "parameter '" + key + "' is not taken");
+    }
+    onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_CORE_INGRESS_CHANNEL", "aeron:udp?term-length=4m|mtu=8192|mtu=1408" } })),
+        "GATEWAY_CORE_INGRESS_CHANNEL", "parameter 'mtu' is given twice");
+    onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_CORE_RESPONSE_CHANNEL",
+                    "aeron:udp?endpoint=10.0.0.9:0|endpoint=10.0.0.8:0|term-length=4m|mtu=8192" } })),
+        "GATEWAY_CORE_RESPONSE_CHANNEL", "parameter 'endpoint' is given twice");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_CORE_INGRESS_CHANNEL", "aeron:udp?term-length=4m|mtu=8192|ttl=1" } })),
+        "STREAM_CORE_INGRESS_CHANNEL", "parameter 'ttl' is not taken");
 }
 
 TEST(channel_mtu_and_term_length_values_are_validated)
@@ -492,9 +525,17 @@ TEST(unknown_names_with_the_own_prefix_are_refused)
 {
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_REQUEST_TIMEOUT", "100" } })), "GATEWAY_REQUEST_TIMEOUT",
         "not a setting");
-    // the other binary's names and the shared GATEWAY_ auth keys are not the stream's problem
-    const auto r = st(with(streamEnv(), { { "GATEWAY_MAX_INFLIGHT", "5" }, { "GATEWAY_SOMETHING", "x" } }));
-    CHECK_MSG(r.ok(), joined(r.errors));
+    // oe-stream reads the shared GATEWAY_ auth keys and refuses every other GATEWAY_ name, oe-gateway's own included
+    // (it would be ignored there)
+    const auto shared = st(with(streamEnv(), { { "GATEWAY_TOKEN_CACHE_TTL_MS", "5000" }, { "GATEWAY_TOKEN_STALE_MS", "9000" },
+        { "GATEWAY_ALLOW_DEV_AUTH", "0" } }));
+    CHECK_MSG(shared.ok(), joined(shared.errors));
+    onlyProblem(st(with(streamEnv(), { { "GATEWAY_MAX_INFLIGHT", "5" } })), "GATEWAY_MAX_INFLIGHT", "not a setting");
+    onlyProblem(st(with(streamEnv(), { { "GATEWAY_SOMETHING", "x" } })), "GATEWAY_SOMETHING", "not a setting");
+    onlyProblem(st(with(streamEnv(), { { "GATEWAY_HTTP_BIND", "0.0.0.0:8080" } })), "GATEWAY_HTTP_BIND", "not a setting");
+    const auto two = st(with(streamEnv(), { { "GATEWAY_MAX_INFLIGHT", "5" }, { "GATEWAY_CORS_ORIGINS", "https://a.b" } }));
+    CHECK_MSG(2 == two.errors.size() && mentions(two, "GATEWAY_MAX_INFLIGHT") && mentions(two, "GATEWAY_CORS_ORIGINS"),
+        joined(two.errors));
     onlyProblem(st(with(streamEnv(), { { "STREAM_WINDOW", "5" } })), "STREAM_WINDOW", "not a setting");
     const auto g = gw(with(gatewayEnv(), { { "STREAM_EVENT_WINDOW", "5" } }));
     CHECK_MSG(g.ok(), joined(g.errors));

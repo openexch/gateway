@@ -8,8 +8,7 @@
 #   msgtype <value>, seq <n>|none   the MsgType and MsgSeqNum the result reports
 #   field <tag> <value>         a decoded message's fields from MsgType on, every one, in wire order
 #   number <tag> <n>            a field's value read by type (10^-8 units, ms since the epoch, the integer)
-#   ignored <tag>               an IGNORED field: listed among the fields, never returned by the getters
-# Rows ignored_<MsgType|header> and refused_<MsgType|header> cover the field classes of the table per message.
+# Rows refused_<MsgType|header> cover the fields the table refuses, per message (a message takes its USED fields only).
 
 case a_logon_every_tag
 row enum
@@ -122,8 +121,23 @@ wire 8=FIX.4.4|9=53|35=A|49=CLIENT1|56=OEX|34=1|98=0|108=30|141=Y|554=pw|10=246|
 expect reject 1 52
 
 case a_test_message_indicator_no
-row ignored_A
+row refused_A
 wire 8=FIX.4.4|9=84|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|554=pw|464=N|10=225|
+expect reject 2 464
+
+case a_test_message_indicator_yes
+row refused_A
+wire 8=FIX.4.4|9=84|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|554=pw|464=Y|10=236|
+expect reject 2 464
+
+case a_max_message_size
+row refused_A
+wire 8=FIX.4.4|9=87|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|554=pw|383=1024|10=093|
+expect reject 2 383
+
+case a_spec_required_set
+# the FIX 4.4 required set (98, 108) and the credential the gateway needs (554): taken
+wire 8=FIX.4.4|9=72|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|554=pw|10=135|
 expect message
 field 35 A
 field 49 CLIENT1
@@ -132,17 +146,10 @@ field 34 1
 field 52 20261128-12:00:00.000
 field 98 0
 field 108 30
-field 141 Y
 field 554 pw
-field 464 N
-ignored 464
 
-case a_test_message_indicator_yes
-row ignored_A
-wire 8=FIX.4.4|9=84|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|554=pw|464=Y|10=236|
-expect reject 5 464
-
-case a_max_message_size
+case a_optional_tag_not_used
 row refused_A
-wire 8=FIX.4.4|9=87|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|141=Y|554=pw|383=1024|10=093|
-expect reject 2 383
+# TestMessageIndicator (464) is optional in 4.4 and the gateway does not act on it: refused
+wire 8=FIX.4.4|9=78|35=A|49=CLIENT1|56=OEX|34=1|52=20261128-12:00:00.000|98=0|108=30|554=pw|464=N|10=183|
+expect reject 2 464

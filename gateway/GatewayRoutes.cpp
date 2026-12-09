@@ -861,11 +861,6 @@ void GatewayApi::cancelOrder(const Ex &ex, std::int64_t orderId)
         finish(ex, route, std::move(bad));
         return;
     }
-    if (!ex->body().empty())
-    {
-        finish(ex, route, validation("a cancel takes no body"));
-        return;
-    }
     rest::RequestKey key;
     if (auto refused = readKey(*ex, false, key))
     {

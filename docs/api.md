@@ -13,7 +13,9 @@ on the admin bind lists every setting in force with its source. The values in th
 
 ## 1. Conventions
 
-- **JSON only.** A request body must be one JSON object sent with `Content-Type: application/json`. Responses with a
+- **JSON only.** A request body must be one JSON object sent with `Content-Type: application/json`. The header is
+  sent once; `charset=utf-8` is the one parameter it takes. A repeated Content-Type, another charset or any other
+  parameter is 400 `VALIDATION`. A number that no double holds (`1e400`) is refused as invalid JSON. Responses with a
   body are `application/json` and carry `Cache-Control: no-store`.
 - **Money** is a decimal string with at most 8 fraction digits, no sign and no exponent, for example `"65000.5"` or
   `"0.00000001"`. A JSON number is refused. Responses print money without trailing zeros (`"1"`, `"0.25"`).
@@ -26,8 +28,13 @@ on the admin bind lists every setting in force with its source. The values in th
   milliseconds, above is nanoseconds; either is refused with 400 `VALIDATION`.
   Durations and settings keep their own units: a name ending in `Ms` or `_MS` is milliseconds.
 - **Sequence numbers and log positions** (`eventSeq`, `asOf.logPosition`) are JSON integers.
-- **Strict input.** A body field, query parameter or client frame key that the route does not name is refused with
-  400 `VALIDATION`, naming it. An old client's `orderType` is never silently ignored.
+- **Strict input.** Every input takes an exact field set. A body field, query parameter or client frame key that the
+  route does not name is refused with 400 `VALIDATION`, naming it, even when every expected field is present; a
+  required field that is missing is refused the same way. A key named twice in one JSON object, at any depth
+  (`{"username":"a","username":"b"}`), is refused (`a field is repeated`, detail `field 'username' is given twice`;
+  on a WebSocket, an `error` frame), never read as the first or the last value. `GET`, `DELETE` and the `OPTIONS`
+  preflight take no body: a body is 400 `this request takes no body`. An old client's `orderType` is never silently
+  ignored.
 - **No request names a user.** A `userId` or `user_id` key anywhere in a body (at any depth), in a query string or in a
   WebSocket client frame is refused. The authenticated credential decides the user and nothing else does.
 - **No credential in a URL.** Query parameters named `token`, `access_token`, `apikey`, `api_key`, `api-key`, `jwt`,
@@ -107,9 +114,12 @@ Rules:
   characters.
 - A bearer token that starts with `dev:` is judged as a dev token only; a token that contains a `.` is judged as a JWT
   only (no fall-through to demo); any other bearer token is a demo token.
-- JWT: header `alg` must be `HS256` with no `crit`; `exp` is required and must be in the future; `nbf`, when present,
-  must not be in the future; `sub` must be a string holding a positive decimal integer (no leading zero, at most
-  int64).
+- JWT: the header is exactly `{"alg":"HS256","typ":"JWT"}` (both members, no other: `crit`, `kid`, `jku`, `cty` and
+  every other member are refused, `BAD_HEADER`). The payload takes `sub`, `exp`, `nbf` and `iat` and nothing else
+  (`aud`, `iss`, `jti` or any other claim is `UNKNOWN_CLAIM`): `exp` is required and must be in the future; `nbf`, when
+  present, must not be in the future; `iat`, when present, must be a NumericDate and decides nothing; `sub` must be a
+  string holding a positive decimal integer (no leading zero, at most int64). A member named twice in the header or the
+  payload is `MALFORMED`.
 - Demo tokens are opaque (43 characters of base64url, 32 random bytes), stored only as their SHA-256, one per user.
   Login rotates the token, logout clears it. A looked-up token is cached for `GATEWAY_TOKEN_CACHE_TTL_MS` (5000); a
   logout through another gateway instance takes effect here when that cache entry expires. When the users store cannot
@@ -132,7 +142,7 @@ Rules:
 | `api-key authentication is not enabled` / `jwt authentication is not enabled` / `dev authentication is not enabled` | mode off |
 | `unknown API key` | key not in the file |
 | `dev:<userId> needs a positive integer` | bad dev token |
-| `jwt refused: <VERDICT>` | `MALFORMED`, `BAD_ALGORITHM`, `BAD_SIGNATURE`, `MISSING_EXP`, `EXPIRED`, `NOT_YET_VALID`, `BAD_SUBJECT` |
+| `jwt refused: <VERDICT>` | `MALFORMED`, `BAD_HEADER`, `BAD_SIGNATURE`, `MISSING_EXP`, `EXPIRED`, `NOT_YET_VALID`, `BAD_SUBJECT`, `UNKNOWN_CLAIM` |
 | `unknown bearer token` | demo mode off, or no users store |
 | `unknown or expired bearer token` | the users store does not know the token |
 
@@ -272,7 +282,8 @@ Base path `/api/v2`. Any other path (the old `/api/v1` included) is 404 `NOT_FOU
 | Status | code | error (detail) |
 |---|---|---|
 | 400 | `VALIDATION` | `unknown query parameter`, `a query parameter is repeated`, `malformed query string`, `a request cannot name a user: the credential decides it`, `a credential is never read from a URL` |
-| 400 | `VALIDATION` | Routes with a body: `the body must be JSON` (Content-Type), `the body is not valid JSON`, `the body must be a JSON object`, `unknown field`, `invalid field` (detail `field 'x' is required`, `field 'x' must be a string`, `field 'x' must be a decimal string with at most 8 fraction digits (no sign, no exponent), inside the int64 range`, `field 'x' must be a decimal string of an integer from 1`, ...) |
+| 400 | `VALIDATION` | Routes without a body (`GET`, `DELETE`, the preflight): `this request takes no body` |
+| 400 | `VALIDATION` | Routes with a body: `the body must be JSON` (Content-Type), `the body is not valid JSON`, `the body must be a JSON object`, `unknown field`, `a field is repeated` (detail `field 'x' is given twice`), `invalid field` (detail `field 'x' is required`, `field 'x' must be a string`, `field 'x' must be a decimal string with at most 8 fraction digits (no sign, no exponent), inside the int64 range`, `field 'x' must be a decimal string of an integer from 1`, ...) |
 | 401 | `UNAUTHORIZED` | `unauthorized` (section 2) |
 | 404 | `NOT_FOUND` | `no such route` |
 | 405 | `METHOD_NOT_ALLOWED` | `method not allowed` (detail names the methods) |
@@ -505,7 +516,7 @@ total quantity)`, `field 'price' or quantity is required`), `MISSING_IDEMPOTENCY
 
 #### DELETE /api/v2/orders/{orderId}
 
-Cancel. No body (a body is 400 `a cancel takes no body`). `Idempotency-Key` optional.
+Cancel. No body (a body is 400 `this request takes no body`). `Idempotency-Key` optional.
 
 200:
 
@@ -738,8 +749,9 @@ Text frames of one JSON object, at most `STREAM_WS_MAX_MESSAGE_BYTES` (65536).
 | `{"op":"unsubscribe","channels":["balances"]}` | |
 | `{"op":"ping"}` | answered with `pong` |
 
-A bad frame is answered with an `error` frame and the connection stays open: not a JSON object, no `op`, unknown `op`,
-unknown key, unknown channel, a bad `resume`, a second `auth`. A full internal command ring answers `error` with code
+Each op takes exactly the keys shown (`resume` only on `subscribe`, and exactly `{"eventSeq":N}` inside it). A bad
+frame is answered with an `error` frame and the connection stays open: not a JSON object, no `op`, unknown `op`,
+unknown key, a key named twice (`field op is given twice`), unknown channel, a bad `resume`, a second `auth`. A full internal command ring answers `error` with code
 `OVERLOADED` ("the stream is overloaded; send the op again").
 
 ### 5.3 Server frames
@@ -957,7 +969,8 @@ funding deposit takes a slot of the user's request cap for the window.
 
 ## 8. Operator endpoints
 
-Served on the admin bind only, from the moment the process binds. `GET` only (other methods 405, other paths 404, plain
+Served on the admin bind only, from the moment the process binds. Exact paths, `GET` only, no query string (other
+methods 405, other paths, a sub-path or a trailing slash included, 404, a query string, even an empty `?`, 400; plain
 text).
 
 ### /health
@@ -1023,6 +1036,11 @@ Order latency (`oe-gateway`, routes `create`, `cancel` and `amend`; buckets 1, 1
 
 ## 9. Market data trades (`oe-marketdata`)
 
+Client frames on `/ws` are JSON objects with exactly these keys: `{"action":"subscribe","marketId":N}`,
+`{"action":"refresh","marketId":N}` (`marketId` a JSON integer up to 9223372036854775807; a larger one is refused, never clamped) and `{"action":"ping"}`. Any other key, a missing
+`marketId`, a key named twice or anything that is not one JSON object is answered with an `ERROR` frame
+(`BAD_REQUEST`, naming what was wrong) and not acted on.
+
 The public market data WebSocket of `oe-marketdata` sends trades in `TRADES_BATCH` frames: the recent tape on
 subscribe, then each flush of live trades. Every entry of `trades` has the same shape in both. When the operator
 configures a retention window for the tape, trades older than it are removed from the stored tape (the candles are
@@ -1046,3 +1064,39 @@ entry of `TICKERS`) are the matching engine's journal time of the newest trade; 
 the matching engine's sending time of the book frame; the envelope `timestamp` of `TRADES_BATCH` and `TICKERS`, and
 `PONG`'s, is the time `oe-marketdata` sent the frame. A candle's `time` (`CANDLE_HISTORY`, `CANDLE_UPDATE`,
 `GET /api/candles`) is its bucket start in epoch microseconds.
+
+## 10. FIX 4.4 inbound messages (codec)
+
+The FIX codec (`fix/`, `oe_fix_codec`) decodes a FIX 4.4 session strictly. A message takes exactly the tags FIX 4.4
+makes required for it plus the tags the gateway acts on. A required tag is checked for format even when the gateway
+then does not act on it. Every other tag that 4.4 defines for the message, header tags included, is refused with a
+session Reject, SessionRejectReason 2 ("not supported"), whatever its value. A tag 4.4 does not define for the message
+is also refused (2), and a tag outside 4.4 is refused (0). A missing required tag is refused (1) and a repeated tag
+(13). Nothing is taken and dropped.
+
+The 4.4 required sets come from the FIX 4.4 data dictionaries of QuickFIX (`spec/FIX44.xml`) and QuickFIX/J
+(`quickfixj-messages-fix44`, `FIX44.xml`). The sets are the fields marked `required='Y'`, with required components
+expanded. Both dictionaries mark the Instrument component required on NewOrderSingle, OrderCancelRequest and
+OrderStatusRequest. Inside it, QuickFIX/J marks Symbol (55) required, while QuickFIX marks it optional. The gateway
+requires Symbol on all three messages, and Symbol is the one Instrument field it takes. HandlInst (21) is optional in
+4.4 and is refused.
+
+| Message | Required (4.4) | Required (gateway) | Optional, taken | Refused, for example |
+|---|---|---|---|---|
+| Standard header | 49, 56, 34, 52 (8, 9, 35 frame the message) | | 43 PossDupFlag, 122 OrigSendingTime | 50, 57, 142, 143, 97, 115, 128, 369, 347 |
+| Logon `A` | 98, 108 | 554 Password | 141, 553, 789, 9001, 9005 | 464, 95/96, 383, 384 |
+| Heartbeat `0` | | | 112 | header optional tags only |
+| TestRequest `1` | 112 | | | header optional tags only |
+| ResendRequest `2` | 7, 16 | | | header optional tags only |
+| Reject `3` | 45 | | | 371, 372, 373, 58, 354/355 |
+| SequenceReset `4` | 36 | | 123 | header optional tags only |
+| Logout `5` | | | | 58, 354/355 |
+| NewOrderSingle `D` | 11, 55, 54, 60, 40 | 38 OrderQty, 59 TimeInForce | 1, 18, 111, 44, 99, 126 | 21 HandlInst, 58, 526, 583, 15, 48, 110, 152, 432, 453, ... |
+| OrderCancelRequest `F` | 11, 41, 55, 54, 60 | | 37, 1 | 38, 152, 48, 58, 66, 526, 583, 586, 453, ... |
+| OrderStatusRequest `H` | 11, 55, 54 | | 37, 790, 1 | 48, 22, 526, 583, 453, ... |
+| OrderMassStatusRequest `AF` | 584, 585 | | 55, 54, 1 | 48, 336, 453, 625, ... |
+
+A client's Reject and Logout take their required tags only: no session layer acts on a reason, a referenced tag or
+a text, so those are refused. The gateway's own Reject and Logout carry them. The gateway acts on neither TransactTime (60, because the core stamps the order) nor the Symbol and Side of a cancel or
+status request (the order is named by its ids). These tags are still required and are checked for format.
+`fix/Fix44Table.cpp` holds the full refused list of every message.

@@ -8,8 +8,7 @@
 #   msgtype <value>, seq <n>|none   the MsgType and MsgSeqNum the result reports
 #   field <tag> <value>         a decoded message's fields from MsgType on, every one, in wire order
 #   number <tag> <n>            a field's value read by type (10^-8 units, ms since the epoch, the integer)
-#   ignored <tag>               an IGNORED field: listed among the fields, never returned by the getters
-# Rows ignored_<MsgType|header> and refused_<MsgType|header> cover the field classes of the table per message.
+# Rows refused_<MsgType|header> cover the fields the table refuses, per message (a message takes its USED fields only).
 
 case tr_plain
 wire 8=FIX.4.4|9=64|35=1|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|112=TEST-1|10=013|
@@ -26,3 +25,20 @@ case tr_without_id
 row required
 wire 8=FIX.4.4|9=53|35=1|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|10=155|
 expect reject 1 112
+
+case tr_spec_required_set
+# the FIX 4.4 required set (112): taken
+wire 8=FIX.4.4|9=64|35=1|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|112=TEST-1|10=013|
+expect message
+field 35 1
+field 49 CLIENT1
+field 56 OEX
+field 34 2
+field 52 20261128-12:00:00.000
+field 112 TEST-1
+
+case tr_optional_tag_not_used
+row refused_header
+# TestRequest has no optional body tag; the header optional PossResend (97) is refused
+wire 8=FIX.4.4|9=69|35=1|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|97=N|112=TEST-1|10=014|
+expect reject 2 97

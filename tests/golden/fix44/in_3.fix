@@ -8,11 +8,11 @@
 #   msgtype <value>, seq <n>|none   the MsgType and MsgSeqNum the result reports
 #   field <tag> <value>         a decoded message's fields from MsgType on, every one, in wire order
 #   number <tag> <n>            a field's value read by type (10^-8 units, ms since the epoch, the integer)
-#   ignored <tag>               an IGNORED field: listed among the fields, never returned by the getters
-# Rows ignored_<MsgType|header> and refused_<MsgType|header> cover the field classes of the table per message.
+# Rows refused_<MsgType|header> cover the fields the table refuses, per message (a message takes its USED fields only).
 
-case rj_every_tag
-wire 8=FIX.4.4|9=92|35=3|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|45=3|371=11|372=D|373=5|58=bad ClOrdID|10=054|
+case rj_plain
+# a client Reject takes RefSeqNum (45) alone: nothing in the gateway acts on the rest
+wire 8=FIX.4.4|9=58|35=3|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|45=3|10=124|
 expect message
 msgtype 3
 field 35 3
@@ -21,14 +21,31 @@ field 56 OEX
 field 34 2
 field 52 20261128-12:00:00.000
 field 45 3
-field 371 11
-field 372 D
-field 373 5
-field 58 bad ClOrdID
 
-case rj_reason_other
-row enum
+case rj_every_tag
+row refused_3
+wire 8=FIX.4.4|9=92|35=3|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|45=3|371=11|372=D|373=5|58=bad ClOrdID|10=054|
+expect reject 2 371
+
+case rj_reason
+row refused_3
+# refused whatever its value
 wire 8=FIX.4.4|9=65|35=3|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|45=3|373=99|10=199|
+expect reject 2 373
+
+case rj_text
+row refused_3
+wire 8=FIX.4.4|9=73|35=3|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|45=3|58=bad ClOrdID|10=204|
+expect reject 2 58
+
+case rj_ref_seq_num_missing
+row required
+wire 8=FIX.4.4|9=53|35=3|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|10=157|
+expect reject 1 45
+
+case rj_spec_required_set
+# the FIX 4.4 required set (45): taken
+wire 8=FIX.4.4|9=58|35=3|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|45=3|10=124|
 expect message
 field 35 3
 field 49 CLIENT1
@@ -36,14 +53,9 @@ field 56 OEX
 field 34 2
 field 52 20261128-12:00:00.000
 field 45 3
-field 373 99
 
-case rj_reason_unlisted
-row enum
-wire 8=FIX.4.4|9=65|35=3|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|45=3|373=18|10=190|
-expect reject 5 373
-
-case rj_ref_seq_num_missing
-row required
-wire 8=FIX.4.4|9=59|35=3|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|373=1|10=175|
-expect reject 1 45
+case rj_optional_tag_not_used
+row refused_3
+# EncodedTextLen (354) is optional in 4.4 and the gateway does not act on it: refused
+wire 8=FIX.4.4|9=73|35=3|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|45=3|354=4|355=abcd|10=236|
+expect reject 2 354

@@ -181,7 +181,7 @@ TEST(ready_endpoints_answer_503_with_the_failing_names)
     good.status = allGood(v.nowNs);
     CHECK(200 == get(good, "/ready").status);
     CHECK(200 == get(good, "/ready/session").status);
-    CHECK(200 == get(good, "/ready?verbose=1").status);
+    CHECK(400 == get(good, "/ready?verbose=1").status); // a query string is refused, never dropped
 }
 
 TEST(stream_has_no_session_route_and_its_own_conditions)
@@ -202,6 +202,32 @@ TEST(unknown_paths_and_methods)
     CHECK(404 == get(v, "/api/v2/orders").status);
     CHECK(405 == get(v, "/health", "POST").status);
     CHECK(405 == get(v, "/ready", "DELETE").status);
+}
+
+// Exact path, GET, no query string: each endpoint answers its plain GET; a query, a sub-path or a trailing slash never
+// reaches it.
+TEST(admin_exact_path_get_no_query)
+{
+    const std::vector<SettingRecord> settings;
+    const AdminView v = view(Role::GATEWAY, &settings);
+    for (const char *path : { "/health", "/ready", "/ready/session", "/metrics" })
+    {
+        const std::string p(path);
+        CHECK_MSG(400 != get(v, p).status && 404 != get(v, p).status && 405 != get(v, p).status, p);
+        for (const std::string query : { "?", "?x=1", "?format=json", "?&" })
+        {
+            const auto r = get(v, p + query);
+            CHECK_MSG(400 == r.status && has(r.body, "no query string"), p + query);
+        }
+        CHECK_MSG(404 == get(v, p + "/").status, p + "/");
+        CHECK_MSG(404 == get(v, p + "/x").status, p + "/x");
+        for (const char *method : { "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "get" })
+        {
+            CHECK_MSG(405 == get(v, p, method).status, p + " " + method);
+        }
+    }
+    CHECK(404 == get(v, "/HEALTH").status);
+    CHECK(404 == get(v, "/ready/book").status); // oe-marketdata only
 }
 
 TEST(health_follows_the_duty_heartbeat_and_shows_every_setting)

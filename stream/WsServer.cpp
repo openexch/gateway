@@ -20,6 +20,7 @@
 #include <boost/json.hpp>
 
 #include "gateway/common/Api.h"
+#include "gateway/common/Json.h"
 #include "gateway/common/RateLimit.h"
 
 namespace openexchange { namespace gateway { namespace stream {
@@ -531,9 +532,14 @@ private:
 
     void onFrame(const std::string &text)
     {
-        boost::system::error_code ec;
-        const json::value v = json::parse(text, ec);
-        if (ec || !v.is_object())
+        const JsonParse parsed = parseJson(text);
+        if (JsonParse::Outcome::DUPLICATE_KEY == parsed.outcome)
+        {
+            sendError(api::code::VALIDATION, "field " + parsed.detail + " is given twice");
+            return;
+        }
+        const json::value &v = parsed.value;
+        if (!parsed.ok() || !v.is_object())
         {
             sendError(api::code::VALIDATION, "a client frame is one JSON object");
             return;

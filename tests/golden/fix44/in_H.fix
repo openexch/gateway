@@ -8,11 +8,11 @@
 #   msgtype <value>, seq <n>|none   the MsgType and MsgSeqNum the result reports
 #   field <tag> <value>         a decoded message's fields from MsgType on, every one, in wire order
 #   number <tag> <n>            a field's value read by type (10^-8 units, ms since the epoch, the integer)
-#   ignored <tag>               an IGNORED field: listed among the fields, never returned by the getters
-# Rows ignored_<MsgType|header> and refused_<MsgType|header> cover the field classes of the table per message.
+# Rows refused_<MsgType|header> cover the fields the table refuses, per message (a message takes its USED fields only).
 
 case h_by_order_id
-wire 8=FIX.4.4|9=77|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|55=BTC-USD|54=1|10=148|
+# OrderID, when present, selects the order; ClOrdID, Symbol and Side are required by 4.4
+wire 8=FIX.4.4|9=88|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|11=order-1|55=BTC-USD|54=1|10=176|
 expect message
 msgtype H
 field 35 H
@@ -21,6 +21,7 @@ field 56 OEX
 field 34 2
 field 52 20261128-12:00:00.000
 field 37 1001
+field 11 order-1
 field 55 BTC-USD
 field 54 1
 
@@ -37,35 +38,41 @@ field 55 BTC-USD
 field 54 1
 field 790 status-9
 
-case h_without_side_and_symbol
-row ignored_H
-wire 8=FIX.4.4|9=61|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|10=027|
-expect message
-field 35 H
-field 49 CLIENT1
-field 56 OEX
-field 34 2
-field 52 20261128-12:00:00.000
-field 37 1001
+case h_clordid_missing
+row required
+wire 8=FIX.4.4|9=77|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|55=BTC-USD|54=1|10=148|
+expect reject 1 11
+text required tag 11 (ClOrdID) missing
 
-case h_without_any_id
-row ignored_H
-# neither OrderID nor ClOrdID: taken here, answered by the application layer (BusinessMessageReject 5)
-wire 8=FIX.4.4|9=69|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|55=BTC-USD|54=1|10=043|
-expect message
-field 35 H
-field 49 CLIENT1
-field 56 OEX
-field 34 2
-field 52 20261128-12:00:00.000
-field 55 BTC-USD
-field 54 1
-ignored 55
-ignored 54
+case h_symbol_missing
+row required
+wire 8=FIX.4.4|9=69|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|54=1|10=171|
+expect reject 1 55
 
-case h_ignored_instrument
-row ignored_H
+case h_side_missing
+row required
+wire 8=FIX.4.4|9=75|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|10=106|
+expect reject 1 54
+
+case h_refused_instrument
+row refused_H
 wire 8=FIX.4.4|9=100|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|1=42|55=BTC-USD|48=BTCUSD|22=8|54=1|10=133|
+expect reject 2 48
+
+case h_side_still_checked
+row enum
+# a required tag the request does not act on is still checked
+wire 8=FIX.4.4|9=80|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=Z|10=103|
+expect reject 5 54
+
+case h_parties
+row refused_H
+wire 8=FIX.4.4|9=95|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|453=1|448=desk|10=212|
+expect reject 2 453
+
+case h_spec_required_set
+# the FIX 4.4 required set (11, 55, 54): taken
+wire 8=FIX.4.4|9=80|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|10=062|
 expect message
 field 35 H
 field 49 CLIENT1
@@ -73,19 +80,11 @@ field 56 OEX
 field 34 2
 field 52 20261128-12:00:00.000
 field 11 order-1
-field 1 42
 field 55 BTC-USD
-field 48 BTCUSD
-field 22 8
 field 54 1
-ignored 48
 
-case h_ignored_side_still_checked
-row ignored_H
-wire 8=FIX.4.4|9=66|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|54=Z|10=033|
-expect reject 5 54
-
-case h_parties
+case h_optional_tag_not_used
 row refused_H
-wire 8=FIX.4.4|9=76|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|37=1001|453=1|448=desk|10=177|
-expect reject 2 453
+# SecondaryClOrdID (526) is optional in 4.4 and the gateway does not act on it: refused
+wire 8=FIX.4.4|9=90|35=H|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|11=order-1|55=BTC-USD|54=1|526=ref-1|10=181|
+expect reject 2 526

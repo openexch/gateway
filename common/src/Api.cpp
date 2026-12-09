@@ -5,6 +5,8 @@
 
 #include <boost/json.hpp>
 
+#include "gateway/common/Json.h"
+
 namespace openexchange { namespace gateway { namespace api {
 
 namespace json = boost::json;
@@ -166,21 +168,51 @@ bool namesAUser(const json::value &v, std::string &where)
 std::optional<json::object> readBody(const HttpExchange &ex, std::initializer_list<std::string_view> allowed,
     ApiResponse &bad)
 {
+    // Content-Type, once: application/json, with no parameter or with charset=utf-8 alone (any case, spaces around ';'
+    // and nowhere else). A repeated header, another charset or any other parameter is refused, never read past.
+    if (ex.headerCount("Content-Type") > 1)
+    {
+        bad = error(400, code::VALIDATION, "Content-Type is given more than once");
+        return std::nullopt;
+    }
     const auto type = ex.header("Content-Type");
     const std::string_view t = type ? *type : std::string_view();
-    const std::string_view media = t.substr(0, t.find(';'));
+    const std::size_t semi = t.find(';');
+    auto trimmed = [](std::string_view v) {
+        while (!v.empty() && (' ' == v.front() || '\t' == v.front()))
+        {
+            v.remove_prefix(1);
+        }
+        while (!v.empty() && (' ' == v.back() || '\t' == v.back()))
+        {
+            v.remove_suffix(1);
+        }
+        return v;
+    };
+    const std::string_view media = trimmed(t.substr(0, semi));
     if (!ieq(media, "application/json"))
     {
         bad = error(400, code::VALIDATION, "the body must be JSON", "Content-Type must be application/json");
         return std::nullopt;
     }
-    boost::system::error_code ec;
-    json::value v = json::parse(ex.body(), ec);
-    if (ec)
+    if (std::string_view::npos != semi && !ieq(trimmed(t.substr(semi + 1)), "charset=utf-8"))
     {
-        bad = error(400, code::VALIDATION, "the body is not valid JSON", ec.message());
+        bad = error(400, code::VALIDATION, "the body must be JSON",
+            "Content-Type takes no parameter but charset=utf-8");
         return std::nullopt;
     }
+    JsonParse parsed = parseJson(ex.body());
+    if (JsonParse::Outcome::DUPLICATE_KEY == parsed.outcome)
+    {
+        bad = error(400, code::VALIDATION, "a field is repeated", "field '" + parsed.detail + "' is given twice");
+        return std::nullopt;
+    }
+    if (!parsed.ok())
+    {
+        bad = error(400, code::VALIDATION, "the body is not valid JSON", parsed.detail);
+        return std::nullopt;
+    }
+    json::value &v = parsed.value;
     if (!v.is_object())
     {
         bad = error(400, code::VALIDATION, "the body must be a JSON object");

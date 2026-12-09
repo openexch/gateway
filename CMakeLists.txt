@@ -29,6 +29,8 @@ set(GW_VERSION "dev" CACHE STRING "the version string of this build")
 set(GW_BUILD_SOURCE_SHA "" CACHE STRING "the commit of a build without .git (source tarball)")
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+# schedules the test-control check of every target outside tests/ for the end of this directory (cmake/TestControls.cmake)
+include(TestControls)
 include(ClusterToolsPin)
 gw_read_lock("${CMAKE_CURRENT_SOURCE_DIR}/dependencies.lock")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/dependencies.lock")
@@ -48,6 +50,7 @@ gw_check_cluster_tools_package()
 #   cmake --build build-nc --target oe-projector && cmake --install build-nc --prefix <slot>
 set(OE_PROJECTOR_CONTROL "" CACHE STRING "test build only: the PROJ_NC_*/PROJ_TC_* define(s) oe-projector is built with")
 set(GW_PROJECTOR_CONTROL_DEFINITIONS "")
+set(GW_PROJECTOR_CONTROL_TARGETS oe-projector oe_projector_app) # the only targets a control build defines PROJ_* on
 if(OE_PROJECTOR_CONTROL)
     string(REPLACE "+" ";" GW_PROJECTOR_CONTROL_DEFINITIONS "${OE_PROJECTOR_CONTROL}")
     foreach(_define IN LISTS GW_PROJECTOR_CONTROL_DEFINITIONS)
@@ -263,3 +266,4 @@ include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
+

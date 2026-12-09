@@ -1,12 +1,14 @@
 #include "gateway/common/Jwt.h"
 
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 
 #include <boost/json.hpp>
 
 #include "gateway/common/Crypto.h"
+#include "gateway/common/Json.h"
 
 namespace openexchange { namespace gateway { namespace jwt {
 
@@ -14,6 +16,7 @@ namespace json = boost::json;
 
 namespace {
 
+// A base64url part that is one JSON object naming each key once.
 std::optional<json::object> objectOf(std::string_view b64)
 {
     const auto bytes = crypto::base64UrlDecode(b64);
@@ -21,13 +24,30 @@ std::optional<json::object> objectOf(std::string_view b64)
     {
         return std::nullopt;
     }
-    boost::system::error_code ec;
-    json::value v = json::parse(*bytes, ec);
-    if (ec || !v.is_object())
+    JsonParse parsed = parseJson(*bytes);
+    if (!parsed.ok() || !parsed.value.is_object())
     {
         return std::nullopt;
     }
-    return std::move(v.as_object());
+    return std::move(parsed.value.as_object());
+}
+
+// Every key of `o` is one of `allowed`.
+bool onlyKeys(const json::object &o, std::initializer_list<std::string_view> allowed)
+{
+    for (const auto &kv : o)
+    {
+        bool known = false;
+        for (const std::string_view a : allowed)
+        {
+            known = known || a == std::string_view(kv.key().data(), kv.key().size());
+        }
+        if (!known)
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 // A NumericDate: an integer or a finite number of seconds.
@@ -56,12 +76,13 @@ const char *nameOf(Verdict v) noexcept
     {
         case Verdict::OK: return "OK";
         case Verdict::MALFORMED: return "MALFORMED";
-        case Verdict::BAD_ALGORITHM: return "BAD_ALGORITHM";
+        case Verdict::BAD_HEADER: return "BAD_HEADER";
         case Verdict::BAD_SIGNATURE: return "BAD_SIGNATURE";
         case Verdict::MISSING_EXP: return "MISSING_EXP";
         case Verdict::EXPIRED: return "EXPIRED";
         case Verdict::NOT_YET_VALID: return "NOT_YET_VALID";
         case Verdict::BAD_SUBJECT: return "BAD_SUBJECT";
+        case Verdict::UNKNOWN_CLAIM: return "UNKNOWN_CLAIM";
     }
     return "?";
 }
@@ -84,12 +105,13 @@ Result verifyHs256(std::string_view token, std::string_view secret, std::int64_t
     {
         return r;
     }
+    // the header is exactly {"alg":"HS256","typ":"JWT"}: crit, kid, jku, x5u and every other member are refused
     const json::value *alg = header->if_contains("alg");
     const json::value *typ = header->if_contains("typ");
-    if (nullptr == alg || !alg->is_string() || "HS256" != alg->as_string() || header->contains("crit") ||
-        (nullptr != typ && (!typ->is_string() || "JWT" != typ->as_string())))
+    if (2 != header->size() || nullptr == alg || !alg->is_string() || "HS256" != alg->as_string() || nullptr == typ ||
+        !typ->is_string() || "JWT" != typ->as_string())
     {
-        r.verdict = Verdict::BAD_ALGORITHM;
+        r.verdict = Verdict::BAD_HEADER;
         return r;
     }
     const crypto::Digest expected = crypto::hmacSha256(secret, token.substr(0, d2));
@@ -101,6 +123,16 @@ Result verifyHs256(std::string_view token, std::string_view secret, std::int64_t
     const auto payload = objectOf(p64);
     if (!payload)
     {
+        return r;
+    }
+    if (!onlyKeys(*payload, { "sub", "exp", "nbf", "iat" }))
+    {
+        r.verdict = Verdict::UNKNOWN_CLAIM;
+        return r;
+    }
+    if (const json::value *iat = payload->if_contains("iat"); nullptr != iat && !numericDate(*iat))
+    {
+        r.verdict = Verdict::UNKNOWN_CLAIM; // iat is taken only as a NumericDate (it decides nothing)
         return r;
     }
     const json::value *exp = payload->if_contains("exp");

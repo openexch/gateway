@@ -6,7 +6,8 @@
 //   fix_codec_golden_corpus            every corpus case decodes to its expectation, once per transport mode
 //   fix_codec_rows_covered             every framing and field rule has an accepting and a refusing corpus case,
 //                                      and every field class of every inbound message its cases
-//   fix_codec_refused_semantic         every REFUSED field of the table is refused, never dropped
+//   fix_table_spec_required            every tag FIX 4.4 requires on an inbound message is a required USED rule
+//   fix_codec_refused_fields           every REFUSED field of the table is refused, never dropped
 //   fix_codec_same_rules_every_mode    TLS and plaintext decoders answer every corpus case and mutation alike
 //   fix_codec_checksum                 every wrong CheckSum value is refused
 //   fix_codec_bodylength               every wrong BodyLength value is refused
@@ -25,7 +26,9 @@
 #include <map>
 #include <random>
 #include <set>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "Check.h"
 #include "FixCorpus.h"
@@ -228,16 +231,6 @@ TEST(fix_codec_golden_corpus)
             {
                 CHECK_MSG(r.message.number(tag) == value, where + " number " + std::to_string(tag));
             }
-            for (const int tag : c.ignored)
-            {
-                bool listed = false;
-                for (const Field &f : r.message.fields())
-                {
-                    listed = listed || (f.tag == tag && f.ignored);
-                }
-                CHECK_MSG(listed && nullptr == r.message.find(tag) && !r.message.text(tag),
-                    where + " ignored " + std::to_string(tag));
-            }
         }
     }
 }
@@ -264,34 +257,69 @@ TEST(fix_codec_rows_covered)
         CHECK_MSG(accepting > 0 && refusing > 0, std::string(row) + ": " + std::to_string(accepting) +
                 " accepting, " + std::to_string(refusing) + " refusing");
     }
-    // the field classes, per inbound message and for the header: an ignored field taken and one refused for its
-    // format or value; a refused field refused
-    for (const char *where : { "header", "A", "D", "F", "H", "AF" })
+    // per inbound message and for the header: a refused field refused (a message takes its USED fields only)
+    for (const char *where : { "header", "A", "3", "5", "D", "F", "H", "AF" })
     {
-        int ignoredTaken = 0;
-        int ignoredChecked = 0;
         int refused = 0;
         for (const fixcorpus::Case &c : fixcorpus::load())
         {
             for (const std::string &r : c.rows)
             {
-                if (r == std::string("ignored_") + where)
-                {
-                    ("message" == c.expect ? ignoredTaken : ignoredChecked)++;
-                }
                 refused += r == std::string("refused_") + where && 2 == c.reason ? 1 : 0;
             }
         }
-        const bool needIgnored = std::string("AF") != where; // the mass status request ignores nothing
-        CHECK_MSG((!needIgnored || (ignoredTaken > 0 && ignoredChecked > 0)) && refused > 0,
-            std::string(where) + ": " + std::to_string(ignoredTaken) + " ignored taken, " +
-                std::to_string(ignoredChecked) + " ignored refused by format, " + std::to_string(refused) + " refused");
+        CHECK_MSG(refused > 0, std::string(where) + ": " + std::to_string(refused) + " refused");
     }
 }
 
-TEST(fix_codec_refused_semantic)
+TEST(fix_table_spec_required)
 {
-    // every REFUSED rule of the table, in the header and in each inbound message, is answered 2 wherever it stands
+    // The FIX 4.4 required sets of the standard header and every inbound message, from the QuickFIX and QuickFIX/J 4.4
+    // data dictionaries (FIX44.xml, required='Y', required components expanded). Symbol (55) is required by
+    // QuickFIX/J and by the gateway; QuickFIX marks it optional inside the required Instrument block. 8, 9
+    // and 35 are framing. Each is a required USED rule: taken and checked for format, never refused.
+    const std::map<std::string, std::vector<int>> spec = {
+        { "A", { 98, 108 } },
+        { "0", {} },
+        { "1", { 112 } },
+        { "2", { 7, 16 } },
+        { "3", { 45 } },
+        { "4", { 36 } },
+        { "5", {} },
+        { "D", { 11, 54, 40, 60, 55 } },
+        { "F", { 11, 41, 54, 60, 55 } },
+        { "H", { 11, 54, 55 } },
+        { "AF", { 584, 585 } },
+    };
+    auto required = [](std::span<const FieldRule> rules, int tag) {
+        for (const FieldRule &rule : rules)
+        {
+            if (rule.tag == tag)
+            {
+                return rule.required && Use::USED == rule.use;
+            }
+        }
+        return false;
+    };
+    for (int tag : { 34, 49, 52, 56 })
+    {
+        CHECK_MSG(required(fix44().header, tag), "header " + std::to_string(tag));
+    }
+    for (const auto &[type, tags] : spec)
+    {
+        const MessageDef *def = fix44().message(type, Direction::IN);
+        CHECK_MSG(nullptr != def, type);
+        for (int tag : tags)
+        {
+            CHECK_MSG(required(def->body, tag), type + " " + std::to_string(tag));
+        }
+    }
+}
+
+TEST(fix_codec_refused_fields)
+{
+    // every REFUSED rule of the table, in the header and in each inbound message, is answered 2 wherever it stands, and
+    // the table has no other use than USED and REFUSED: nothing is taken and dropped
     const Decoder d(fix44(), DecoderOptions{});
     const std::map<std::string, std::string> bodies = {
         { "A", "98=0|108=30|141=Y|554=pw|" },
@@ -302,12 +330,12 @@ TEST(fix_codec_refused_semantic)
         { "4", "36=5|" },
         { "5", "" },
         { "D", ORDER_BODY },
-        { "F", "41=order-1|11=cancel-1|" },
-        { "H", "37=1001|" },
+        { "F", "41=order-1|11=cancel-1|55=BTC-USD|54=1|60=20261128-12:00:00.000|" },
+        { "H", "11=order-1|55=BTC-USD|54=1|" },
         { "AF", "584=m|585=7|" },
     };
     int checked = 0;
-    int ignored = 0;
+    int taken = 0;
     for (const auto &[type, body] : bodies)
     {
         const MessageDef *def = fix44().message(type, Direction::IN);
@@ -319,9 +347,9 @@ TEST(fix_codec_refused_semantic)
             if (!(Outcome::REJECT == r.outcome && RejectReason::TAG_NOT_DEFINED_FOR_MESSAGE_TYPE == r.reason &&
                     tag == r.refTagId))
             {
-                if (0 == ignored++)
+                if (0 == taken++)
                 {
-                    std::printf("  refused-semantic field ignored: MsgType %s tag %d: %s\n", type.c_str(), tag,
+                    std::printf("  refused field taken: MsgType %s tag %d: %s\n", type.c_str(), tag,
                         describe(d, r).c_str());
                 }
             }
@@ -342,8 +370,7 @@ TEST(fix_codec_refused_semantic)
         }
     }
     CHECK(checked > 80);
-    CHECK_MSG(0 == ignored, std::to_string(ignored) + " of " + std::to_string(checked) +
-            ": refused-semantic field ignored");
+    CHECK_MSG(0 == taken, std::to_string(taken) + " of " + std::to_string(checked) + ": refused field taken");
 }
 
 TEST(fix_codec_same_rules_every_mode)
@@ -362,7 +389,7 @@ TEST(fix_codec_same_rules_every_mode)
     {
         inputs.push_back(base.substr(0, n));
     }
-    inputs.push_back(order(HEADER, "11=|55=BTC-USD|54=1|60=20261128-12:00:00.000|38=1|40=1|59=3|"));
+    inputs.push_back(order(HEADER, "11=|55=BTC-USD|54=1|38=1|40=1|59=3|"));
     const Decoder tls(fix44(), DecoderOptions{ 4096, Transport::TLS, Direction::IN });
     const Decoder plain(fix44(), DecoderOptions{ 4096, Transport::PLAINTEXT, Direction::IN });
     int differ = 0;
