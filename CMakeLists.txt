@@ -29,6 +29,8 @@ set(GW_VERSION "dev" CACHE STRING "the version string of this build")
 set(GW_BUILD_SOURCE_SHA "" CACHE STRING "the commit of a build without .git (source tarball)")
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+# before any install(): it records every installed target as published (cmake/TestControls.cmake)
+include(TestControls)
 include(ClusterToolsPin)
 gw_read_lock("${CMAKE_CURRENT_SOURCE_DIR}/dependencies.lock")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/dependencies.lock")
@@ -48,6 +50,7 @@ gw_check_cluster_tools_package()
 #   cmake --build build-nc --target oe-projector && cmake --install build-nc --prefix <slot>
 set(OE_PROJECTOR_CONTROL "" CACHE STRING "test build only: the PROJ_NC_*/PROJ_TC_* define(s) oe-projector is built with")
 set(GW_PROJECTOR_CONTROL_DEFINITIONS "")
+set(GW_PROJECTOR_CONTROL_TARGETS oe-projector oe_projector_app) # the only targets a control build defines PROJ_* on
 if(OE_PROJECTOR_CONTROL)
     string(REPLACE "+" ";" GW_PROJECTOR_CONTROL_DEFINITIONS "${OE_PROJECTOR_CONTROL}")
     foreach(_define IN LISTS GW_PROJECTOR_CONTROL_DEFINITIONS)
@@ -264,7 +267,6 @@ if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
 
-# No test-only control (GW_NC_*, MD_NC_*, ...) is defined for a library or binary that is published (cmake/TestControls.cmake).
-include(TestControls)
-gw_refuse_test_controls(gw_common gw_order_entry oe_gateway_app oe_stream_app oe_projector_app oe_marketdata_app
-    oe_fix_codec oe-gateway oe-stream oe-projector oe-marketdata)
+# No test-only control (GW_NC_*, MD_NC_*, ...) is defined for an installed target or anything it links
+# (cmake/TestControls.cmake).
+gw_refuse_test_controls()

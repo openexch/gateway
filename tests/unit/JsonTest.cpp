@@ -36,13 +36,18 @@ TEST(json_duplicate_keys_refused_at_any_depth)
              Case{ R"({"username":"a","password":"x","username":"a"})", "username" },
              Case{ R"({"a":{"b":1,"b":2}})", "b" }, Case{ R"({"a":[{"x":1,"x":1}]})", "x" },
              Case{ R"([{"op":"ping","op":"ping"}])", "op" },
-             Case{ R"({"user":1,"user":2})", "user" } }) // an escaped spelling is the same key
+             Case{ R"({"user":1,"user":2})", "user" },
+             // an escaped spelling is the same key: the scan compares keys after unescaping
+             Case{ R"({"a\/b":1,"a/b":2})", "a/b" }, Case{ R"({"username":"a","\u0075sername":"b"})", "username" },
+             Case{ R"({"\u0075ser":1,"user":2})", "user" } })
     {
         const JsonParse p = parseJson(c.text);
         CHECK_MSG(JsonParse::Outcome::DUPLICATE_KEY == p.outcome && c.key == p.detail, std::string(c.text) + " -> " +
                 p.detail);
     }
-    for (const char *bad : { "{", R"({"a":1,})", "", "{} {}", R"({"a" 1})" })
+    // a number no double holds (Boost.JSON reads it as infinity) is refused, never taken as inf
+    for (const char *bad : { "{", R"({"a":1,})", "", "{} {}", R"({"a" 1})", R"({"a":1e400})", R"([-1e400])",
+             R"({"a":{"b":[1E999]}})" })
     {
         CHECK_MSG(JsonParse::Outcome::INVALID == parseJson(bad).outcome, bad);
     }

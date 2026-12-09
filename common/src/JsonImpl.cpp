@@ -2,6 +2,7 @@
 // <boost/json.hpp> without its sources.
 #include <boost/json/src.hpp>
 
+#include <cmath>
 #include <cstdint>
 #include <set>
 #include <vector>
@@ -15,7 +16,8 @@ namespace {
 namespace json = boost::json;
 using error_code = boost::system::error_code;
 
-// A SAX pass that stops at the first key an object names twice (Boost.JSON's value parser keeps the last one).
+// A SAX pass that stops at the first key an object names twice (Boost.JSON's value parser keeps the last one), keys
+// compared after unescaping, and at the first number no double holds (the value parser reads 1e400 as infinity).
 struct DuplicateKeyScan
 {
     static constexpr std::size_t max_array_size = static_cast<std::size_t>(-1);
@@ -32,6 +34,7 @@ struct DuplicateKeyScan
     std::string partialKey;
     bool duplicate = false;
     std::string duplicateKey;
+    bool nonFinite = false;
 
     bool on_document_begin(error_code &) { return true; }
     bool on_document_end(error_code &) { return true; }
@@ -79,7 +82,16 @@ struct DuplicateKeyScan
     bool on_number_part(json::string_view, error_code &) { return true; }
     bool on_int64(std::int64_t, json::string_view, error_code &) { return true; }
     bool on_uint64(std::uint64_t, json::string_view, error_code &) { return true; }
-    bool on_double(double, json::string_view, error_code &) { return true; }
+    bool on_double(double d, json::string_view, error_code &ec)
+    {
+        if (!std::isfinite(d))
+        {
+            nonFinite = true;
+            ec = boost::system::errc::make_error_code(boost::system::errc::result_out_of_range);
+            return false;
+        }
+        return true;
+    }
     bool on_bool(bool, error_code &) { return true; }
     bool on_null(error_code &) { return true; }
     bool on_comment_part(json::string_view, error_code &) { return true; }
@@ -107,6 +119,12 @@ JsonParse parseJson(std::string_view text)
     {
         out.outcome = JsonParse::Outcome::DUPLICATE_KEY;
         out.detail = scan.handler().duplicateKey;
+        return out;
+    }
+    if (scan.handler().nonFinite)
+    {
+        out.outcome = JsonParse::Outcome::INVALID;
+        out.detail = "number out of range";
         return out;
     }
     if (scanEc)

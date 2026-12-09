@@ -1,16 +1,47 @@
-# The test-only controls (GW_NC_*, GW_TC_*, MD_NC_*, MD_TC_*: one rule switched off, or one fault switched on, in a
-# build a test runs) never reach a binary this repository publishes. gw_refuse_test_controls(<target>...) fails the
-# configure when any of them is defined for one of the named targets: its own or interface compile definitions or
-# options, the compile definitions, options or flags of one of its sources, the directory's compile definitions or
-# options, or the global compiler flags (CMAKE_<LANG>_FLAGS and their per-configuration forms). PROJ_NC_* and
-# PROJ_TC_* are refused the same way unless OE_PROJECTOR_CONTROL names this tree as an oe-projector control build (a
-# test build that installs oe-projector alone, its version tagged +control).
+# The test-only controls (GW_NC_*, GW_TC_*, MD_NC_*, MD_TC_*, PROJ_NC_*, PROJ_TC_*: one rule switched off, or one fault
+# switched on, in a build a test runs) never reach a binary this repository publishes.
+#
+# The published targets are discovered, not listed: this module wraps install() (include it before any install call),
+# and every target an install(TARGETS ...) names, anywhere in the tree, is published. gw_refuse_test_controls() then
+# walks each published target and everything it links, transitively (LINK_LIBRARIES and INTERFACE_LINK_LIBRARIES,
+# aliases resolved, $<LINK_ONLY:...> unwrapped), and fails the configure when a control is defined on any of them:
+#   - every reached target: INTERFACE_COMPILE_DEFINITIONS and INTERFACE_COMPILE_OPTIONS;
+#   - every reached target built here (not IMPORTED): also COMPILE_DEFINITIONS, COMPILE_OPTIONS, COMPILE_FLAGS and the
+#     compile definitions, options and flags of each of its sources;
+#   - the directory's compile definitions and options, and the global compiler flags (CMAKE_<LANG>_FLAGS and their
+#     per-configuration forms).
+# PROJ_NC_* and PROJ_TC_* are refused the same way, except that when OE_PROJECTOR_CONTROL names this tree as an
+# oe-projector control build (a test build that installs oe-projector alone, its version tagged +control) they are
+# taken on the targets GW_PROJECTOR_CONTROL_TARGETS names, and on no other target, directory or flag.
+# A link item that is not a target (a library file, a linker flag) has nothing to check; any generator expression left
+# is checked as text. The release configure in CI checks the result as well: no compile command of a published source
+# carries a control (scripts/check-release-controls.py on compile_commands.json).
 # tests/controls is a configure-only project that checks each way in and the clean case (ctest build.test_controls.*).
 
-function(gw_test_control_match out text)
-    set(_families "GW|MD")
-    if(NOT OE_PROJECTOR_CONTROL)
-        set(_families "GW|MD|PROJ")
+set_property(GLOBAL PROPERTY GW_PUBLISHED_TARGETS "")
+
+# The install() wrapper: records the targets of install(TARGETS ...), then runs CMake's own install.
+function(install)
+    if(ARGC GREATER 0 AND ARGV0 STREQUAL "TARGETS")
+        set(_keywords EXPORT RUNTIME_DEPENDENCIES RUNTIME_DEPENDENCY_SET ARCHIVE LIBRARY RUNTIME OBJECTS FRAMEWORK BUNDLE
+            PRIVATE_HEADER PUBLIC_HEADER RESOURCE FILE_SET CXX_MODULES_BMI DESTINATION PERMISSIONS CONFIGURATIONS
+            COMPONENT NAMELINK_COMPONENT OPTIONAL EXCLUDE_FROM_ALL NAMELINK_ONLY NAMELINK_SKIP INCLUDES)
+        math(EXPR _last "${ARGC} - 1")
+        foreach(_i RANGE 1 ${_last})
+            set(_arg "${ARGV${_i}}")
+            if(_arg IN_LIST _keywords)
+                break()
+            endif()
+            set_property(GLOBAL APPEND PROPERTY GW_PUBLISHED_TARGETS "${_arg}")
+        endforeach()
+    endif()
+    _install(${ARGV})
+endfunction()
+
+function(gw_test_control_match out text allow_projector)
+    set(_families "GW|MD|PROJ")
+    if(allow_projector)
+        set(_families "GW|MD")
     endif()
     if("${text}" MATCHES "(^|[^A-Za-z0-9_]|[-/]D)((${_families})_(NC|TC)_[A-Za-z0-9_]*)")
         set(${out} "${CMAKE_MATCH_2}" PARENT_SCOPE)
@@ -20,53 +51,104 @@ function(gw_test_control_match out text)
 endfunction()
 
 function(gw_refuse_test_controls)
+    if(ARGC GREATER 0)
+        message(FATAL_ERROR "gw_refuse_test_controls takes no list: the published targets are the installed ones")
+    endif()
+    get_property(_published GLOBAL PROPERTY GW_PUBLISHED_TARGETS)
+    list(REMOVE_DUPLICATES _published)
+    if(NOT _published)
+        message(FATAL_ERROR "gw_refuse_test_controls: no install(TARGETS ...) rule before the check")
+    endif()
     set(_found "")
-    macro(_gw_check what text)
-        gw_test_control_match(_hit "${text}")
+    macro(_gw_check what text allow)
+        gw_test_control_match(_hit "${text}" ${allow})
         if(NOT _hit STREQUAL "")
             list(APPEND _found "${what}: ${_hit}")
         endif()
     endmacro()
     foreach(_lang C CXX)
-        _gw_check("CMAKE_${_lang}_FLAGS" "${CMAKE_${_lang}_FLAGS}")
+        _gw_check("CMAKE_${_lang}_FLAGS" "${CMAKE_${_lang}_FLAGS}" FALSE)
         foreach(_config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
-            _gw_check("CMAKE_${_lang}_FLAGS_${_config}" "${CMAKE_${_lang}_FLAGS_${_config}}")
+            _gw_check("CMAKE_${_lang}_FLAGS_${_config}" "${CMAKE_${_lang}_FLAGS_${_config}}" FALSE)
         endforeach()
         if(CMAKE_BUILD_TYPE)
             string(TOUPPER "${CMAKE_BUILD_TYPE}" _type)
-            _gw_check("CMAKE_${_lang}_FLAGS_${_type}" "${CMAKE_${_lang}_FLAGS_${_type}}")
+            _gw_check("CMAKE_${_lang}_FLAGS_${_type}" "${CMAKE_${_lang}_FLAGS_${_type}}" FALSE)
         endif()
     endforeach()
     foreach(_property COMPILE_DEFINITIONS COMPILE_OPTIONS)
         get_directory_property(_value ${_property})
-        _gw_check("directory ${_property}" "${_value}")
+        _gw_check("directory ${_property}" "${_value}" FALSE)
     endforeach()
-    foreach(_target IN LISTS ARGN)
-        if(NOT TARGET ${_target})
-            message(FATAL_ERROR "gw_refuse_test_controls: no target ${_target}")
+
+    # breadth-first over the link closure of every published target
+    set(_queue ${_published})
+    set(_seen "")
+    while(_queue)
+        list(POP_FRONT _queue _item)
+        if(NOT TARGET "${_item}")
+            continue()
         endif()
-        foreach(_property COMPILE_DEFINITIONS INTERFACE_COMPILE_DEFINITIONS COMPILE_OPTIONS INTERFACE_COMPILE_OPTIONS
-                COMPILE_FLAGS)
-            get_target_property(_value ${_target} ${_property})
+        get_target_property(_aliased "${_item}" ALIASED_TARGET)
+        if(_aliased)
+            set(_item "${_aliased}")
+        endif()
+        if("${_item}" IN_LIST _seen)
+            continue()
+        endif()
+        list(APPEND _seen "${_item}")
+        set(_allow FALSE)
+        if(OE_PROJECTOR_CONTROL AND "${_item}" IN_LIST GW_PROJECTOR_CONTROL_TARGETS)
+            set(_allow TRUE)
+        endif()
+        get_target_property(_imported "${_item}" IMPORTED)
+        set(_properties INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS)
+        if(NOT _imported)
+            list(APPEND _properties COMPILE_DEFINITIONS COMPILE_OPTIONS COMPILE_FLAGS)
+        endif()
+        foreach(_property IN LISTS _properties)
+            get_target_property(_value "${_item}" ${_property})
             if(_value)
-                _gw_check("${_target} ${_property}" "${_value}")
+                _gw_check("${_item} ${_property}" "${_value}" ${_allow})
             endif()
         endforeach()
-        get_target_property(_sources ${_target} SOURCES)
-        if(_sources)
-            foreach(_source IN LISTS _sources)
-                foreach(_property COMPILE_DEFINITIONS COMPILE_OPTIONS COMPILE_FLAGS)
-                    get_source_file_property(_value "${_source}" ${_property})
-                    if(_value)
-                        _gw_check("${_target} source ${_source} ${_property}" "${_value}")
-                    endif()
+        if(NOT _imported)
+            get_target_property(_sources "${_item}" SOURCES)
+            if(_sources)
+                foreach(_source IN LISTS _sources)
+                    foreach(_property COMPILE_DEFINITIONS COMPILE_OPTIONS COMPILE_FLAGS)
+                        get_source_file_property(_value "${_source}" ${_property})
+                        if(_value)
+                            _gw_check("${_item} source ${_source} ${_property}" "${_value}" ${_allow})
+                        endif()
+                    endforeach()
                 endforeach()
-            endforeach()
+            endif()
         endif()
-    endforeach()
+        set(_links "")
+        foreach(_property LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+            if(_imported AND _property STREQUAL "LINK_LIBRARIES")
+                continue()
+            endif()
+            get_target_property(_value "${_item}" ${_property})
+            if(_value)
+                list(APPEND _links ${_value})
+            endif()
+        endforeach()
+        foreach(_link IN LISTS _links)
+            string(REGEX REPLACE "^\\$<LINK_ONLY:(.*)>$" "\\1" _link "${_link}")
+            if(TARGET "${_link}")
+                list(APPEND _queue "${_link}")
+            elseif("${_link}" MATCHES "\\$<")
+                _gw_check("${_item} link item ${_link}" "${_link}" ${_allow})
+            endif()
+        endforeach()
+    endwhile()
     if(_found)
         list(JOIN _found "\n  " _lines)
         message(FATAL_ERROR "a test-only control reaches a published target (controls are defined only on the test "
             "targets under tests/):\n  ${_lines}")
     endif()
+    list(JOIN _published ", " _names)
+    message(STATUS "no test-only control on a published target (${_names}) or what they link")
 endfunction()

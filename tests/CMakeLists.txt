@@ -759,14 +759,16 @@ foreach(control IN LISTS GW_FIX_CODEC_CONTROLS)
     set_tests_properties(fix.${target} PROPERTIES PASS_REGULAR_EXPRESSION "${text}")
 endforeach()
 
-# The release guard (cmake/TestControls.cmake): a test-only control on a published target fails the configure, by each
-# way in; a clean target and an oe-projector control build pass.
+# The release guard (cmake/TestControls.cmake): a test-only control on an installed target, or on anything it links,
+# fails the configure, by each way in; a clean target, a target nothing installs or links and an oe-projector control
+# build pass.
 foreach(case target_definition interface_definition target_option directory_definition cxx_flags config_flags
-        projector_control projector_control_build clean)
+        linked_interface linked_transitive linked_own_definition installed_elsewhere projector_control
+        projector_control_build projector_control_on_a_linked_target unlinked_control clean)
     add_test(NAME build.test_controls.${case}
         COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/controls"
             -B "${CMAKE_CURRENT_BINARY_DIR}/controls-check/${case}" -DCASE=${case} -DGW_SOURCE_DIR=${PROJECT_SOURCE_DIR})
-    if(case STREQUAL "clean" OR case STREQUAL "projector_control_build")
+    if(case STREQUAL "clean" OR case STREQUAL "projector_control_build" OR case STREQUAL "unlinked_control")
         set_tests_properties(build.test_controls.${case} PROPERTIES PASS_REGULAR_EXPRESSION
             "no test-only control on a published target")
     else()

@@ -119,6 +119,15 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/ct-prefix" -DGW_TEST_BUILDS=ON
           -DGW_CLUSTER_TOOLS_SOURCE_DIR="${CT_SOURCE_DIR}" -DGW_DEPS_PREFIX="${RUNNER_TEMP}/deps-prefix" -DGW_PG_TESTS=ON
 
+      # The release half of the test-control guard: a Release configure without the tests, its compile commands
+      # exported, and no published source's command may define GW_/MD_/PROJ_ NC_/TC_ (configure only, nothing built).
+      - name: No test-only control in a release compile command
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DBUILD_TESTING=OFF -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/ct-prefix" -DGW_DEPS_PREFIX="${RUNNER_TEMP}/deps-prefix"
+          python3 -I scripts/check-release-controls.py build-release/compile_commands.json .
+
       - name: Build
         run: cmake --build build
 

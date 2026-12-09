@@ -203,10 +203,11 @@ constexpr FieldDef FIELDS[] = {
 // Uses (FixTable.h): USED and REFUSED (2, "not supported"). A message takes exactly the tags FIX 4.4 makes required
 // for it plus the tags the gateway acts on; every other tag the version defines for it is refused. The 4.4 required
 // sets (header 8, 9, 34, 35, 49, 52, 56; Logon 98, 108; TestRequest 112; ResendRequest 7, 16; Reject 45;
-// SequenceReset 36; NewOrderSingle 11, 54, 40, 60 and the Instrument block's Symbol 55; OrderCancelRequest 11, 41, 54,
-// 60, 55; OrderStatusRequest 11, 54, 55; OrderMassStatusRequest 584, 585) are taken from the FIX 4.4 data
-// dictionaries of QuickFIX (spec/FIX44.xml) and QuickFIX/J (quickfixj-messages-fix44 FIX44.xml); docs/api.md lists
-// the accepted set of each message. A required tag the gateway does not act on (TransactTime: the core stamps the
+// SequenceReset 36; NewOrderSingle 11, 54, 40, 60; OrderCancelRequest 11, 41, 54, 60; OrderStatusRequest 11, 54;
+// OrderMassStatusRequest 584, 585) are taken from the FIX 4.4 data dictionaries of QuickFIX (spec/FIX44.xml) and
+// QuickFIX/J (quickfixj-messages-fix44 FIX44.xml). Both require the Instrument block on D, F and H; QuickFIX/J requires
+// its Symbol (55), QuickFIX leaves it optional, and the gateway requires it. docs/api.md lists the accepted set of
+// each message. A required tag the gateway does not act on (TransactTime: the core stamps the
 // order; the cancel's and status request's Symbol and Side) is taken and checked for format, then not used.
 constexpr Use X = Use::REFUSED;
 
@@ -228,10 +229,14 @@ constexpr FieldRule LOGON_OUT[] = { { 98, true }, { 108, true }, { 141, true }, 
 constexpr FieldRule HEARTBEAT[] = { { 112, false } };
 constexpr FieldRule TEST_REQUEST[] = { { 112, true } };
 constexpr FieldRule RESEND_REQUEST[] = { { 7, true }, { 16, true } };
-constexpr FieldRule REJECT[] = { { 45, true }, { 371, false }, { 372, false }, { 373, false },
-    { 58, false }, { 354, false, X }, { 355, false, X } };
+// A client's Reject and Logout take their 4.4 required tags only: nothing in the gateway acts on the reason, the
+// referenced tag or MsgType, or the text, so those are refused. The gateway's own Reject and Logout carry them.
+constexpr FieldRule REJECT_IN[] = { { 45, true }, { 371, false, X }, { 372, false, X }, { 373, false, X },
+    { 58, false, X }, { 354, false, X }, { 355, false, X } };
+constexpr FieldRule REJECT_OUT[] = { { 45, true }, { 371, false }, { 372, false }, { 373, false }, { 58, false } };
 constexpr FieldRule SEQUENCE_RESET[] = { { 123, false }, { 36, true } };
-constexpr FieldRule LOGOUT[] = { { 58, false }, { 354, false, X }, { 355, false, X } };
+constexpr FieldRule LOGOUT_IN[] = { { 58, false, X }, { 354, false, X }, { 355, false, X } };
+constexpr FieldRule LOGOUT_OUT[] = { { 58, false } };
 
 // Application, client to gateway. Price, StopPx and ExpireTime are optional here: whether the order type needs them
 // is the application layer's decision (an ExecutionReport reject, not a session Reject). Account is used on every
@@ -283,9 +288,11 @@ constexpr MessageDef MESSAGES[] = {
     { "0", "Heartbeat", Direction::BOTH, HEARTBEAT },
     { "1", "TestRequest", Direction::BOTH, TEST_REQUEST },
     { "2", "ResendRequest", Direction::BOTH, RESEND_REQUEST },
-    { "3", "Reject", Direction::BOTH, REJECT },
+    { "3", "Reject", Direction::IN, REJECT_IN },
+    { "3", "Reject", Direction::OUT, REJECT_OUT },
     { "4", "SequenceReset", Direction::BOTH, SEQUENCE_RESET },
-    { "5", "Logout", Direction::BOTH, LOGOUT },
+    { "5", "Logout", Direction::IN, LOGOUT_IN },
+    { "5", "Logout", Direction::OUT, LOGOUT_OUT },
     { "A", "Logon", Direction::IN, LOGON_IN },
     { "A", "Logon", Direction::OUT, LOGON_OUT },
     { "D", "NewOrderSingle", Direction::IN, NEW_ORDER_SINGLE },

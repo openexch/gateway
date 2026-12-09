@@ -536,7 +536,8 @@ TEST(md_ws_client_frames_exact)
     for (const Taken &t : { Taken{ R"({"action":"ping"})", K::PING, 0 },
              Taken{ R"({"action":"subscribe","marketId":7})", K::SUBSCRIBE, 7 },
              Taken{ R"({"marketId":7,"action":"subscribe"})", K::SUBSCRIBE, 7 },
-             Taken{ R"({"action":"refresh","marketId":9})", K::REFRESH, 9 } })
+             Taken{ R"({"action":"refresh","marketId":9})", K::REFRESH, 9 },
+             Taken{ R"({"action":"refresh","marketId":9223372036854775807})", K::REFRESH, INT64_MAX } })
     {
         const MdCommand c = parseClientFrame(3, t.frame);
         CHECK_MSG(t.kind == c.kind && t.marketId == c.marketId && 3 == c.connId, std::string(t.frame) + " -> " + c.text);
@@ -558,6 +559,9 @@ TEST(md_ws_client_frames_exact)
              Refused{ R"({"action":"ping","action":"ping"})", "action is given twice" },
              Refused{ R"({"action":"subscribe","marketId":7,"marketId":8})", "marketId is given twice" },
              Refused{ R"({"action":"ping","action":"subscribe","marketId":7})", "action is given twice" },
+             Refused{ R"({"action":"subscribe","marketId":9223372036854775808})", "needs marketId" },
+             Refused{ R"({"action":"refresh","marketId":18446744073709551616})", "needs marketId" },
+             Refused{ R"({"action":"subscribe","marketId":7.0})", "needs marketId" },
              Refused{ R"(["ping"])", "JSON object" }, Refused{ "{", "JSON object" } })
     {
         const MdCommand c = parseClientFrame(3, r.frame);

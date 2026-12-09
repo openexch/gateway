@@ -258,7 +258,7 @@ TEST(fix_codec_rows_covered)
                 " accepting, " + std::to_string(refusing) + " refusing");
     }
     // per inbound message and for the header: a refused field refused (a message takes its USED fields only)
-    for (const char *where : { "header", "A", "D", "F", "H", "AF" })
+    for (const char *where : { "header", "A", "3", "5", "D", "F", "H", "AF" })
     {
         int refused = 0;
         for (const fixcorpus::Case &c : fixcorpus::load())
@@ -275,7 +275,8 @@ TEST(fix_codec_rows_covered)
 TEST(fix_table_spec_required)
 {
     // The FIX 4.4 required sets of the standard header and every inbound message, from the QuickFIX and QuickFIX/J 4.4
-    // data dictionaries (FIX44.xml, required='Y', required components expanded; Symbol for the Instrument block). 8, 9
+    // data dictionaries (FIX44.xml, required='Y', required components expanded). Symbol (55) is required by
+    // QuickFIX/J and by the gateway; QuickFIX marks it optional inside the required Instrument block. 8, 9
     // and 35 are framing. Each is a required USED rule: taken and checked for format, never refused.
     const std::map<std::string, std::vector<int>> spec = {
         { "A", { 98, 108 } },

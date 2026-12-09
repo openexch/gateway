@@ -13,7 +13,9 @@ on the admin bind lists every setting in force with its source. The values in th
 
 ## 1. Conventions
 
-- **JSON only.** A request body must be one JSON object sent with `Content-Type: application/json`. Responses with a
+- **JSON only.** A request body must be one JSON object sent with `Content-Type: application/json`. The header is
+  sent once; `charset=utf-8` is the one parameter it takes. A repeated Content-Type, another charset or any other
+  parameter is 400 `VALIDATION`. A number that no double holds (`1e400`) is refused as invalid JSON. Responses with a
   body are `application/json` and carry `Cache-Control: no-store`.
 - **Money** is a decimal string with at most 8 fraction digits, no sign and no exponent, for example `"65000.5"` or
   `"0.00000001"`. A JSON number is refused. Responses print money without trailing zeros (`"1"`, `"0.25"`).
@@ -1035,7 +1037,7 @@ Order latency (`oe-gateway`, routes `create`, `cancel` and `amend`; buckets 1, 1
 ## 9. Market data trades (`oe-marketdata`)
 
 Client frames on `/ws` are JSON objects with exactly these keys: `{"action":"subscribe","marketId":N}`,
-`{"action":"refresh","marketId":N}` (`marketId` a JSON integer) and `{"action":"ping"}`. Any other key, a missing
+`{"action":"refresh","marketId":N}` (`marketId` a JSON integer up to 9223372036854775807; a larger one is refused, never clamped) and `{"action":"ping"}`. Any other key, a missing
 `marketId`, a key named twice or anything that is not one JSON object is answered with an `ERROR` frame
 (`BAD_REQUEST`, naming what was wrong) and not acted on.
 
@@ -1075,8 +1077,9 @@ is also refused (2), and a tag outside 4.4 is refused (0). A missing required ta
 The 4.4 required sets come from the FIX 4.4 data dictionaries of QuickFIX (`spec/FIX44.xml`) and QuickFIX/J
 (`quickfixj-messages-fix44`, `FIX44.xml`). The sets are the fields marked `required='Y'`, with required components
 expanded. Both dictionaries mark the Instrument component required on NewOrderSingle, OrderCancelRequest and
-OrderStatusRequest, and its Symbol (55) is the one Instrument field taken. HandlInst (21) is optional in 4.4 and is
-refused.
+OrderStatusRequest. Inside it, QuickFIX/J marks Symbol (55) required, while QuickFIX marks it optional. The gateway
+requires Symbol on all three messages, and Symbol is the one Instrument field it takes. HandlInst (21) is optional in
+4.4 and is refused.
 
 | Message | Required (4.4) | Required (gateway) | Optional, taken | Refused, for example |
 |---|---|---|---|---|
@@ -1085,14 +1088,15 @@ refused.
 | Heartbeat `0` | | | 112 | header optional tags only |
 | TestRequest `1` | 112 | | | header optional tags only |
 | ResendRequest `2` | 7, 16 | | | header optional tags only |
-| Reject `3` | 45 | | 371, 372, 373, 58 | 354/355 |
+| Reject `3` | 45 | | | 371, 372, 373, 58, 354/355 |
 | SequenceReset `4` | 36 | | 123 | header optional tags only |
-| Logout `5` | | | 58 | 354/355 |
+| Logout `5` | | | | 58, 354/355 |
 | NewOrderSingle `D` | 11, 55, 54, 60, 40 | 38 OrderQty, 59 TimeInForce | 1, 18, 111, 44, 99, 126 | 21 HandlInst, 58, 526, 583, 15, 48, 110, 152, 432, 453, ... |
 | OrderCancelRequest `F` | 11, 41, 55, 54, 60 | | 37, 1 | 38, 152, 48, 58, 66, 526, 583, 586, 453, ... |
 | OrderStatusRequest `H` | 11, 55, 54 | | 37, 790, 1 | 48, 22, 526, 583, 453, ... |
 | OrderMassStatusRequest `AF` | 584, 585 | | 55, 54, 1 | 48, 336, 453, 625, ... |
 
-The gateway acts on neither TransactTime (60, because the core stamps the order) nor the Symbol and Side of a cancel or
+A client's Reject and Logout take their required tags only: no session layer acts on a reason, a referenced tag or
+a text, so those are refused. The gateway's own Reject and Logout carry them. The gateway acts on neither TransactTime (60, because the core stamps the order) nor the Symbol and Side of a cancel or
 status request (the order is named by its ids). These tags are still required and are checked for format.
 `fix/Fix44Table.cpp` holds the full refused list of every message.

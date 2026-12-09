@@ -638,13 +638,14 @@ MdCommand parseClientFrame(std::uint64_t connId, const std::string &text)
         return c;
     }
     const json::value *market = o.if_contains("marketId");
-    if (nullptr == market || !(market->is_int64() || market->is_uint64()))
+    // Boost.JSON reads an integer above INT64_MAX as uint64 (and one above UINT64_MAX as a double): both are refused,
+    // never clamped to another market's id
+    if (nullptr == market || !market->is_int64())
     {
-        c.text = std::string(a.data(), a.size()) + " needs marketId, a JSON integer";
+        c.text = std::string(a.data(), a.size()) + " needs marketId, a JSON integer up to 9223372036854775807";
         return c;
     }
-    const std::int64_t id = market->is_int64() ? market->get_int64() : static_cast<std::int64_t>(
-        std::min<std::uint64_t>(market->get_uint64(), static_cast<std::uint64_t>(INT64_MAX)));
+    const std::int64_t id = market->get_int64();
     c.kind = "subscribe" == a ? MdCommand::Kind::SUBSCRIBE : MdCommand::Kind::REFRESH;
     c.marketId = id;
     return c;

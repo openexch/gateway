@@ -312,6 +312,22 @@ TEST(api_requests_never_name_a_user)
     const HttpResult text = httpCall(rig.port, "POST", "/api/v2/auth/register", creds("carol", "secret-1"), {},
         "text/plain");
     CHECK_MSG(400 == text.status && text.body.find("Content-Type") != std::string::npos, what(text));
+    // Content-Type is application/json, alone or with charset=utf-8; never repeated, never another parameter
+    for (const char *type : { "application/json; charset=utf-8", "application/json;charset=UTF-8",
+             "application/json; charset=latin1", "application/json; boundary=x", "application/json; charset=utf-8; x=1",
+             "application/json;", "application/jsonx" })
+    {
+        const bool ok = std::string_view(type).find("utf-8") != std::string_view::npos ||
+            std::string_view(type).find("UTF-8") != std::string_view::npos;
+        const bool taken = ok && std::string_view(type).find("x=1") == std::string_view::npos;
+        const HttpResult r = httpCall(rig.port, "POST", "/api/v2/auth/register", R"({"username":"carol"})", {}, type);
+        // a taken type reaches the field check (password missing); a refused one never does
+        CHECK_MSG(400 == r.status && (r.body.find("Content-Type") == std::string::npos) == taken,
+            std::string(type) + " -> " + what(r));
+    }
+    const HttpResult twice = httpCall(rig.port, "POST", "/api/v2/auth/register", R"({"username":"carol"})",
+        { { "Content-Type", "application/json" } });
+    CHECK_MSG(400 == twice.status && twice.body.find("more than once") != std::string::npos, what(twice));
     CHECK(0 == rig.rows());
     CHECK(rig.asked.empty());
 }

@@ -203,7 +203,8 @@ TEST(jwt_header_exact)
     for (const char *header : { R"({"alg":"HS256"})", R"({"typ":"JWT"})", R"({})", R"({"alg":"none","typ":"JWT"})",
              R"({"alg":"HS512","typ":"JWT"})", R"({"alg":"HS256","typ":"jwt"})", R"({"alg":"HS256","typ":1})",
              R"({"alg":"HS256","typ":"JWT","crit":["x"]})", R"({"alg":"HS256","typ":"JWT","kid":"k1"})",
-             R"({"alg":"HS256","typ":"JWT","cty":"JWT"})" })
+             R"({"alg":"HS256","typ":"JWT","cty":"JWT"})", R"({"alg":"HS256","kid":"k1"})", R"({"alg":"HS256","cty":"x"})",
+             R"({"kid":"k1","typ":"JWT"})" }) // two members, but not alg and typ
     {
         CHECK_MSG(verdictOf(header) == jwt::Verdict::BAD_HEADER, header);
     }

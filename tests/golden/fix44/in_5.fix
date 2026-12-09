@@ -21,25 +21,15 @@ field 34 2
 field 52 20261128-12:00:00.000
 
 case lo_with_text
-row nonascii
+row refused_5
+# Text is optional in 4.4 and nothing in the gateway acts on it: refused whatever its value
 wire 8=FIX.4.4|9=81|35=5|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|58=end of day, bye ~ (= ok)|10=167|
-expect message
-field 35 5
-field 49 CLIENT1
-field 56 OEX
-field 34 2
-field 52 20261128-12:00:00.000
-field 58 end of day, bye ~ (= ok)
+expect reject 2 58
 
 case lo_text_not_ascii
-row nonascii
-wire 8=FIX.4.4|9=66|35=5|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|58=g\xfcle g\xfcle|10=214|
-expect reject 6 58
-
-case lo_text_tab
-row nonascii
-wire 8=FIX.4.4|9=60|35=5|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|58=a\x09b|10=020|
-expect reject 6 58
+row refused_5
+wire 8=FIX.4.4|9=68|35=5|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|58=g\xC3\xBCle g\xC3\xBCle|10=222|
+expect reject 2 58
 
 case lo_spec_required_set
 # 4.4 requires no body tag on Logout
@@ -52,6 +42,7 @@ field 34 2
 field 52 20261128-12:00:00.000
 
 case lo_optional_tag_not_used
+row refused_5
 # EncodedTextLen (354) is optional in 4.4 and the gateway does not act on it: refused
-wire 8=FIX.4.4|9=75|35=5|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|58=bye|354=4|355=abcd|10=001|
+wire 8=FIX.4.4|9=68|35=5|49=CLIENT1|56=OEX|34=2|52=20261128-12:00:00.000|354=4|355=abcd|10=024|
 expect reject 2 354

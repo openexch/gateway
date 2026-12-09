@@ -168,12 +168,37 @@ bool namesAUser(const json::value &v, std::string &where)
 std::optional<json::object> readBody(const HttpExchange &ex, std::initializer_list<std::string_view> allowed,
     ApiResponse &bad)
 {
+    // Content-Type, once: application/json, with no parameter or with charset=utf-8 alone (any case, spaces around ';'
+    // and nowhere else). A repeated header, another charset or any other parameter is refused, never read past.
+    if (ex.headerCount("Content-Type") > 1)
+    {
+        bad = error(400, code::VALIDATION, "Content-Type is given more than once");
+        return std::nullopt;
+    }
     const auto type = ex.header("Content-Type");
     const std::string_view t = type ? *type : std::string_view();
-    const std::string_view media = t.substr(0, t.find(';'));
+    const std::size_t semi = t.find(';');
+    auto trimmed = [](std::string_view v) {
+        while (!v.empty() && (' ' == v.front() || '\t' == v.front()))
+        {
+            v.remove_prefix(1);
+        }
+        while (!v.empty() && (' ' == v.back() || '\t' == v.back()))
+        {
+            v.remove_suffix(1);
+        }
+        return v;
+    };
+    const std::string_view media = trimmed(t.substr(0, semi));
     if (!ieq(media, "application/json"))
     {
         bad = error(400, code::VALIDATION, "the body must be JSON", "Content-Type must be application/json");
+        return std::nullopt;
+    }
+    if (std::string_view::npos != semi && !ieq(trimmed(t.substr(semi + 1)), "charset=utf-8"))
+    {
+        bad = error(400, code::VALIDATION, "the body must be JSON",
+            "Content-Type takes no parameter but charset=utf-8");
         return std::nullopt;
     }
     JsonParse parsed = parseJson(ex.body());
