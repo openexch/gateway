@@ -1,42 +1,25 @@
 # The test-only controls (GW_NC_*, GW_TC_*, MD_NC_*, MD_TC_*, PROJ_NC_*, PROJ_TC_*: one rule switched off, or one fault
-# switched on, in a build a test runs) never reach a binary this repository publishes.
+# switched on, in a build a test runs) are defined only on targets under tests/.
 #
-# The published targets are discovered, not listed: this module wraps install() (include it before any install call),
-# and every target an install(TARGETS ...) names, anywhere in the tree, is published. gw_refuse_test_controls() then
-# walks each published target and everything it links, transitively (LINK_LIBRARIES and INTERFACE_LINK_LIBRARIES,
-# aliases resolved, $<LINK_ONLY:...> unwrapped), and fails the configure when a control is defined on any of them:
+# Including this module schedules gw_refuse_test_controls() at the end of the top-level directory (cmake_language
+# DEFER), when every target exists. It walks every buildsystem target of every directory (BUILDSYSTEM_TARGETS, and
+# SUBDIRECTORIES recursively). Every target whose SOURCE_DIR is outside GW_TEST_SOURCE_DIR (default <top>/tests) is
+# checked, installed or not; a target under it is exempt. From each checked target the walk follows LINK_LIBRARIES and
+# INTERFACE_LINK_LIBRARIES transitively (aliases resolved, $<LINK_ONLY:...> unwrapped), and the configure fails when a
+# control is defined on any reached target:
 #   - every reached target: INTERFACE_COMPILE_DEFINITIONS and INTERFACE_COMPILE_OPTIONS;
 #   - every reached target built here (not IMPORTED): also COMPILE_DEFINITIONS, COMPILE_OPTIONS, COMPILE_FLAGS and the
 #     compile definitions, options and flags of each of its sources;
-#   - the directory's compile definitions and options, and the global compiler flags (CMAKE_<LANG>_FLAGS and their
-#     per-configuration forms).
+#   - the compile definitions and options of the top directory and of each checked target's directory, and the global
+#     compiler flags (CMAKE_<LANG>_FLAGS and their per-configuration forms).
+# A target under tests/ reached by a link from outside it is checked like any other.
 # PROJ_NC_* and PROJ_TC_* are refused the same way, except that when OE_PROJECTOR_CONTROL names this tree as an
 # oe-projector control build (a test build that installs oe-projector alone, its version tagged +control) they are
 # taken on the targets GW_PROJECTOR_CONTROL_TARGETS names, and on no other target, directory or flag.
 # A link item that is not a target (a library file, a linker flag) has nothing to check; any generator expression left
-# is checked as text. The release configure in CI checks the result as well: no compile command of a published source
-# carries a control (scripts/check-release-controls.py on compile_commands.json).
+# is checked as text. The release configure in CI checks the result as well: no compile command of a source outside
+# tests/ carries a control (scripts/check-release-controls.py on compile_commands.json).
 # tests/controls is a configure-only project that checks each way in and the clean case (ctest build.test_controls.*).
-
-set_property(GLOBAL PROPERTY GW_PUBLISHED_TARGETS "")
-
-# The install() wrapper: records the targets of install(TARGETS ...), then runs CMake's own install.
-function(install)
-    if(ARGC GREATER 0 AND ARGV0 STREQUAL "TARGETS")
-        set(_keywords EXPORT RUNTIME_DEPENDENCIES RUNTIME_DEPENDENCY_SET ARCHIVE LIBRARY RUNTIME OBJECTS FRAMEWORK BUNDLE
-            PRIVATE_HEADER PUBLIC_HEADER RESOURCE FILE_SET CXX_MODULES_BMI DESTINATION PERMISSIONS CONFIGURATIONS
-            COMPONENT NAMELINK_COMPONENT OPTIONAL EXCLUDE_FROM_ALL NAMELINK_ONLY NAMELINK_SKIP INCLUDES)
-        math(EXPR _last "${ARGC} - 1")
-        foreach(_i RANGE 1 ${_last})
-            set(_arg "${ARGV${_i}}")
-            if(_arg IN_LIST _keywords)
-                break()
-            endif()
-            set_property(GLOBAL APPEND PROPERTY GW_PUBLISHED_TARGETS "${_arg}")
-        endforeach()
-    endif()
-    _install(${ARGV})
-endfunction()
 
 function(gw_test_control_match out text allow_projector)
     set(_families "GW|MD|PROJ")
@@ -50,14 +33,37 @@ function(gw_test_control_match out text allow_projector)
     endif()
 endfunction()
 
+function(_gw_collect_targets out dir)
+    get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+    get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+    foreach(_sub IN LISTS _subdirs)
+        _gw_collect_targets(_more "${_sub}")
+        list(APPEND _targets ${_more})
+    endforeach()
+    set(${out} ${_targets} PARENT_SCOPE)
+endfunction()
+
 function(gw_refuse_test_controls)
-    if(ARGC GREATER 0)
-        message(FATAL_ERROR "gw_refuse_test_controls takes no list: the published targets are the installed ones")
+    if(NOT DEFINED GW_TEST_SOURCE_DIR)
+        set(GW_TEST_SOURCE_DIR "${CMAKE_SOURCE_DIR}/tests")
     endif()
-    get_property(_published GLOBAL PROPERTY GW_PUBLISHED_TARGETS)
-    list(REMOVE_DUPLICATES _published)
-    if(NOT _published)
-        message(FATAL_ERROR "gw_refuse_test_controls: no install(TARGETS ...) rule before the check")
+    cmake_path(NORMAL_PATH GW_TEST_SOURCE_DIR)
+    _gw_collect_targets(_all "${CMAKE_SOURCE_DIR}")
+    set(_checked "")
+    set(_checked_dirs "")
+    set(_exempt 0)
+    foreach(_target IN LISTS _all)
+        get_target_property(_dir "${_target}" SOURCE_DIR)
+        cmake_path(IS_PREFIX GW_TEST_SOURCE_DIR "${_dir}" NORMALIZE _under_tests)
+        if(_under_tests)
+            math(EXPR _exempt "${_exempt} + 1")
+        else()
+            list(APPEND _checked "${_target}")
+            list(APPEND _checked_dirs "${_dir}")
+        endif()
+    endforeach()
+    if(NOT _checked)
+        message(FATAL_ERROR "gw_refuse_test_controls: no target outside ${GW_TEST_SOURCE_DIR} to check")
     endif()
     set(_found "")
     macro(_gw_check what text allow)
@@ -76,13 +82,16 @@ function(gw_refuse_test_controls)
             _gw_check("CMAKE_${_lang}_FLAGS_${_type}" "${CMAKE_${_lang}_FLAGS_${_type}}" FALSE)
         endif()
     endforeach()
-    foreach(_property COMPILE_DEFINITIONS COMPILE_OPTIONS)
-        get_directory_property(_value ${_property})
-        _gw_check("directory ${_property}" "${_value}" FALSE)
+    list(REMOVE_DUPLICATES _checked_dirs)
+    foreach(_dir IN LISTS CMAKE_SOURCE_DIR _checked_dirs)
+        foreach(_property COMPILE_DEFINITIONS COMPILE_OPTIONS)
+            get_property(_value DIRECTORY "${_dir}" PROPERTY ${_property})
+            _gw_check("directory ${_dir} ${_property}" "${_value}" FALSE)
+        endforeach()
     endforeach()
 
-    # breadth-first over the link closure of every published target
-    set(_queue ${_published})
+    # breadth-first over the link closure of every checked target
+    set(_queue ${_checked})
     set(_seen "")
     while(_queue)
         list(POP_FRONT _queue _item)
@@ -149,6 +158,9 @@ function(gw_refuse_test_controls)
         message(FATAL_ERROR "a test-only control reaches a published target (controls are defined only on the test "
             "targets under tests/):\n  ${_lines}")
     endif()
-    list(JOIN _published ", " _names)
-    message(STATUS "no test-only control on a published target (${_names}) or what they link")
+    list(LENGTH _checked _count)
+    message(STATUS "no test-only control on a published target: ${_count} targets outside tests/ and what they link "
+        "checked, ${_exempt} under tests/ exempt")
 endfunction()
+
+cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL gw_refuse_test_controls)

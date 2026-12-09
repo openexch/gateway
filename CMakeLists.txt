@@ -29,7 +29,7 @@ set(GW_VERSION "dev" CACHE STRING "the version string of this build")
 set(GW_BUILD_SOURCE_SHA "" CACHE STRING "the commit of a build without .git (source tarball)")
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
-# before any install(): it records every installed target as published (cmake/TestControls.cmake)
+# schedules the test-control check of every target outside tests/ for the end of this directory (cmake/TestControls.cmake)
 include(TestControls)
 include(ClusterToolsPin)
 gw_read_lock("${CMAKE_CURRENT_SOURCE_DIR}/dependencies.lock")
@@ -267,6 +267,3 @@ if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
 
-# No test-only control (GW_NC_*, MD_NC_*, ...) is defined for an installed target or anything it links
-# (cmake/TestControls.cmake).
-gw_refuse_test_controls()

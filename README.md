@@ -35,9 +35,10 @@ and the version headers against the lock. `-DGW_PG_TESTS=ON` runs the PostgreSQL
 fix in one of them is a re-pin of the lock.
 
 The test-only controls (`GW_NC_*`, `GW_TC_*`, `MD_NC_*`, `MD_TC_*`, `PROJ_NC_*`, `PROJ_TC_*`) are defined only on
-test targets. The published targets are the ones an `install(TARGETS ...)` rule names, so nothing is listed by hand.
-Configure fails when a control reaches one of them, or anything it links transitively, by any way in: target or
-source definitions and options, interface definitions and options, directory definitions, or `CMAKE_<LANG>_FLAGS`.
+targets under `tests/`. At the end of the configure every target of every directory whose source directory is outside
+`tests/` is checked, installed or not, so nothing is listed by hand. Configure fails when a control reaches one of
+them, or anything it links transitively, by any way in: target or source definitions and options, interface
+definitions and options, directory definitions, or `CMAKE_<LANG>_FLAGS`.
 An `OE_PROJECTOR_CONTROL` build takes `PROJ_*` on the projector target only. CI also configures Release with
 `compile_commands.json`, and `scripts/check-release-controls.py` fails on a control in any published source's
 compile command.

@@ -1,6 +1,7 @@
-# Configure-only check of cmake/TestControls.cmake (ctest build.test_controls.*): a stand-in published target (one an
-# install(TARGETS) rule names) or something it links gets a test-only control by one way in (CASE), and the configure
-# must fail naming it; CASE=clean must pass, and so must a name that only contains a control's spelling.
+# Configure-only check of cmake/TestControls.cmake (ctest build.test_controls.*): a target outside this project's
+# tests/ (installed or not), or something it links, gets a test-only control by one way in (CASE), and the configure
+# must fail naming it; CASE=clean must pass, and so must a name that only contains a control's spelling and a control on
+# a target under tests/ (tests/controls/tests here).
 cmake_minimum_required(VERSION 3.30)
 project(gw_test_controls_check LANGUAGES NONE)
 include("${GW_SOURCE_DIR}/cmake/TestControls.cmake")
@@ -30,10 +31,9 @@ elseif(CASE STREQUAL "linked_transitive")
     set_property(TARGET deeper PROPERTY INTERFACE_COMPILE_OPTIONS -DMD_TC_SEND_DROPS)
 elseif(CASE STREQUAL "linked_own_definition")
     set_property(TARGET deeper PROPERTY COMPILE_DEFINITIONS GW_TC_ANY)
-elseif(CASE STREQUAL "installed_elsewhere")
-    # not in any hand list: a second install rule makes it published
+elseif(CASE STREQUAL "uninstalled_library")
+    # nothing installs or links it, but it is outside tests/: checked all the same
     set_property(TARGET unlinked PROPERTY COMPILE_DEFINITIONS GW_NC_NO_REPLAY)
-    install(TARGETS unlinked)
 elseif(CASE STREQUAL "projector_control")
     set_property(TARGET published PROPERTY COMPILE_DEFINITIONS PROJ_NC_DROP_ONE)
 elseif(CASE STREQUAL "projector_control_build")
@@ -44,14 +44,17 @@ elseif(CASE STREQUAL "projector_control_on_a_linked_target")
     set(OE_PROJECTOR_CONTROL PROJ_NC_DROP_ONE) # a control build takes PROJ_ on the projector target, nowhere else
     set(GW_PROJECTOR_CONTROL_TARGETS published)
     set_property(TARGET linked PROPERTY INTERFACE_COMPILE_DEFINITIONS PROJ_NC_DROP_ONE)
-elseif(CASE STREQUAL "unlinked_control")
-    # a target nothing installs or links (a test target) may carry a control
-    set_property(TARGET unlinked PROPERTY COMPILE_DEFINITIONS GW_NC_NO_REPLAY)
+elseif(CASE STREQUAL "test_target")
+    # a target under tests/ carries its control; nothing outside tests/ links it
+    add_subdirectory(tests)
+elseif(CASE STREQUAL "test_target_linked")
+    # a target outside tests/ that links a test target takes its interface control: refused
+    add_subdirectory(tests)
+    set_property(TARGET published APPEND PROPERTY INTERFACE_LINK_LIBRARIES test_only)
 elseif(CASE STREQUAL "clean")
     set_property(TARGET published PROPERTY COMPILE_DEFINITIONS GW_NO_ORDER_ENTRY GW_MONEY_SCHEMA_ID=2 XGW_NC_LOOKALIKE)
     set(CMAKE_CXX_FLAGS "-O2 -DNDEBUG")
 else()
     message(FATAL_ERROR "unknown CASE '${CASE}'")
 endif()
-install(TARGETS published)
-gw_refuse_test_controls()
+# the check runs at the end of this directory (cmake_language DEFER, scheduled by the include above)
