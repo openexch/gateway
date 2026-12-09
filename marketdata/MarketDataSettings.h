@@ -29,7 +29,9 @@
 //   CLUSTER_PORT_STRIDE      MD_ME_PORT_BASE + i * CLUSTER_PORT_STRIDE + 2 (the cluster-kit port rule; a stride of 0 is
 //                            one member per address)
 //   MD_ME_EGRESS_ENDPOINT    host:port of this process's egress (the ME must route to it; never 0.0.0.0)
-//   ME_AUTH_CREDENTIAL       keyId:GATEWAY:secretHex; another class is refused
+//   ME_AUTH_CREDENTIAL       keyId:GATEWAY:secretHex; another class is refused. Also the archive connect credential
+//                            of every ME journal source (JournalSources.h): the ME members must list the key id in
+//                            SETTLEMENT_JOURNAL_READER_KEY_IDS
 //   MD_ME_JOURNAL_ARCHIVES, MD_JOURNAL_CONTROL_STREAM, MD_JOURNAL_STREAM, MD_JOURNAL_CHANNEL, MD_REPLAY_STREAM,
 //   MD_JOURNAL_MTU, MD_LOCAL_HOST   the ME journal's archives, with the bridge's meaning (the trade path; read and
 //                            checked now, used by the journal follower)

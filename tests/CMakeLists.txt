@@ -568,7 +568,8 @@ set(GW_MD_TEST_SOURCES "${PROJECT_SOURCE_DIR}/marketdata/MarketDataSettings.cpp"
     "${PROJECT_SOURCE_DIR}/marketdata/BookCore.cpp" "${PROJECT_SOURCE_DIR}/marketdata/BookFrames.cpp"
     "${PROJECT_SOURCE_DIR}/marketdata/Candles.cpp" "${PROJECT_SOURCE_DIR}/marketdata/TradePath.cpp"
     "${PROJECT_SOURCE_DIR}/marketdata/TradeCore.cpp" "${PROJECT_SOURCE_DIR}/marketdata/CandleRoute.cpp"
-    "${PROJECT_SOURCE_DIR}/marketdata/MarketHistory.cpp" "${PROJECT_SOURCE_DIR}/marketdata/MdWsServer.cpp")
+    "${PROJECT_SOURCE_DIR}/marketdata/MarketHistory.cpp" "${PROJECT_SOURCE_DIR}/marketdata/MdWsServer.cpp"
+    "${PROJECT_SOURCE_DIR}/marketdata/JournalSources.cpp")
 # gw_md_test(target [defines...]): a define of the readiness rules (MD_NC_READY_LIVENESS, MD_NC_SEEN_MARKETS) also
 # compiles common/src/Readiness.cpp into the target, ahead of gw_common's copy.
 function(gw_md_test target)
@@ -582,7 +583,7 @@ function(gw_md_test target)
     target_compile_definitions(${target} PRIVATE GW_NO_ORDER_ENTRY
         GW_MD_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/marketdata" ${ARGN})
     target_link_libraries(${target} PRIVATE gw_common cluster_tools::forwarder_codec cluster_tools::forwarder_domain
-        cluster_tools::journal_codec cluster_tools::archive_core)
+        cluster_tools::journal_codec cluster_tools::archive_aeron cluster_tools::archive_core)
     target_compile_options(${target} PRIVATE ${GW_WARNINGS})
 endfunction()
 gw_md_test(gw_md_tests)

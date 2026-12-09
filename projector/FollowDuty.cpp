@@ -258,6 +258,8 @@ public:
             config.replayStreamId = s.archive.replayStreamId;
             config.messageTimeoutNs = static_cast<std::uint64_t>(s.archiveTimeoutMs) * 1'000'000ULL;
             config.keyByArchiveId = false;
+            config.credentials = {}; // the core's order journal archive has no authenticator: no credentials, and
+                                     // the stopReplay of a clean stop is sent
             m_followers.push_back(std::make_unique<aa::ChainFollower>(i, config, follow, m_memo, context.aeron,
                 monitor(), [this] { invoker(); }, &m_metrics, this, aa::ArchiveSourceSeams{}, exitAction()));
             SourceState st;
@@ -849,6 +851,7 @@ private:
             config.localHost = m_settings.archive.localHost;
             config.replayStreamId = m_settings.archive.replayStreamId;
             config.messageTimeoutNs = static_cast<std::uint64_t>(m_settings.archiveTimeoutMs) * 1'000'000ULL;
+            config.credentials = {}; // the core's order journal archive: no credentials, so the orphan's stopReplay is sent
             o.port = std::make_unique<aa::ArchiveSource>(config, m_context.aeron, monitor(), [this] { invoker(); },
                 &m_metrics, aa::ArchiveSourceSeams{}, exitAction());
             o.deadlineNs = now + m_settings.archiveTimeoutMs * MS;

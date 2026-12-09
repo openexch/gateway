@@ -24,6 +24,7 @@
 #include "gateway/common/Readiness.h"
 
 #include "BookCore.h"
+#include "JournalSources.h"
 #include "MarketDataSettings.h"
 #include "MdLiveRig.h"
 
@@ -402,6 +403,34 @@ TEST(md_settings_defaults)
     auto env = mdEnv();
     env["CLUSTER_PORT_STRIDE"] = "0";
     CHECK(md(env).settings.meIngress == "0=10.0.0.1:9002,1=10.0.0.2:9002,2=10.0.0.3:9002");
+}
+
+// Every ME journal archive source presents the encoded ME_AUTH_CREDENTIAL (the 38-byte cluster-kit v1 frame of the
+// GATEWAY key) at archive connect: the ME settlement journal archive admits only readers its members list in
+// SETTLEMENT_JOURNAL_READER_KEY_IDS. One config per archive, in MD_ME_JOURNAL_ARCHIVES order.
+TEST(md_journal_sources_carry_reader_credential)
+{
+    const auto p = md(mdEnv());
+    CHECK_MSG(p.ok(), joined(p.errors));
+    const MarketDataSettings &s = p.settings;
+    const std::vector<std::uint8_t> encoded = s.meCredentials.encode();
+    CHECK(38 == encoded.size());
+    std::vector<std::uint8_t> secret;
+    for (std::size_t i = 0; i + 1 < SECRET_HEX.size(); i += 2)
+    {
+        secret.push_back(static_cast<std::uint8_t>(std::stoul(SECRET_HEX.substr(i, 2), nullptr, 16)));
+    }
+    CHECK(std::search(encoded.begin(), encoded.end(), secret.begin(), secret.end()) != encoded.end());
+    const auto configs = meJournalSourceConfigs(s);
+    CHECK(3 == configs.size());
+    const std::vector<std::string> endpoints{ "10.0.0.2:8010", "10.0.0.3:8010", "10.0.0.1:8010" };
+    for (std::size_t i = 0; i < configs.size() && i < endpoints.size(); ++i)
+    {
+        CHECK_MSG(configs[i].identity.endpoint == endpoints[i], configs[i].identity.endpoint);
+        CHECK_MSG(configs[i].credentials == encoded, "source " + std::to_string(i) + " lacks the reader credential");
+        CHECK(configs[i].identity.controlStreamId == 10 && configs[i].identity.journalStreamId == 4100 &&
+            configs[i].replayStreamId == 4300 && configs[i].localHost == "10.0.0.9");
+    }
 }
 
 // MD_IDLE: exactly busy_spin, backoff or sleep; unset = backoff; `busy` and any other word refused (invalid setting).
