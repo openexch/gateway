@@ -4,8 +4,11 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "gateway/common/DutyBridge.h"
@@ -130,6 +133,10 @@ public:
     // clients_served: no frame has waited for a connected client longer than MD_SEND_STALL_MS, and no source input with
     // a subscriber went that long without a finished write after it.
     bool clientsServed(std::int64_t nowNs) const noexcept;
+    // GET /ready/edge (Admin.h edgeRoute): answered over HTTP before the connect budget (a load balancer's prober is
+    // no client), status and JSON body from `edge` (method, target). Set once before start(); unset, a 404.
+    using EdgeAnswer = std::function<std::pair<unsigned, std::string>(std::string_view method, std::string_view target)>;
+    void setEdge(EdgeAnswer edge);
 
     struct Impl;
 

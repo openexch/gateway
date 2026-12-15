@@ -250,6 +250,12 @@ def expect_serving(ctx, proc, env, mode):
     public = port_of(env, "MD_PUBLIC_BIND")
     status, _ = http(public, "/health")
     check(status == 404, f"the admin endpoints must not be on the public listener: /health {status}")
+    # GET /ready/edge on the public listener: driver and ME session only (never book_fresh)
+    status, body = http(public, "/ready/edge")
+    check(status == 503 and json.loads(body) == {"ready": False, "failing": ["me_session"]},
+          f"public /ready/edge {status}: {body}")
+    status, _ = http(public, "/ready/edge", "POST")
+    check(status == 405, f"POST public /ready/edge {status}")
     ws = Ws(public)
     check(" 101 " in ws.status_line, f"public /ws upgrade: {ws.status_line}")
     ws.send({"action": "ping"})

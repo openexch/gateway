@@ -193,6 +193,7 @@ struct WsServer::Impl
     void accept();
 
     WsServerSettings settings;
+    WsServer::EdgeAnswer edge; // GET /ready/edge, set before start
     Authenticator &auth;
     CommandRing &commands;
     net::io_context ioc;
@@ -300,6 +301,13 @@ private:
         const std::string_view target(m_request.target().data(), m_request.target().size());
         const std::size_t q = target.find('?');
         const std::string_view path = target.substr(0, q);
+        if ("/ready/edge" == path && m_impl.edge)
+        {
+            const std::string_view method(m_request.method_string().data(), m_request.method_string().size());
+            auto [status, body] = m_impl.edge(method, target);
+            httpPlain(status, std::move(body));
+            return;
+        }
         if ("/ws/v2" != path)
         {
             httpError(404, api::code::NOT_FOUND, "not found", "the user stream is at /ws/v2");
@@ -401,6 +409,24 @@ private:
             h.apiKey = std::string_view(m_apiKey);
         }
         m_impl.auth.resolve(h, std::move(done));
+    }
+
+    // An HTTP answer that is no refusal (GET /ready/edge): status and JSON body, then the connection closes.
+    void httpPlain(unsigned status, std::string body)
+    {
+        auto response = std::make_shared<http::response<http::string_body>>(static_cast<http::status>(status), 11);
+        response->set(http::field::content_type, "application/json");
+        response->set(http::field::cache_control, "no-store");
+        response->body() = std::move(body);
+        response->keep_alive(false);
+        response->prepare_payload();
+        beast::get_lowest_layer(m_ws).expires_after(std::chrono::milliseconds(m_impl.settings.authTimeoutMs));
+        http::async_write(beast::get_lowest_layer(m_ws), *response,
+            [self = shared_from_this(), response](beast::error_code, std::size_t) {
+                beast::error_code ignored;
+                beast::get_lowest_layer(self->m_ws).socket().shutdown(tcp::socket::shutdown_send, ignored);
+                self->finish();
+            });
     }
 
     void httpError(unsigned status, const char *code, std::string text, std::optional<std::string> detail)
@@ -1106,6 +1132,11 @@ WsServer::~WsServer()
 const WsCounters &WsServer::counters() const noexcept
 {
     return m_impl->counters;
+}
+
+void WsServer::setEdge(EdgeAnswer edge)
+{
+    m_impl->edge = std::move(edge);
 }
 
 std::uint16_t WsServer::boundPort() const noexcept
