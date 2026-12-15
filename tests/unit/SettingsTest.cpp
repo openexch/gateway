@@ -458,6 +458,10 @@ TEST(describe_lists_every_gateway_key_the_settings_pass_reads)
     }
     const std::string json = gatewayDescribeJson();
     CHECK_MSG(0 == json.rfind("{\"settings\":[\"GATEWAY_", 0) && std::string::npos != json.find("],\"features\":["), json);
+    const std::vector<std::string> &features = gatewayFeatures();
+    CHECK(std::is_sorted(features.begin(), features.end()) && std::adjacent_find(features.begin(), features.end()) == features.end());
+    CHECK(features.end() != std::find(features.begin(), features.end(), "ready-edge"));
+    CHECK_MSG(std::string::npos != json.find("\"features\":[\"ready-edge\"]"), json);
 }
 
 TEST(treasury_lane_needs_flag_credential_and_caps_together)

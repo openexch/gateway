@@ -1032,7 +1032,9 @@ std::vector<std::string> gatewaySettingKeys()
 
 const std::vector<std::string> &gatewayFeatures()
 {
-    static const std::vector<std::string> features{};
+    // Sorted and unique. "ready-edge": GET /ready/edge on the public
+    // listeners (GatewayFront, a load balancer's health check of one backend).
+    static const std::vector<std::string> features{ "ready-edge" };
     return features;
 }
 
