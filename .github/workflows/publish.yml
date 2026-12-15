@@ -399,8 +399,12 @@ jobs:
             [ "${R}" = "${SOURCE_SHA}" ] || { echo "::error::$f reports '${R}', not ${SOURCE_SHA}"; exit 1; }
             REPORTED+=(--reported "$f=$R")
           done
+          # What this build accepts, for the manifest: the console refuses a gateway build whose list lacks a key it
+          # renders (an older commit built by a dispatch has no --describe, and is refused here)
+          env -i dist/oe-gateway --describe > "${RUNNER_TEMP}/describe.json" \
+            || { echo "::error::oe-gateway --describe failed: this commit cannot say which settings it accepts"; exit 1; }
           python3 -I .ci/.github/scripts/package.py stage --dist dist --out package --files "${BINARIES}" \
-            --goarch "${ARCH}" "${REPORTED[@]}"
+            --goarch "${ARCH}" "${REPORTED[@]}" --describe "${RUNNER_TEMP}/describe.json"
 
       - name: Hand the package to the publishing jobs
         if: needs.resolve.outputs.package == 'true'

@@ -8,8 +8,11 @@ JVM jar) has goarch "all" and is published once, for every architecture.
 
 Subcommands (all refuse rather than guess; a refusal exits non-zero with the reason on stderr):
   stage      copy dist/<f> to <out>/files/<f>-<goos>-<goarch> and record its entry in <out>/entries/<goarch>.json;
-             an ELF file must be built for goarch and need no glibc newer than GLIBC_FLOOR
-  manifest   merge the staged entries into <pkg>/files/manifest.json with the build's identity and schema pin
+             an ELF file must be built for goarch and need no glibc newer than GLIBC_FLOOR; --describe keeps the
+             `oe-gateway --describe` line of this architecture's build as <out>/entries/<goarch>.describe.json
+  manifest   merge the staged entries into <pkg>/files/manifest.json with the build's identity and schema pin, and
+             the settings and features every architecture's build described (the same on each, or refused)
+  describe   check one `oe-gateway --describe` line (the form the manifest step takes)
   verify     check a directory against its manifest.json: exactly the listed files, each sha256 and size
   sums       write SHA256SUMS for the artifact files of a package
   push       oras push a package directory as one OCI artifact (to a registry or a local OCI layout)
@@ -40,6 +43,8 @@ ARCHES = ("amd64", "arm64", "all")
 CHANNELS = ("edge", "release")
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+SETTING_RE = re.compile(r"^GATEWAY_[A-Z0-9_]+$")
+FEATURE_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 # The engine hosts run Ubuntu 24.04 on amd64 and arm64. A staged ELF file must be built for the architecture it is
 # staged as, and must not need a glibc symbol version newer than the one that release ships.
@@ -141,6 +146,31 @@ def check_elf(path, goarch):
     return f"ELF {goarch}, needs {need}"
 
 
+def read_describe(path):
+    """One `oe-gateway --describe` line: {"settings": [GATEWAY_ keys, sorted, once each], "features": [names]}.
+    The console refuses a gateway build whose list lacks a key it renders, so a malformed list is refused here."""
+    try:
+        with open(path) as f:
+            d = json.load(f)
+    except (OSError, ValueError) as e:
+        refuse(f"{path}: not a describe line: {e}")
+    if not isinstance(d, dict) or sorted(d) != ["features", "settings"]:
+        refuse(f"{path}: must be exactly {{\"settings\": [...], \"features\": [...]}}, got {d!r}")
+    s, f = d["settings"], d["features"]
+    if not isinstance(s, list) or not s or not all(isinstance(k, str) and SETTING_RE.match(k) for k in s):
+        refuse(f"{path}: settings must be a non-empty list of GATEWAY_ keys")
+    if s != sorted(set(s)):
+        refuse(f"{path}: settings must be sorted, each key once")
+    if not isinstance(f, list) or not all(isinstance(k, str) and FEATURE_RE.match(k) for k in f) or f != sorted(set(f)):
+        refuse(f"{path}: features must be a sorted list of lower-case names, each once")
+    return {"settings": s, "features": f}
+
+
+def cmd_describe(a):
+    d = read_describe(a.file)
+    print(f"{len(d['settings'])} settings, features {d['features']}")
+
+
 def cmd_stage(a):
     if a.goarch not in ARCHES:
         refuse(f"unknown goarch {a.goarch!r}")
@@ -181,6 +211,10 @@ def cmd_stage(a):
     with open(entries_path, "w") as out:
         json.dump(entries, out, indent=2)
         out.write("\n")
+    if a.describe:
+        with open(os.path.join(a.out, "entries", f"{a.goarch}.describe.json"), "w") as out:
+            json.dump(read_describe(a.describe), out, indent=2)
+            out.write("\n")
     print(f"staged {len(entries)} files for {a.goos}/{a.goarch}")
 
 
@@ -204,7 +238,7 @@ def cmd_manifest(a):
 
     entries_dir = os.path.join(a.pkg, "entries")
     files_dir = os.path.join(a.pkg, "files")
-    found = sorted(f[:-5] for f in os.listdir(entries_dir) if f.endswith(".json"))
+    found = sorted(f[:-5] for f in os.listdir(entries_dir) if f.endswith(".json") and not f.endswith(".describe.json"))
     want = sorted(a.arch)
     if found != want:
         refuse(f"staged architectures {found} are not the required {want}")
@@ -237,6 +271,19 @@ def cmd_manifest(a):
             refuse(f"--money-sha256 must be 64 hex, got {a.money_sha256!r}")
         m["moneySchemaVersion"] = a.money_version
         m["moneySchemaSha256"] = a.money_sha256
+    # What the build accepts (oe-gateway --describe), from every architecture's build: the same list, or refused.
+    described = None
+    for arch in want:
+        path = os.path.join(entries_dir, f"{arch}.describe.json")
+        if not os.path.exists(path):
+            refuse(f"the {arch} package carries no describe line (stage --describe): the console refuses a gateway "
+                   "build that does not say which settings it accepts")
+        d = read_describe(path)
+        if described is not None and d != described:
+            refuse(f"the {arch} build describes other settings or features than {want[0]}")
+        described = d
+    m["settings"] = described["settings"]
+    m["features"] = described["features"]
     m["artifacts"] = artifacts
 
     path = os.path.join(files_dir, MANIFEST)
@@ -379,7 +426,12 @@ def main():
     s.add_argument("--goos", default="linux")
     s.add_argument("--goarch", required=True)
     s.add_argument("--reported", action="append", metavar="FILE=SHA")
+    s.add_argument("--describe", help="the `oe-gateway --describe` line of this build")
     s.set_defaults(fn=cmd_stage)
+
+    s = sub.add_parser("describe")
+    s.add_argument("file")
+    s.set_defaults(fn=cmd_describe)
 
     s = sub.add_parser("manifest")
     s.add_argument("--pkg", required=True)

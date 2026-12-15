@@ -594,7 +594,8 @@ def footprint(ctx):
 
 
 def case_command_line(ctx):
-    """oe-gateway, oe-stream and oe-marketdata take no argument but exactly --version: anything else exits 64 (EX_USAGE)
+    """oe-gateway, oe-stream and oe-marketdata take no argument but exactly --version (oe-gateway also --describe):
+    anything else exits 64 (EX_USAGE)
     before a setting is read, naming the argument (an empty environment, so a started process would exit 78)."""
     env = {"PATH": os.environ.get("PATH", "")}
     for name in ("oe-gateway", "oe-stream", "oe-marketdata"):
@@ -608,6 +609,16 @@ def case_command_line(ctx):
             done = subprocess.run([binary] + argv, env=env, capture_output=True, text=True, timeout=10)
             check(done.returncode == 64 and f"argument '{named}' is not taken" in done.stderr and done.stdout == "",
                   f"{name} {argv}: exit {done.returncode}, expected 64 naming {named!r}: {done.stdout!r} {done.stderr!r}")
+        done = subprocess.run([binary, "--describe"], env=env, capture_output=True, text=True, timeout=10)
+        if name == "oe-gateway":
+            # the list its package manifest carries: the GATEWAY_ keys it accepts and its features
+            described = json.loads(done.stdout) if done.returncode == 0 else {}
+            check(done.returncode == 0 and sorted(described) == ["features", "settings"]
+                  and "GATEWAY_DRIVER_MODE" in described["settings"] and isinstance(described["features"], list),
+                  f"oe-gateway --describe: exit {done.returncode} {done.stdout!r} {done.stderr!r}")
+        else:
+            check(done.returncode == 64 and "argument '--describe' is not taken" in done.stderr,
+                  f"{name} --describe: exit {done.returncode}, expected 64: {done.stderr!r}")
 
 
 CASES = {"command_line": case_command_line}

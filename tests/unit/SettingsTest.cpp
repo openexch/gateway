@@ -408,6 +408,58 @@ TEST(auth_modes_and_the_keys_each_needs)
     }
 }
 
+// The list a published build carries (oe-gateway --describe): exactly the GATEWAY_ keys the settings pass reads,
+// whatever the environment (no key is read only on some path), and every one of them is accepted (not refused as
+// unknown) when set.
+std::vector<std::string> gatewayKnown(const ParseResult<GatewaySettings> &p)
+{
+    std::vector<std::string> out;
+    for (const std::string &k : p.known)
+    {
+        if (0 == k.rfind("GATEWAY_", 0))
+        {
+            out.push_back(k);
+        }
+    }
+    return out;
+}
+
+TEST(describe_lists_every_gateway_key_the_settings_pass_reads)
+{
+    const std::vector<std::string> keys = gatewaySettingKeys();
+    CHECK(std::is_sorted(keys.begin(), keys.end()) && std::adjacent_find(keys.begin(), keys.end()) == keys.end());
+    for (const char *k : { "GATEWAY_DRIVER_MODE", "GATEWAY_FAUCET_RATE", "GATEWAY_FAUCET_MAX_AMOUNT", "GATEWAY_TRUSTED_PROXIES",
+             "GATEWAY_HTTP_IDLE_TIMEOUT_MS", "GATEWAY_ALLOW_TREASURY_LANE", "GATEWAY_PG_URL" })
+    {
+        CHECK_MSG(std::find(keys.begin(), keys.end(), k) != keys.end(), std::string(k) + " is not in the list");
+    }
+    const std::string cred = "9:TREASURY:" + SECRET_HEX;
+    const std::vector<std::map<std::string, std::string>> envs = {
+        gatewayEnv(),
+        with(gatewayEnv(), { { "GATEWAY_DRIVER_MODE", "external" }, { "AERON_DIR", "/dev/shm/aeron-host" } }),
+        with(gatewayEnv(), { { "GATEWAY_ALLOW_TREASURY_LANE", "1" }, { "GATEWAY_TREASURY_CREDENTIAL", cred },
+                               { "GATEWAY_FAUCET_MAX_AMOUNT", "1:1000" }, { "GATEWAY_CORS_ORIGINS", "https://a.example" } }),
+    };
+    for (const auto &env : envs)
+    {
+        const auto p = gw(env);
+        CHECK_MSG(gatewayKnown(p) == keys, "the keys read depend on the environment:" + joined(gatewayKnown(p)));
+    }
+    // every listed key, set: none is refused as not a setting of this process
+    std::map<std::string, std::string> all;
+    for (const std::string &k : keys)
+    {
+        all[k] = "x";
+    }
+    const auto p = gw(all);
+    for (const std::string &e : p.errors)
+    {
+        CHECK_MSG(std::string::npos == e.find("is not a setting of this process"), e);
+    }
+    const std::string json = gatewayDescribeJson();
+    CHECK_MSG(0 == json.rfind("{\"settings\":[\"GATEWAY_", 0) && std::string::npos != json.find("],\"features\":["), json);
+}
+
 TEST(treasury_lane_needs_flag_credential_and_caps_together)
 {
     const std::string cred = "9:TREASURY:" + SECRET_HEX;
