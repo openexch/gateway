@@ -1005,6 +1005,7 @@ TEST(routes_treasury_lane_on)
     Rig rig;
     rig.treasury = true;
     rig.g.faucetRate = Rate{ 1, 60'000, "1/min" };
+    rig.g.faucetBurst = 1;
     rig.start();
     HttpResult r = rig.call("POST", "/api/v2/balances/deposit", R"({"assetId":"2","amount":"5.5"})", as(7, KEY_A));
     CHECK_MSG(200 == r.status && r.body == R"({"assetId":"2","amount":"5.5","available":"5.5","duplicate":false})", what(r));
