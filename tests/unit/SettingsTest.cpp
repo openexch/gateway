@@ -241,7 +241,8 @@ TEST(environment_id_is_a_dns_label)
     CHECK_MSG(ok.ok() && "demo-2" == ok.settings.common.environmentId, joined(ok.errors));
     const auto s = st(with(streamEnv(), { { "STREAM_ENVIRONMENT_ID", "prod" } }));
     CHECK_MSG(s.ok() && "prod" == s.settings.common.environmentId, joined(s.errors));
-    for (const std::string bad : { "Demo", "-demo", "demo-", "de.mo", "de mo", "de_mo", std::string(64, 'a') })
+    const std::vector<std::string> bads = { "Demo", "-demo", "demo-", "de.mo", "de mo", "de_mo", std::string(64, 'a') };
+    for (const std::string &bad : bads)
     {
         onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_ENVIRONMENT_ID", bad } })), "GATEWAY_ENVIRONMENT_ID", "DNS label");
     }
