@@ -326,3 +326,95 @@ TEST(json_escape)
 {
     CHECK("a\\\"b\\\\c\\n\\u0001" == jsonEscape(std::string("a\"b\\c\n\x01", 7)));
 }
+
+// ---- GET /ready/edge: the public listener's readiness (a load balancer's health check of one backend)
+
+namespace {
+
+rt::HttpResponse edge(const AdminView &v, const std::string &target = "/ready/edge", const std::string &method = "GET")
+{
+    return edgeRoute(method, target, v);
+}
+
+std::vector<std::string> conditionNames(const std::vector<Condition> &list)
+{
+    std::vector<std::string> out;
+    for (const Condition &c : list)
+    {
+        out.emplace_back(c.name);
+    }
+    return out;
+}
+
+}
+
+TEST(edge_gateway_ignores_the_gate)
+{
+    const std::vector<SettingRecord> settings;
+    AdminView v = view(Role::GATEWAY, &settings);
+    v.status = allGood(v.nowNs);
+    v.status.gateOpen = false; // held for go-live, or suspended: global, the same on every gateway
+    CHECK(503 == get(v, "/ready").status);
+    const auto r = edge(v);
+    CHECK_MSG(200 == r.status, "closed gate takes the backend out: " + r.body);
+    CHECK_MSG(has(r.body, "{\"ready\":true,\"failing\":[]}"), r.body);
+    // every other condition of /ready still takes it out
+    v.status.registered = false;
+    const auto down = edge(v);
+    CHECK_MSG(503 == down.status && has(down.body, "\"failing\":[\"session_registered\"]"), down.body);
+}
+
+TEST(edge_conditions_by_role)
+{
+    const std::vector<SettingRecord> settings;
+    AdminView g = view(Role::GATEWAY, &settings);
+    CHECK_MSG(joined(conditionNames(edgeConditions(g))) == joined(names({ "driver_connected", "storage_space",
+        "session_connected", "session_registered", "config_loaded", "keepalive_fresh", "timeout_streak", "public_listener" })),
+        joined(conditionNames(edgeConditions(g))));
+    AdminView s = view(Role::STREAM, &settings);
+    CHECK(joined(conditionNames(edgeConditions(s))) ==
+        joined(conditionNames(streamReadyConditions(s.status, s.nowNs, s.streamBounds))));
+    AdminView m = view(Role::MARKETDATA, &settings);
+    CHECK_MSG(joined(conditionNames(edgeConditions(m))) == joined(names({ "driver_connected", "me_session" })),
+        joined(conditionNames(edgeConditions(m))));
+    // the same names in a 503 as /ready lists them: a gateway with no session
+    const auto r = edge(g);
+    CHECK_MSG(503 == r.status && has(r.body, "\"failing\":[\"session_connected\",\"session_registered\",\"config_loaded\","
+        "\"keepalive_fresh\",\"public_listener\"]"), r.body);
+    CHECK(!has(r.body, "gate_open"));
+}
+
+TEST(edge_marketdata_ignores_empty_books)
+{
+    const std::vector<SettingRecord> settings;
+    AdminView m = view(Role::MARKETDATA, &settings);
+    m.status.mdSessionUp = true;
+    m.status.mdLastMeFrameNs = m.nowNs - 100 * MS; // a fresh ME frame
+    m.status.mdMarkets[0].expected = true;          // an expected market with no snapshot yet (a clean genesis)
+    CHECK(503 == get(m, "/ready").status);
+    const auto r = edge(m);
+    CHECK_MSG(200 == r.status, "empty books take the backend out: " + r.body);
+    m.status.mdLastMeFrameNs = m.nowNs - 60'000 * MS; // the ME session went quiet past MD_EGRESS_STALE_MS
+    const auto stale = edge(m);
+    CHECK_MSG(503 == stale.status && has(stale.body, "\"failing\":[\"me_session\"]"), stale.body);
+    m.status.driverConnected = false;
+    CHECK(has(edge(m).body, "\"failing\":[\"driver_connected\",\"me_session\"]"));
+}
+
+TEST(edge_get_only_no_query_no_projector)
+{
+    const std::vector<SettingRecord> settings;
+    AdminView g = view(Role::GATEWAY, &settings);
+    g.status = allGood(g.nowNs);
+    CHECK(200 == edge(g).status);
+    CHECK(405 == edge(g, "/ready/edge", "POST").status);
+    CHECK(405 == edge(g, "/ready/edge", "HEAD").status);
+    CHECK(400 == edge(g, "/ready/edge?verbose=1").status);
+    CHECK(400 == edge(g, "/ready/edge?").status); // an empty query is refused, never dropped
+    AdminView p = view(Role::PROJECTOR, &settings);
+    CHECK(404 == edge(p).status);
+    // nothing but readiness: no setting, version or metric on the public listener
+    CHECK(!has(edge(g).body, "settings") && !has(edge(g).body, "version"));
+    // the admin listener does not serve the edge path
+    CHECK(404 == get(g, "/ready/edge").status);
+}

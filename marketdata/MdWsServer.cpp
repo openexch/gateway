@@ -139,6 +139,8 @@ struct MdWsServer::Impl
 
     void accept();
 
+    MdWsServer::EdgeAnswer edge; // GET /ready/edge, set before start
+
     // A write finished at `nowNs`: the source inputs before it are served.
     void served(std::int64_t nowNs)
     {
@@ -204,6 +206,17 @@ private:
             return;
         }
         const auto &req = m_parser->get();
+        const std::string_view target(req.target().data(), req.target().size());
+        if (m_impl.edge && !websocket::is_upgrade(req) && "/ready/edge" == target.substr(0, target.find('?')))
+        {
+            auto [status, body] = m_impl.edge(std::string_view(req.method_string().data(), req.method_string().size()),
+                target);
+            RestAnswer answer;
+            answer.status = status;
+            answer.body = std::move(body);
+            writeRest(req.version(), answer);
+            return;
+        }
         if (!takeConnectBudget(req))
         {
             return;
@@ -694,6 +707,11 @@ bool MdWsServer::bind(std::string &error)
     }
     m_impl->port = m_impl->acceptor.local_endpoint().port();
     return true;
+}
+
+void MdWsServer::setEdge(EdgeAnswer edge)
+{
+    m_impl->edge = std::move(edge);
 }
 
 std::uint16_t MdWsServer::boundPort() const noexcept

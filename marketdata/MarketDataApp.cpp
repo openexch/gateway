@@ -315,6 +315,14 @@ public:
     }
     bool accepting() const override { return m_server->accepting(); }
 
+    void setEdgeView(std::function<AdminView()> view) override
+    {
+        m_server->setEdge([view = std::move(view)](std::string_view method, std::string_view target) {
+            const auto r = edgeRoute(method, target, view());
+            return std::make_pair(static_cast<unsigned>(r.status), r.body);
+        });
+    }
+
     void fillStatus(Status &status) const override
     {
         status.wsListenerAccepting = m_server->accepting();

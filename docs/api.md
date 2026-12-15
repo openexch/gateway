@@ -1008,6 +1008,16 @@ of `config`, `storage` and `treasuryLane`. Secrets in `settings` are redacted.
 - `oe-stream`: `driver_connected`, `session_registered`, `event_gap` (no unresolved gap), `head_probe_fresh`
   (`STREAM_READY_STALE_MS` 15000), `ws_listener`. A closed gate does not affect it.
 
+### /ready/edge (public listener)
+
+Served on the public listener (not the admin bind) of `oe-gateway`, `oe-stream` and `oe-marketdata`, for a load
+balancer's health check of one backend. Same answer shape as `/ready`; `GET` only (405), no query string (400).
+
+- `oe-gateway`: every `/ready` condition except `gate_open`. The gate is global: a closed gate is answered by the
+  routes themselves (503, order entry closed), and cancels, balance reads and withdrawals stay reachable.
+- `oe-stream`: its `/ready`.
+- `oe-marketdata`: `driver_connected`, `me_session`. Never `book_fresh`: every book is empty until the first order.
+
 ### /metrics
 
 Prometheus text, prefix `gateway_` or `stream_`. Among them: `requests_total{route,code}`, `principal_rate_limited_total`,

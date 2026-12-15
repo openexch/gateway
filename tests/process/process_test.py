@@ -248,6 +248,17 @@ def expect_serving(ctx, role, proc, env, mode):
     check(status == 200 and f"\n{metric}_ready 0\n" in body and f"\n{metric}_up 1\n" in body, f"/metrics {status}")
     status, _ = http(port, "/health", "POST")
     check(status == 405, f"POST /health {status}")
+    # GET /ready/edge on the public listener: /ready's names less gate_open (a global gate takes no one backend out)
+    public_key = "GATEWAY_HTTP_BIND" if role == "gateway" else "STREAM_WS_BIND"
+    public_port = int(env[public_key].rsplit(":", 1)[1])
+    status, body = http(public_port, "/ready/edge")
+    want_edge = [n for n in want if n != "gate_open"]
+    check(status == 503 and json.loads(body) == {"ready": False, "failing": want_edge},
+          f"public /ready/edge {status}: {body}")
+    status, _ = http(public_port, "/ready/edge?x=1")
+    check(status == 400, f"public /ready/edge with a query {status}")
+    status, _ = http(public_port, "/ready")
+    check(status == 404, f"public /ready (admin only) {status}")
     names = thread_names(proc.pid)
     expected = [f"{prefix}-duty", f"{prefix}-admin"]
     if role == "gateway":

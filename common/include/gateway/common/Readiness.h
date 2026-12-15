@@ -53,6 +53,13 @@
 //   no_halt             no halt of the trade path is set
 //   clients_served      no frame waits for a connected client longer than MD_SEND_STALL_MS
 // oe-marketdata /ready/book: me_session, book_fresh, clients_served. /ready/session: me_session.
+//
+// The public listener's readiness, GET /ready/edge (a load balancer's health check of one backend; Admin.h):
+//   oe-gateway     every /ready condition except gate_open: the gate is global, the same on every gateway, so it never
+//                  tells one backend from another; a closed gate is answered by the routes themselves (503, order
+//                  entry closed) while cancels, balances and withdrawals still flow
+//   oe-stream      its /ready
+//   oe-marketdata  driver_connected and me_session, never book_fresh (every book is empty until the first order)
 
 namespace openexchange { namespace gateway {
 
@@ -133,6 +140,10 @@ std::vector<Condition> projectorReadyConditions(const Status &s, std::int64_t no
 std::vector<Condition> marketDataReadyConditions(const Status &s, std::int64_t nowNs, const MarketDataReadyBounds &bounds);
 std::vector<Condition> marketDataBookConditions(const Status &s, std::int64_t nowNs, const MarketDataReadyBounds &bounds);
 std::vector<Condition> marketDataSessionConditions(const Status &s, std::int64_t nowNs, const MarketDataReadyBounds &bounds);
+// GET /ready/edge on the public listener.
+std::vector<Condition> gatewayEdgeConditions(const Status &s, std::int64_t nowNs, const GatewayReadyBounds &bounds);
+std::vector<Condition> streamEdgeConditions(const Status &s, std::int64_t nowNs, const StreamReadyBounds &bounds);
+std::vector<Condition> marketDataEdgeConditions(const Status &s, std::int64_t nowNs, const MarketDataReadyBounds &bounds);
 
 // The names of the failing ones (empty = ready).
 std::vector<std::string> failing(const std::vector<Condition> &conditions);

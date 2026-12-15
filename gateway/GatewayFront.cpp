@@ -101,7 +101,19 @@ GatewayFront::GatewayFront(const GatewaySettings &g, AuthMaterial material, Duty
     hs.idleTimeoutMs = g.httpIdleTimeoutMs;
     hs.maxConnections = c.maxConnections;
     hs.threadPrefix = "gw";
-    m_server = std::make_unique<HttpServer>(hs, [this](std::shared_ptr<HttpExchange> ex) { m_api->handle(std::move(ex)); });
+    m_server = std::make_unique<HttpServer>(hs, [this](std::shared_ptr<HttpExchange> ex) {
+        if (EDGE_READY_PATH == ex->path() && m_edgeView)
+        {
+            // the load balancer's health check of this backend (Admin.h edgeRoute); never under /api/v2
+            const auto r = edgeRoute(ex->method(), ex->target(), m_edgeView());
+            ApiResponse a;
+            a.status = static_cast<unsigned>(r.status);
+            a.body = r.body;
+            ex->respond(std::move(a));
+            return;
+        }
+        m_api->handle(std::move(ex));
+    });
 }
 
 GatewayFront::~GatewayFront()

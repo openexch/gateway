@@ -1,5 +1,7 @@
 #include "gateway/common/Readiness.h"
 
+#include <string_view>
+
 namespace openexchange { namespace gateway {
 
 namespace {
@@ -168,6 +170,37 @@ std::vector<Condition> marketDataBookConditions(const Status &s, std::int64_t no
 std::vector<Condition> marketDataSessionConditions(const Status &s, std::int64_t nowNs, const MarketDataReadyBounds &bounds)
 {
     return { { condition::ME_SESSION, mdSession(s, nowNs, bounds) } };
+}
+
+std::vector<Condition> gatewayEdgeConditions(const Status &s, std::int64_t nowNs, const GatewayReadyBounds &bounds)
+{
+    std::vector<Condition> out;
+    for (const Condition &c : gatewayReadyConditions(s, nowNs, bounds))
+    {
+#ifndef GW_NC_EDGE_GATE
+        if (std::string_view(condition::GATE_OPEN) == c.name)
+        {
+            continue; // global: never a reason to take one backend out (Readiness.h)
+        }
+#endif
+        out.push_back(c);
+    }
+    return out;
+}
+
+std::vector<Condition> streamEdgeConditions(const Status &s, std::int64_t nowNs, const StreamReadyBounds &bounds)
+{
+    return streamReadyConditions(s, nowNs, bounds);
+}
+
+std::vector<Condition> marketDataEdgeConditions(const Status &s, std::int64_t nowNs, const MarketDataReadyBounds &bounds)
+{
+#ifdef GW_NC_EDGE_BOOK
+    return { { condition::DRIVER_CONNECTED, s.driverConnected }, { condition::ME_SESSION, mdSession(s, nowNs, bounds) },
+        { condition::BOOK_FRESH, mdBooksFresh(s, nowNs, bounds) } };
+#else
+    return { { condition::DRIVER_CONNECTED, s.driverConnected }, { condition::ME_SESSION, mdSession(s, nowNs, bounds) } };
+#endif
 }
 
 std::vector<std::string> failing(const std::vector<Condition> &conditions)

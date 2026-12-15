@@ -10,6 +10,7 @@
 #include "cluster_tools/runtime/IdleMode.h"
 #include "cluster_tools/runtime/IdleStrategy.h"
 
+#include "gateway/common/Admin.h"
 #include "gateway/common/Readiness.h"
 #include "gateway/common/Settings.h"
 #include "gateway/common/Status.h"
@@ -100,6 +101,10 @@ public:
     virtual std::string healthJson() const = 0;                    // members appended to /health: ,"name":value...
     virtual std::string metrics(const std::string &prefix) const = 0; // Prometheus text, each name starting with prefix
     virtual void fillStatus(Status &) const {}                        // oe-projector: the writer thread's readiness part
+    // The view GET /ready/edge renders (Admin.h edgeRoute), given once before bind(): callable from the public
+    // listener's I/O threads at request time (it reads the status board, the driver flag and accepting(), all
+    // thread-safe). A front with no public listener ignores it.
+    virtual void setEdgeView(std::function<AdminView()>) {}
 };
 
 // Test builds only (never set by the production binaries).
