@@ -428,7 +428,7 @@ TEST(describe_lists_every_gateway_key_the_settings_pass_reads)
 {
     const std::vector<std::string> keys = gatewaySettingKeys();
     CHECK(std::is_sorted(keys.begin(), keys.end()) && std::adjacent_find(keys.begin(), keys.end()) == keys.end());
-    for (const char *k : { "GATEWAY_DRIVER_MODE", "GATEWAY_FAUCET_RATE", "GATEWAY_FAUCET_MAX_AMOUNT", "GATEWAY_TRUSTED_PROXIES",
+    for (const char *k : { "GATEWAY_DRIVER_MODE", "GATEWAY_FAUCET_RATE", "GATEWAY_FAUCET_BURST", "GATEWAY_FAUCET_MAX_AMOUNT", "GATEWAY_TRUSTED_PROXIES",
              "GATEWAY_HTTP_IDLE_TIMEOUT_MS", "GATEWAY_ALLOW_TREASURY_LANE", "GATEWAY_PG_URL" })
     {
         CHECK_MSG(std::find(keys.begin(), keys.end(), k) != keys.end(), std::string(k) + " is not in the list");
