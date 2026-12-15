@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 
@@ -61,6 +62,7 @@ struct Rig
     std::vector<std::int64_t> asked;
     std::atomic<CoreMode> coreMode{ CoreMode::ANSWER };
     std::uint16_t port = 0;
+    std::optional<AdminView> edge; // set: GET /ready/edge is answered over it, as GatewayFront does
 
     Rig()
     {
@@ -139,7 +141,14 @@ struct Rig
         hs.maxHeaderBytes = static_cast<std::size_t>(g.maxHeaderBytes);
         hs.idleTimeoutMs = g.httpIdleTimeoutMs;
         hs.maxConnections = g.common.maxConnections;
-        server = std::make_unique<HttpServer>(hs, [this](std::shared_ptr<HttpExchange> ex) { api->handle(std::move(ex)); });
+        server = std::make_unique<HttpServer>(hs, [this](std::shared_ptr<HttpExchange> ex) {
+            if (EDGE_READY_PATH == ex->path() && edge)
+            {
+                api->edgeReady(std::move(ex), *edge);
+                return;
+            }
+            api->handle(std::move(ex));
+        });
         std::string error;
         CHECK_MSG(server->bind(error), error);
         storePool->start();
@@ -530,6 +539,35 @@ TEST(api_auth_rates)
     CHECK_MSG(429 == r.status, what(r));
     r = global.post("/api/v2/auth/login", creds("g_one", "secret-1"));
     CHECK_MSG(200 == r.status, "the globally refused register spent the source's token: " + what(r));
+}
+
+// GET /ready/edge: it names the environment, is counted as route ready_edge, and has its own per-source budget
+// (a 429 with Retry-After past it, counted too); no other budget is spent.
+TEST(api_edge_ready_counted_and_budgeted)
+{
+    Rig rig;
+    rig.g.edgeReadySourceRate = Rate{ 1, 60'000, "1/min" };
+    rig.g.edgeReadySourceBurst = 2;
+    AdminView v;
+    v.role = Role::GATEWAY;
+    v.environmentId = "demo";
+    rig.edge = v;
+    rig.start();
+    for (int i = 0; i < 2; ++i)
+    {
+        const HttpResult r = rig.get("/ready/edge");
+        CHECK_MSG(503 == r.status && r.body.find("\"environment\":\"demo\"") != std::string::npos, what(r));
+    }
+    const HttpResult limited = rig.get("/ready/edge");
+    CHECK_MSG(429 == limited.status && "RATE_LIMITED" == codeOf(limited) && limited.headers.count("retry-after"),
+        what(limited));
+    const std::string m = rig.api->metrics("gateway_");
+    CHECK_MSG(m.find("gateway_requests_total{route=\"ready_edge\",code=\"503\"} 2\n") != std::string::npos, m);
+    CHECK_MSG(m.find("gateway_requests_total{route=\"ready_edge\",code=\"429\"} 1\n") != std::string::npos, m);
+    CHECK_MSG(m.find("gateway_edge_ready_rate_limited_total 1\n") != std::string::npos, m);
+    CHECK_MSG(m.find("gateway_auth_rate_limited_total 0\n") != std::string::npos, m);
+    // the API is not refused by the edge budget
+    CHECK_MSG(201 == rig.post("/api/v2/auth/register", creds("e_one", "secret-1")).status, "register after the edge budget");
 }
 
 TEST(api_unauthenticated_budget)

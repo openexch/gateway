@@ -104,12 +104,9 @@ GatewayFront::GatewayFront(const GatewaySettings &g, AuthMaterial material, Duty
     m_server = std::make_unique<HttpServer>(hs, [this](std::shared_ptr<HttpExchange> ex) {
         if (EDGE_READY_PATH == ex->path() && m_edgeView)
         {
-            // the load balancer's health check of this backend (Admin.h edgeRoute); never under /api/v2
-            const auto r = edgeRoute(ex->method(), ex->target(), m_edgeView());
-            ApiResponse a;
-            a.status = static_cast<unsigned>(r.status);
-            a.body = r.body;
-            ex->respond(std::move(a));
+            // the load balancer's health check of this backend (Admin.h edgeRoute); never under /api/v2; counted and
+            // under its per-source budget like every other request
+            m_api->edgeReady(std::move(ex), m_edgeView());
             return;
         }
         m_api->handle(std::move(ex));

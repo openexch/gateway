@@ -364,6 +364,24 @@ TEST(edge_gateway_ignores_the_gate)
     CHECK_MSG(503 == down.status && has(down.body, "\"failing\":[\"session_registered\"]"), down.body);
 }
 
+// The environment's id (<P>_ENVIRONMENT_ID) is named in the answer, ready or not; unset, the answer has no member.
+TEST(edge_names_the_environment)
+{
+    const std::vector<SettingRecord> settings;
+    AdminView v = view(Role::GATEWAY, &settings);
+    v.status = allGood(v.nowNs);
+    CHECK_MSG(has(edge(v).body, "{\"ready\":true,\"failing\":[]}"), edge(v).body);
+    v.environmentId = "demo";
+    const auto r = edge(v);
+    CHECK_MSG(200 == r.status && has(r.body, "{\"ready\":true,\"environment\":\"demo\",\"failing\":[]}"), r.body);
+    v.status.registered = false;
+    const auto down = edge(v);
+    CHECK_MSG(503 == down.status && has(down.body, "\"environment\":\"demo\""), down.body);
+    AdminView m = view(Role::MARKETDATA, &settings);
+    m.environmentId = "demo";
+    CHECK_MSG(has(edge(m).body, "\"environment\":\"demo\""), edge(m).body);
+}
+
 TEST(edge_conditions_by_role)
 {
     const std::vector<SettingRecord> settings;

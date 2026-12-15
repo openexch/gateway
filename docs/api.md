@@ -897,6 +897,8 @@ counts as an auth failure; `/metrics` shows `stream_ws_anon_connections` and
 | `GATEWAY_MONEY_PG_URL`, `GATEWAY_PG_MONEY_POOL` | unset, 2 | the core money database for `GET /balances/movements`, and its connections; unset: 503 `MOVEMENTS_UNAVAILABLE` |
 | `GATEWAY_REGISTER_RATE`/`_BURST`, `GATEWAY_LOGIN_RATE`/`_BURST`, `GATEWAY_AUTH_SOURCE_RATE`/`_BURST` | 1/s 5, 10/s 20, 10/min 10 | register and login |
 | `GATEWAY_TOKEN_LOOKUP_RATE`/`_BURST` | 60/min, 20 | unknown bearer tokens per source |
+| `GATEWAY_EDGE_READY_SOURCE_RATE`/`_BURST` | 10/s, 20 | `GET /ready/edge` per source |
+| `GATEWAY_ENVIRONMENT_ID` | unset | the environment's id named in `GET /ready/edge` (a DNS label) |
 | `GATEWAY_FAUCET_RATE`, `GATEWAY_FAUCET_BURST`, `GATEWAY_FAUCET_MAX_AMOUNT` | 1/s, one period's count, per asset | treasury lane |
 | core request TTL (`idempotencyWindowMs`) and per-user request cap | 900000 ms, 256 | replicated core settings (section 3) |
 | `STREAM_WS_QUEUE_MESSAGES`, `STREAM_WS_QUEUE_BYTES` | 256, 1048576 | 4001 close |
@@ -1012,7 +1014,11 @@ of `config`, `storage` and `treasuryLane`. Secrets in `settings` are redacted.
 ### /ready/edge (public listener)
 
 Served on the public listener (not the admin bind) of `oe-gateway`, `oe-stream` and `oe-marketdata`, for a load
-balancer's health check of one backend. Same answer shape as `/ready`; `GET` only (405), no query string (400).
+balancer's health check of one backend. Same answer shape as `/ready`, plus `"environment":"<id>"` when
+`<P>_ENVIRONMENT_ID` (`MD_ENVIRONMENT_ID`) is set: `{"ready":true,"environment":"demo","failing":[]}`. `GET` only
+(405), no query string (400). On `oe-gateway` it is counted as route `ready_edge` and has its own per-source budget
+(`GATEWAY_EDGE_READY_SOURCE_RATE`/`_BURST`, 10/s 20: a 429 `RATE_LIMITED` with `Retry-After` past it, counted in
+`edge_ready_rate_limited_total`).
 
 - `oe-gateway`: every `/ready` condition except `gate_open`. The gate is global: a closed gate is answered by the
   routes themselves (503, order entry closed), and cancels, balance reads and withdrawals stay reachable.

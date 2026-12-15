@@ -62,6 +62,8 @@ binaries (`<P>` is `GATEWAY` or `STREAM`):
 - `<P>_CORE_RESPONSE_CHANNEL`: exactly `endpoint`, `term-length` and `mtu`.
 - `CORE_AUTH_CREDENTIAL`: a gateway key.
 - `<P>_INSTANCE_ID`: a positive int64.
+- `<P>_ENVIRONMENT_ID` (optional, `MD_ENVIRONMENT_ID` too): the environment's id, a DNS label, named in
+  `GET /ready/edge`.
 - `GATEWAY_HTTP_BIND` or `STREAM_WS_BIND`.
 - `<P>_ADMIN_BIND`: IPv4, never the public bind.
 - `<P>_AUTH_MODES`.
@@ -100,11 +102,15 @@ Admin endpoints are served on the admin bind only, from the moment the process b
 that has applied a configuration (config version above 0).
 
 `GET /ready/edge` is the one readiness served on the public listener of `oe-gateway`, `oe-stream` and
-`oe-marketdata`, for a load balancer's health check of that backend: the same answer shape as `/ready`, nothing else.
+`oe-marketdata`, for a load balancer's health check of that backend: the same answer shape as `/ready`, plus
+`"environment":"<id>"` when `<P>_ENVIRONMENT_ID` is set (a check from outside proves which environment answers at a
+public name), nothing else.
 oe-gateway: every `/ready` condition except `gate_open` (the gate is global, so it never tells one backend from
 another; while it is closed the routes answer for themselves and cancels, balances and withdrawals still flow).
 oe-stream: its `/ready`. oe-marketdata: `driver_connected` and `me_session` (never `book_fresh`: books are empty
-until the first order). `GET` only (405), no query string (400).
+until the first order). `GET` only (405), no query string (400). On `oe-gateway` it is counted in
+`requests_total{route="ready_edge"}` and has its own per-source budget (`GATEWAY_EDGE_READY_SOURCE_RATE` 10/s, burst
+`GATEWAY_EDGE_READY_SOURCE_BURST` 20; a 429 with `Retry-After` past it).
 
 ## Core session
 

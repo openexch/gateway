@@ -180,7 +180,8 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
     };
     if (front)
     {
-        // GET /ready/edge on the public listener: the same status, the role and the bounds only (no setting, no health)
+        // GET /ready/edge on the public listener: the same status, the role, the bounds and the environment's id only (no
+        // other setting, no health)
         front->setEdgeView([&]() {
             AdminView view;
             view.role = id.role;
@@ -188,6 +189,7 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
             view.gatewayBounds = in.gatewayBounds;
             view.streamBounds = in.streamBounds;
             view.marketDataBounds = in.marketDataBounds;
+            view.environmentId = in.common->environmentId;
             view.status = readStatus();
             return view;
         });

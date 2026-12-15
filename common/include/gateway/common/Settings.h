@@ -101,6 +101,9 @@ struct CommonSettings
     std::string responseChannel;
     cluster_tools::client::CoreCredentials credentials;
     std::int64_t instanceId = 0;
+    // <P>_ENVIRONMENT_ID: the environment this process serves, named in GET /ready/edge so a check from outside proves
+    // which environment answers at a public name ("" when unset: not named).
+    std::string environmentId;
     Bind publicBind;
     Bind adminBind;
     std::int64_t ioThreads = 2;
@@ -152,6 +155,9 @@ struct GatewaySettings
     std::int64_t loginBurst = 20;
     Rate authSourceRate;
     std::int64_t authSourceBurst = 10;
+    // GET /ready/edge per source (a load balancer's health checkers are a handful of sources, each a few a second)
+    Rate edgeReadySourceRate{ 10, 1000, "10/s" };
+    std::int64_t edgeReadySourceBurst = 20;
     std::int64_t sourceV6PrefixBits = 64; // IPv6 sources share a budget per this prefix
     std::int64_t pbkdf2Iterations = 600'000;
     std::int64_t maxHeaderBytes = 8192;
@@ -276,6 +282,8 @@ std::optional<Bind> parseBindText(const std::string &text, bool ipv4Only, std::s
 void parseTrustedProxies(SettingsReader &r, const std::string &key, std::vector<std::string> &out);
 // <key>: the client-IP header read behind a trusted proxy (an HTTP header name); unset keeps `out` (the default).
 void parseClientIpHeader(SettingsReader &r, const std::string &key, std::string &out);
+// <key>: the environment's id, a DNS label (a-z, 0-9, '-', 1 to 63, no '-' at either end); unset leaves `out` "".
+void parseEnvironmentId(SettingsReader &r, const std::string &key, std::string &out);
 
 // The cluster session settings these values make (the client's defaults otherwise).
 cluster_tools::client::ClientSettings sessionClientSettings(const CommonSettings &settings, const char *processName);

@@ -462,6 +462,21 @@ TEST(md_settings_idle_mode)
     }
 }
 
+// MD_ENVIRONMENT_ID: the environment GET /ready/edge names; a DNS label, unset is "".
+TEST(md_settings_environment_id)
+{
+    CHECK(md(mdEnv()).settings.common.environmentId.empty());
+    auto env = mdEnv();
+    env["MD_ENVIRONMENT_ID"] = "demo";
+    const auto ok = md(env);
+    CHECK_MSG(ok.ok() && "demo" == ok.settings.common.environmentId, joined(ok.errors));
+    env["MD_ENVIRONMENT_ID"] = "Demo";
+    const auto bad = md(env);
+    CHECK_MSG(!bad.ok() && hasLine(bad.errors, "invalid setting: MD_ENVIRONMENT_ID") &&
+            std::string::npos != joined(bad.errors).find("must be a DNS label"),
+        joined(bad.errors));
+}
+
 TEST(md_settings_required_keys)
 {
     const std::vector<std::string> required = { "MD_DRIVER_MODE", "MD_DRIVER_DIR", "MD_INSTANCE_ID",

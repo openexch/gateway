@@ -58,6 +58,7 @@ struct AdminView
     ProjectorReadyBounds projectorBounds;
     MarketDataReadyBounds marketDataBounds;
     std::string treasuryLane;  // oe-gateway: "off" or "on"
+    std::string environmentId; // GET /ready/edge names it ("" : not named)
     const std::vector<SettingRecord> *settings = nullptr;
     std::string frontHealth;   // members the public side adds to /health (",\"auth\":{...}")
     std::string frontMetrics;  // Prometheus lines the public side adds to /metrics
@@ -67,8 +68,9 @@ cluster_tools::runtime::HttpResponse adminRoute(const cluster_tools::runtime::Ht
 
 // GET /ready/edge: the one readiness the public listener serves (oe-gateway, oe-stream, oe-marketdata), for a load
 // balancer's health check of that backend. The conditions are Readiness.h's edge lists; the answer has the shape of
-// /ready (200 {"ready":true,"failing":[]} or 503 with the failing names) and nothing else: no setting, no version, no
-// metric. GET only (405), no query string (400, an empty "?" included), the path exact (the caller matches it).
+// /ready (200 {"ready":true,"failing":[]} or 503 with the failing names) plus the environment's id when it is set
+// ("environment":"<id>", <P>_ENVIRONMENT_ID: a check from outside proves which environment answers at a public name)
+// and nothing else: no other setting, no version, no metric. GET only (405), no query string (400, an empty "?" included), the path exact (the caller matches it).
 // oe-projector serves no public listener: 404. The view needs only role, nowNs, status and the bounds.
 inline constexpr const char *EDGE_READY_PATH = "/ready/edge";
 std::vector<Condition> edgeConditions(const AdminView &view);

@@ -233,6 +233,23 @@ TEST(instance_id_must_be_a_positive_int64)
     CHECK(9223372036854775807LL == max.settings.common.instanceId);
 }
 
+// <P>_ENVIRONMENT_ID: a DNS label, named in GET /ready/edge; unset is "" (not named), anything else is refused.
+TEST(environment_id_is_a_dns_label)
+{
+    CHECK(gw(gatewayEnv()).settings.common.environmentId.empty());
+    const auto ok = gw(with(gatewayEnv(), { { "GATEWAY_ENVIRONMENT_ID", "demo-2" } }));
+    CHECK_MSG(ok.ok() && "demo-2" == ok.settings.common.environmentId, joined(ok.errors));
+    const auto s = st(with(streamEnv(), { { "STREAM_ENVIRONMENT_ID", "prod" } }));
+    CHECK_MSG(s.ok() && "prod" == s.settings.common.environmentId, joined(s.errors));
+    const std::vector<std::string> bads = { "Demo", "-demo", "demo-", "de.mo", "de mo", "de_mo", std::string(64, 'a') };
+    for (const std::string &bad : bads)
+    {
+        onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_ENVIRONMENT_ID", bad } })), "GATEWAY_ENVIRONMENT_ID", "DNS label");
+    }
+    onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_ENVIRONMENT_ID", "" } })), "GATEWAY_ENVIRONMENT_ID", "set but empty");
+    CHECK(gw(with(gatewayEnv(), { { "GATEWAY_ENVIRONMENT_ID", std::string(63, 'a') } })).ok());
+}
+
 TEST(channels_must_name_mtu_term_length_and_endpoint)
 {
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_CORE_INGRESS_CHANNEL", "aeron:udp?term-length=4m" } })),
@@ -461,7 +478,7 @@ TEST(describe_lists_every_gateway_key_the_settings_pass_reads)
     const std::vector<std::string> &features = gatewayFeatures();
     CHECK(std::is_sorted(features.begin(), features.end()) && std::adjacent_find(features.begin(), features.end()) == features.end());
     CHECK(features.end() != std::find(features.begin(), features.end(), "ready-edge"));
-    CHECK_MSG(std::string::npos != json.find("\"features\":[\"ready-edge\"]"), json);
+    CHECK_MSG(std::string::npos != json.find("\"features\":[\"ready-edge\",\"ready-edge-environment\"]"), json);
 }
 
 TEST(treasury_lane_needs_flag_credential_and_caps_together)
@@ -677,7 +694,8 @@ TEST(every_setting_is_recorded_with_its_source)
         "GATEWAY_FAUCET_BURST", "GATEWAY_DUTY_WATCHDOG_MS", "GATEWAY_STOP_TIMEOUT_MS", "GATEWAY_STATUS_INTERVAL_MS", "GATEWAY_EMBEDDED_RETRY_MS",
         "GATEWAY_RECONNECT_DELAY_MS", "GATEWAY_REGISTER_RESEND_MS", "GATEWAY_TOKEN_LOOKUP_RATE", "GATEWAY_TOKEN_LOOKUP_BURST",
         "GATEWAY_TOKEN_LOOKUP_INFLIGHT", "GATEWAY_PG_RETRY_MS", "GATEWAY_SOURCE_IPV6_PREFIX", "GATEWAY_MONEY_PG_URL",
-        "GATEWAY_PG_MONEY_POOL" };
+        "GATEWAY_PG_MONEY_POOL", "GATEWAY_ENVIRONMENT_ID", "GATEWAY_EDGE_READY_SOURCE_RATE",
+        "GATEWAY_EDGE_READY_SOURCE_BURST" };
     for (const std::string &key : gatewayKeys)
     {
         CHECK_MSG(nullptr != recordOf(r, key), key + " is not recorded");
@@ -696,7 +714,7 @@ TEST(every_setting_is_recorded_with_its_source)
              "STREAM_HEARTBEAT_MS", "STREAM_WS_QUEUE_MESSAGES", "STREAM_WS_QUEUE_BYTES", "STREAM_WS_AUTH_TIMEOUT_MS",
              "STREAM_WS_PING_MS", "STREAM_WS_IDLE_MS", "STREAM_DUTY_WATCHDOG_MS", "STREAM_STOP_TIMEOUT_MS",
              "STREAM_RECONNECT_DELAY_MS", "STREAM_REGISTER_RESEND_MS", "STREAM_ANON_MAX_CONNECTIONS",
-             "STREAM_ANON_WS_QUEUE_MESSAGES", "STREAM_ANON_WS_QUEUE_BYTES" })
+             "STREAM_ANON_WS_QUEUE_MESSAGES", "STREAM_ANON_WS_QUEUE_BYTES", "STREAM_ENVIRONMENT_ID" })
     {
         CHECK_MSG(nullptr != recordOf(s, key), std::string(key) + " is not recorded");
     }

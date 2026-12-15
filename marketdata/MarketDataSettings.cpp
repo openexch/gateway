@@ -131,6 +131,7 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
     // the media driver (the gateway repository's rule for every <P>_DRIVER_TIMEOUT_MS: 3000..60000)
     parseDriverSettings(r, "MD", probe, c);
     c.instanceId = r.requiredPositive("MD_INSTANCE_ID");
+    parseEnvironmentId(r, "MD_ENVIRONMENT_ID", c.environmentId);
 
     // the ME session
     {
