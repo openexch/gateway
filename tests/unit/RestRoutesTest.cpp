@@ -332,6 +332,7 @@ struct Rig
         g.principalBurst = 1000;
         g.queryMinIntervalMs = 250;
         g.faucetRate = Rate{ 1000, 1000, "1000/s" };
+        g.faucetBurst = 1000;
         g.faucetMaxAmount = { FaucetCap{ 1, "2" }, FaucetCap{ 2, "10000" } };
     }
 
@@ -1004,6 +1005,7 @@ TEST(routes_treasury_lane_on)
     Rig rig;
     rig.treasury = true;
     rig.g.faucetRate = Rate{ 1, 60'000, "1/min" };
+    rig.g.faucetBurst = 1;
     rig.start();
     HttpResult r = rig.call("POST", "/api/v2/balances/deposit", R"({"assetId":"2","amount":"5.5"})", as(7, KEY_A));
     CHECK_MSG(200 == r.status && r.body == R"({"assetId":"2","amount":"5.5","available":"5.5","duplicate":false})", what(r));
@@ -1015,6 +1017,27 @@ TEST(routes_treasury_lane_on)
     // the faucet rate (one per minute here) refuses the next request of this principal
     r = rig.call("POST", "/api/v2/balances/deposit", R"({"assetId":"2","amount":"5.5"})", as(7, KEY_A));
     CHECK_MSG(429 == r.status && str(body(r), "code") == "RATE_LIMITED" && r.headers.count("retry-after"), what(r));
+
+    // GATEWAY_FAUCET_BURST 1 with "60/min": the bucket holds one token, not the period's 60
+    Rig paced;
+    paced.treasury = true;
+    paced.g.faucetRate = Rate{ 60, 60'000, "60/min" };
+    paced.g.faucetBurst = 1;
+    paced.start();
+    r = paced.call("POST", "/api/v2/balances/deposit", R"({"assetId":"2","amount":"1"})", as(7, "p1"));
+    CHECK_MSG(200 == r.status, what(r));
+    r = paced.call("POST", "/api/v2/balances/deposit", R"({"assetId":"2","amount":"1"})", as(7, "p2"));
+    CHECK_MSG(429 == r.status && str(body(r), "code") == "RATE_LIMITED", what(r));
+    Rig burst; // without it the same rate holds the period's count
+    burst.treasury = true;
+    burst.g.faucetRate = Rate{ 60, 60'000, "60/min" };
+    burst.g.faucetBurst = 60;
+    burst.start();
+    for (const char *key : { "b0", "b1", "b2" })
+    {
+        r = burst.call("POST", "/api/v2/balances/deposit", R"({"assetId":"2","amount":"1"})", as(7, key));
+        CHECK_MSG(200 == r.status, what(r));
+    }
 
     Rig open;
     open.treasury = true;

@@ -454,6 +454,20 @@ TEST(faucet_cap_out_of_money_range_is_a_settings_problem)
     CHECK_MSG(max.ok() && 1 == max.settings.faucetMaxAmount.size(), joined(max.errors));
 }
 
+TEST(faucet_burst_defaults_to_one_period_and_takes_a_positive_integer)
+{
+    const auto plain = gw(gatewayEnv());
+    CHECK_MSG(plain.ok() && 1 == plain.settings.faucetBurst, joined(plain.errors)); // "1/s": one token
+    const auto perMin = gw(with(gatewayEnv(), { { "GATEWAY_FAUCET_RATE", "60/min" } }));
+    CHECK_MSG(perMin.ok() && 60 == perMin.settings.faucetBurst, joined(perMin.errors)); // one period's count
+    const auto one = gw(with(gatewayEnv(), { { "GATEWAY_FAUCET_RATE", "15/min" }, { "GATEWAY_FAUCET_BURST", "1" } }));
+    CHECK_MSG(one.ok() && 1 == one.settings.faucetBurst && 15 == one.settings.faucetRate.count, joined(one.errors));
+    for (const std::string bad : { "0", "-1", "1.5", "1/s", "" })
+    {
+        onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_FAUCET_BURST", bad } })), "GATEWAY_FAUCET_BURST");
+    }
+}
+
 TEST(binds_admin_is_ipv4_and_never_the_public_listener)
 {
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_ADMIN_BIND", "0.0.0.0:8080" } })), "GATEWAY_ADMIN_BIND",
@@ -604,7 +618,7 @@ TEST(every_setting_is_recorded_with_its_source)
         "GATEWAY_PG_HISTORY_POOL", "GATEWAY_PG_AUTH_POOL", "GATEWAY_PG_STATEMENT_TIMEOUT_MS", "GATEWAY_PG_QUEUE",
         "GATEWAY_HISTORY_LIMIT_DEFAULT", "GATEWAY_HISTORY_LIMIT_MAX", "GATEWAY_HISTORY_RETRY_AFTER_MS",
         "GATEWAY_HISTORY_BUSY_RETRY_AFTER_MS", "GATEWAY_HISTORY_LAG_RETRY_AFTER_MS", "GATEWAY_FAUCET_MAX_AMOUNT", "GATEWAY_FAUCET_RATE",
-        "GATEWAY_DUTY_WATCHDOG_MS", "GATEWAY_STOP_TIMEOUT_MS", "GATEWAY_STATUS_INTERVAL_MS", "GATEWAY_EMBEDDED_RETRY_MS",
+        "GATEWAY_FAUCET_BURST", "GATEWAY_DUTY_WATCHDOG_MS", "GATEWAY_STOP_TIMEOUT_MS", "GATEWAY_STATUS_INTERVAL_MS", "GATEWAY_EMBEDDED_RETRY_MS",
         "GATEWAY_RECONNECT_DELAY_MS", "GATEWAY_REGISTER_RESEND_MS", "GATEWAY_TOKEN_LOOKUP_RATE", "GATEWAY_TOKEN_LOOKUP_BURST",
         "GATEWAY_TOKEN_LOOKUP_INFLIGHT", "GATEWAY_PG_RETRY_MS", "GATEWAY_SOURCE_IPV6_PREFIX", "GATEWAY_MONEY_PG_URL",
         "GATEWAY_PG_MONEY_POOL" };

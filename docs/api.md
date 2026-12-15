@@ -897,7 +897,7 @@ counts as an auth failure; `/metrics` shows `stream_ws_anon_connections` and
 | `GATEWAY_MONEY_PG_URL`, `GATEWAY_PG_MONEY_POOL` | unset, 2 | the core money database for `GET /balances/movements`, and its connections; unset: 503 `MOVEMENTS_UNAVAILABLE` |
 | `GATEWAY_REGISTER_RATE`/`_BURST`, `GATEWAY_LOGIN_RATE`/`_BURST`, `GATEWAY_AUTH_SOURCE_RATE`/`_BURST` | 1/s 5, 10/s 20, 10/min 10 | register and login |
 | `GATEWAY_TOKEN_LOOKUP_RATE`/`_BURST` | 60/min, 20 | unknown bearer tokens per source |
-| `GATEWAY_FAUCET_RATE`, `GATEWAY_FAUCET_MAX_AMOUNT` | 1/s, per asset | treasury lane |
+| `GATEWAY_FAUCET_RATE`, `GATEWAY_FAUCET_BURST`, `GATEWAY_FAUCET_MAX_AMOUNT` | 1/s, one period's count, per asset | treasury lane |
 | core request TTL (`idempotencyWindowMs`) and per-user request cap | 900000 ms, 256 | replicated core settings (section 3) |
 | `STREAM_WS_QUEUE_MESSAGES`, `STREAM_WS_QUEUE_BYTES` | 256, 1048576 | 4001 close |
 | `STREAM_WS_MAX_MESSAGE_BYTES` | 65536 | 1009 close |
@@ -959,7 +959,8 @@ Content-Type: application/json
 | 504 | `OUTCOME_UNKNOWN` | `the core did not answer in time` | retry with the same key; the retry also takes a faucet token |
 
 Plus 4.1 and 4.2. `GATEWAY_FAUCET_MAX_AMOUNT` is `assetId:amount,...` (each amount at most 92233720368.54775807, or the gateway does not start); an asset without an entry cannot be deposited
-or withdrawn through the lane. `GATEWAY_FAUCET_RATE` (1/s) is per user; its burst is one period's count.
+or withdrawn through the lane. `GATEWAY_FAUCET_RATE` (1/s) is per user; its burst is `GATEWAY_FAUCET_BURST` (a positive integer;
+default: one period's count, so "60/min" alone allows 60 at once and "60/min" with burst 1 allows one per second).
 
 Registration funding: when the lane is on, register deposits each capped asset of the config its cap, with a request
 id derived from the user and asset (never random). A deposit whose outcome is unknown is re-sent once inside the same

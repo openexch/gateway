@@ -1005,6 +1005,7 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
         r.problem("GATEWAY_ALLOW_TREASURY_LANE=1 needs GATEWAY_FAUCET_MAX_AMOUNT (the lane's caps live in this process)");
     }
     g.faucetRate = r.rate("GATEWAY_FAUCET_RATE", "1/s");
+    g.faucetBurst = r.positive("GATEWAY_FAUCET_BURST", std::max<std::int64_t>(1, g.faucetRate.count));
 
     r.refuseUnknown({ "GATEWAY_" });
     out.errors = r.errors();

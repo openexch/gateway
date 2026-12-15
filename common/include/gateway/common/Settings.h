@@ -179,6 +179,7 @@ struct GatewaySettings
     std::int64_t historyProbeMs = 5000;          // the /health history probe's cadence
     std::vector<FaucetCap> faucetMaxAmount;
     Rate faucetRate;
+    std::int64_t faucetBurst = 1;                // GATEWAY_FAUCET_BURST; default: one period's count of the rate
     std::vector<std::string> warnings;           // boot WARN lines (a setting accepted but not recommended)
 };
 
