@@ -462,6 +462,10 @@ jobs:
             "artifacts": [${ENTRIES}]
           }
           JSON
+          # What this build accepts (oe-gateway --describe), as in the package manifest
+          env -i dist/oe-gateway --describe > describe.json
+          python3 -I .ci/.github/scripts/package.py describe describe.json
+          python3 -I -c 'import json; m = json.load(open("manifest.json")); d = json.load(open("describe.json")); m["settings"] = d["settings"]; m["features"] = d["features"]; json.dump(m, open("manifest.json", "w"), indent=2)'
           python3 -I -c 'import json,sys; m = json.load(open("manifest.json")); assert len(m["artifacts"]) == 4' || {
             echo "::error::the manifest this job just wrote is not valid JSON with four artifacts"
             exit 1
