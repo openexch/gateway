@@ -815,12 +815,12 @@ TEST(idle_mode_gateway_and_stream)
         { "GATEWAY_IDLE",
             [](const std::map<std::string, std::string> &e) {
                 const auto r = gw(e);
-                return ParseResult<CommonSettings>{ r.settings.common, r.errors, r.records };
+                return ParseResult<CommonSettings>{ r.settings.common, r.errors, r.records, r.known };
             } },
         { "STREAM_IDLE",
             [](const std::map<std::string, std::string> &e) {
                 const auto r = st(e);
-                return ParseResult<CommonSettings>{ r.settings.common, r.errors, r.records };
+                return ParseResult<CommonSettings>{ r.settings.common, r.errors, r.records, r.known };
             } },
     };
     for (const auto &[key, parse] : roles)
