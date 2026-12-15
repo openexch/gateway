@@ -143,7 +143,7 @@ GatewayApi::GatewayApi(ApiDeps deps) :
     m_sourceBuckets(m_s.authSourceRate, m_s.authSourceBurst),
     m_lookupBuckets(m_s.tokenLookupRate, m_s.tokenLookupBurst),
     m_principalBuckets(m_s.principalRate, m_s.principalBurst),
-    m_faucetBuckets(m_s.faucetRate, std::max<std::int64_t>(1, m_s.faucetRate.count))
+    m_faucetBuckets(m_s.faucetRate, m_s.faucetBurst)
 {
     if (!m_deps.nowMs)
     {

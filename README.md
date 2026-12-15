@@ -234,7 +234,7 @@ MOVEMENTS_UNAVAILABLE; no other database stands in for it. Display only: nothing
   connection the server dropped is retried once on a fresh connection.
 
 Treasury lane (demo only): `GATEWAY_TREASURY_CREDENTIAL` plus `GATEWAY_ALLOW_TREASURY_LANE=1` plus
-`GATEWAY_FAUCET_MAX_AMOUNT` (`assetId:amount,...`; an amount above 92233720368.54775807 stops the process at boot), rate limited by `GATEWAY_FAUCET_RATE`. A deposit or withdraw
+`GATEWAY_FAUCET_MAX_AMOUNT` (`assetId:amount,...`; an amount above 92233720368.54775807 stops the process at boot), rate limited by `GATEWAY_FAUCET_RATE` with burst `GATEWAY_FAUCET_BURST` (default: one period's count). A deposit or withdraw
 retried after a 504 also takes a faucet token. A TREASURY key can credit any user; the caps in the gateway only
 guard against bugs. Registration funding re-sends a deposit whose outcome is unknown only when the core's
 `idempotencyWindowMs` is longer than twice `GATEWAY_REQUEST_TIMEOUT_MS`; otherwise `funded` is false and

@@ -44,8 +44,8 @@
 //
 // Every core-backed route of a principal takes one token of the principal's bucket (GATEWAY_PRINCIPAL_RATE + _BURST;
 // a bulk cancel one per order id plus one, never more than one full bucket); empty: 429 RATE_LIMITED with Retry-After.
-// Deposit and withdraw also take a token of the principal's faucet bucket (GATEWAY_FAUCET_RATE; its burst is one
-// period's count, "1/s" holds one token). A read answered from the read cache takes no token: it costs the core nothing.
+// Deposit and withdraw also take a token of the principal's faucet bucket (GATEWAY_FAUCET_RATE + GATEWAY_FAUCET_BURST;
+// the burst defaults to one period's count, "1/s" holds one token). A read answered from the read cache takes no token: it costs the core nothing.
 //
 // Answers to a core outcome: a reply maps by the status table (rest::mapOrderReject, rest::mapMoneyReject); the
 // deadline passed with the command offered is 504 OUTCOME_UNKNOWN whose detail names the idempotence window; never

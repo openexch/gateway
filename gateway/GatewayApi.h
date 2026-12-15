@@ -256,7 +256,7 @@ private:
     KeyedRateLimiter m_sourceBuckets;
     KeyedRateLimiter m_lookupBuckets; // per source: store lookups of tokens the cache does not hold
     KeyedRateLimiter m_principalBuckets; // per principal: every core-backed route (GATEWAY_PRINCIPAL_RATE + _BURST)
-    KeyedRateLimiter m_faucetBuckets;    // per principal: deposit and withdraw (GATEWAY_FAUCET_RATE; burst: one period's count)
+    KeyedRateLimiter m_faucetBuckets;    // per principal: deposit and withdraw (GATEWAY_FAUCET_RATE, GATEWAY_FAUCET_BURST)
     std::vector<std::pair<std::int32_t, std::int64_t>> m_faucetCaps; // assetId -> cap in units
     struct CacheEntry
     {
