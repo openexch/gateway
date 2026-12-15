@@ -472,7 +472,9 @@ TEST(md_settings_environment_id)
     CHECK_MSG(ok.ok() && "demo" == ok.settings.common.environmentId, joined(ok.errors));
     env["MD_ENVIRONMENT_ID"] = "Demo";
     const auto bad = md(env);
-    CHECK_MSG(!bad.ok() && std::string::npos != joined(bad.errors).find("MD_ENVIRONMENT_ID must be a DNS label"), joined(bad.errors));
+    CHECK_MSG(!bad.ok() && hasLine(bad.errors, "invalid setting: MD_ENVIRONMENT_ID") &&
+            std::string::npos != joined(bad.errors).find("must be a DNS label"),
+        joined(bad.errors));
 }
 
 TEST(md_settings_required_keys)
