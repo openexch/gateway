@@ -99,6 +99,13 @@ Admin endpoints are served on the admin bind only, from the moment the process b
 `public_listener`. `/ready/session` checks only the driver and the session. `config_loaded` needs a core
 that has applied a configuration (config version above 0).
 
+`GET /ready/edge` is the one readiness served on the public listener of `oe-gateway`, `oe-stream` and
+`oe-marketdata`, for a load balancer's health check of that backend: the same answer shape as `/ready`, nothing else.
+oe-gateway: every `/ready` condition except `gate_open` (the gate is global, so it never tells one backend from
+another; while it is closed the routes answer for themselves and cancels, balances and withdrawals still flow).
+oe-stream: its `/ready`. oe-marketdata: `driver_connected` and `me_session` (never `book_fresh`: books are empty
+until the first order). `GET` only (405), no query string (400).
+
 ## Core session
 
 `oe-gateway` holds one GATEWAY cluster session. It counts as registered only after the core's AdminAck

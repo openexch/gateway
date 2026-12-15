@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "cluster_tools/runtime/HttpServer.h"
@@ -63,6 +64,15 @@ struct AdminView
 };
 
 cluster_tools::runtime::HttpResponse adminRoute(const cluster_tools::runtime::HttpRequest &request, const AdminView &view);
+
+// GET /ready/edge: the one readiness the public listener serves (oe-gateway, oe-stream, oe-marketdata), for a load
+// balancer's health check of that backend. The conditions are Readiness.h's edge lists; the answer has the shape of
+// /ready (200 {"ready":true,"failing":[]} or 503 with the failing names) and nothing else: no setting, no version, no
+// metric. GET only (405), no query string (400, an empty "?" included), the path exact (the caller matches it).
+// oe-projector serves no public listener: 404. The view needs only role, nowNs, status and the bounds.
+inline constexpr const char *EDGE_READY_PATH = "/ready/edge";
+std::vector<Condition> edgeConditions(const AdminView &view);
+cluster_tools::runtime::HttpResponse edgeRoute(std::string_view method, std::string_view target, const AdminView &view);
 
 std::string renderHealth(const AdminView &view, int &status);
 std::string renderMetrics(const AdminView &view);

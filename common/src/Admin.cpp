@@ -330,4 +330,43 @@ rt::HttpResponse adminRoute(const rt::HttpRequest &request, const AdminView &vie
     return r;
 }
 
+std::vector<Condition> edgeConditions(const AdminView &v)
+{
+    switch (v.role)
+    {
+        case Role::GATEWAY: return gatewayEdgeConditions(v.status, v.nowNs, v.gatewayBounds);
+        case Role::STREAM: return streamEdgeConditions(v.status, v.nowNs, v.streamBounds);
+        case Role::MARKETDATA: return marketDataEdgeConditions(v.status, v.nowNs, v.marketDataBounds);
+        case Role::PROJECTOR: break;
+    }
+    return {};
+}
+
+rt::HttpResponse edgeRoute(std::string_view method, std::string_view target, const AdminView &view)
+{
+    rt::HttpResponse r;
+    if (Role::PROJECTOR == view.role)
+    {
+        r.status = 404;
+        r.contentType = JSON;
+        r.body = "{\"error\":\"not found\"}\n";
+        return r;
+    }
+    if ("GET" != method)
+    {
+        r.status = 405;
+        r.contentType = JSON;
+        r.body = "{\"error\":\"method not allowed\"}\n";
+        return r;
+    }
+    if (std::string_view::npos != target.find('?'))
+    {
+        r.status = 400;
+        r.contentType = JSON;
+        r.body = "{\"error\":\"/ready/edge takes no query string\"}\n";
+        return r;
+    }
+    return readyResponse(edgeConditions(view));
+}
+
 }}

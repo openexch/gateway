@@ -160,28 +160,50 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
     base.driverDir = aeronDir;
 
     std::unique_ptr<FrontWork> front = in.makeFront ? in.makeFront() : nullptr;
+    // The status every readiness reads: the duty's board, the driver flag, the front's listener and its own part.
+    const auto readStatus = [&]() {
+        Status status = board.read();
+        status.driverConnected = driverConnected.load(std::memory_order_acquire);
+        if (front)
+        {
+            if (Role::GATEWAY == id.role)
+            {
+                status.publicListenerAccepting = front->accepting();
+            }
+            else if (Role::STREAM == id.role)
+            {
+                status.wsListenerAccepting = front->accepting();
+            }
+            front->fillStatus(status);
+        }
+        return status;
+    };
+    if (front)
+    {
+        // GET /ready/edge on the public listener: the same status, the role and the bounds only (no setting, no health)
+        front->setEdgeView([&]() {
+            AdminView view;
+            view.role = id.role;
+            view.nowNs = nowNs();
+            view.gatewayBounds = in.gatewayBounds;
+            view.streamBounds = in.streamBounds;
+            view.marketDataBounds = in.marketDataBounds;
+            view.status = readStatus();
+            return view;
+        });
+    }
     rt::HttpServer admin(
         [&](const rt::HttpRequest &request) {
             AdminView view = base;
             view.nowNs = nowNs();
             view.heartbeatAgeMs = (view.nowNs - lastBeatNs.load(std::memory_order_acquire)) / 1'000'000LL;
-            view.status = board.read();
-            const bool connected = driverConnected.load(std::memory_order_acquire);
-            view.status.driverConnected = connected;
+            view.status = readStatus();
+            const bool connected = view.status.driverConnected;
             view.driverReclaimed = driverReclaimed.load(std::memory_order_acquire);
             view.conductorHeartbeatAgeMs = connected ? watch->ageMs() : -1;
             view.logDropped = log.dropped();
             if (front)
             {
-                if (Role::GATEWAY == id.role)
-                {
-                    view.status.publicListenerAccepting = front->accepting();
-                }
-                else if (Role::STREAM == id.role)
-                {
-                    view.status.wsListenerAccepting = front->accepting();
-                }
-                front->fillStatus(view.status);
                 view.frontHealth = front->healthJson();
                 view.frontMetrics = front->metrics(metricPrefix(id.role));
             }

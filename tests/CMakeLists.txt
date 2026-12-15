@@ -166,6 +166,31 @@ foreach(control IN LISTS GW_AUTH_CONTROLS)
     set_tests_properties(${target} PROPERTIES PASS_REGULAR_EXPRESSION "${text}")
 endforeach()
 
+# Controls for the public listener's readiness (GET /ready/edge, Readiness.h): each build compiles the readiness rules
+# with one rule switched off (test-only defines, never in a binary) and runs the case that guards it; the case must fail
+# with the named text.
+#   GW_NC_EDGE_GATE  oe-gateway's edge readiness includes gate_open (a held or suspended gate takes every backend out)
+#   GW_NC_EDGE_BOOK  oe-marketdata's edge readiness includes book_fresh (empty books at a clean genesis take it out)
+set(GW_EDGE_CONTROLS
+    "GW_NC_EDGE_GATE|edge_gateway_ignores_the_gate|closed gate takes the backend out"
+    "GW_NC_EDGE_BOOK|edge_marketdata_ignores_empty_books|empty books take the backend out")
+foreach(control IN LISTS GW_EDGE_CONTROLS)
+    string(REPLACE "|" ";" parts "${control}")
+    list(GET parts 0 define)
+    list(GET parts 1 case)
+    list(GET parts 2 text)
+    string(TOLOWER "${define}" target)
+    string(REPLACE "gw_nc_" "gw_edge_nc_" target "${target}")
+    add_executable(${target} unit/TestMain.cpp unit/AdminTest.cpp "${PROJECT_SOURCE_DIR}/common/src/Readiness.cpp"
+        "${PROJECT_SOURCE_DIR}/common/src/Admin.cpp")
+    target_include_directories(${target} PRIVATE unit)
+    target_compile_definitions(${target} PRIVATE ${define})
+    target_link_libraries(${target} PRIVATE gw_common)
+    target_compile_options(${target} PRIVATE ${GW_WARNINGS})
+    add_test(NAME ${target} COMMAND ${target} ${case})
+    set_tests_properties(${target} PROPERTIES PASS_REGULAR_EXPRESSION "${text}")
+endforeach()
+
 # Controls for the REST rows: each build compiles the routes (and the status table) with one rule switched off
 # (test-only defines, never in a binary) and runs the case that guards it; the case must fail with the named text.
 #   GW_NC_KEYFINAL_INVERTED       the status table answers keyFinal inverted for every reason

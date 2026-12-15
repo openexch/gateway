@@ -4,9 +4,12 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <thread>
 
 #include "gateway/common/Authenticator.h"
@@ -130,6 +133,10 @@ public:
     bool stop(std::int64_t boundMs);
     bool accepting() const noexcept { return m_accepting.load(std::memory_order_acquire); }
     const WsCounters &counters() const noexcept;
+    // GET /ready/edge (Admin.h edgeRoute): answered over HTTP before any upgrade, status and JSON body from `edge`
+    // (method, target). Set once before start(); unset, the path is a 404 like any other.
+    using EdgeAnswer = std::function<std::pair<unsigned, std::string>(std::string_view method, std::string_view target)>;
+    void setEdge(EdgeAnswer edge);
 
     struct Impl;
 

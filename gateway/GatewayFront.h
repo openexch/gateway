@@ -1,6 +1,7 @@
 #ifndef GATEWAY_GATEWAY_FRONT_H
 #define GATEWAY_GATEWAY_FRONT_H
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -36,6 +37,7 @@ public:
     bool accepting() const override { return m_server->accepting(); }
     std::string healthJson() const override;
     std::string metrics(const std::string &prefix) const override;
+    void setEdgeView(std::function<AdminView()> view) override { m_edgeView = std::move(view); }
 
     std::uint16_t boundPort() const noexcept { return m_server->boundPort(); }
 
@@ -52,6 +54,7 @@ private:
     std::unique_ptr<Authenticator> m_auth;
     std::unique_ptr<GatewayApi> m_api;
     std::unique_ptr<HttpServer> m_server;
+    std::function<AdminView()> m_edgeView; // GET /ready/edge (set before bind, read by the I/O threads)
 };
 
 }}
