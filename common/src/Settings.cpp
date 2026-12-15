@@ -431,6 +431,7 @@ void parseCommon(SettingsReader &r, Role role, const rt::DirProbe &probe, Common
         }
     }
     c.instanceId = r.requiredPositive(P + "_INSTANCE_ID");
+    parseEnvironmentId(r, P + "_ENVIRONMENT_ID", c.environmentId);
 
     const std::string publicKey = Role::GATEWAY == role ? "GATEWAY_HTTP_BIND" : "STREAM_WS_BIND";
     const std::string adminKey = P + "_ADMIN_BIND";
@@ -716,6 +717,27 @@ void parseTrustedProxies(SettingsReader &r, const std::string &key, std::vector<
     checkProxies(r, key, r.optionalString(key, "a list of IP addresses or CIDR blocks"), out);
 }
 
+void parseEnvironmentId(SettingsReader &r, const std::string &key, std::string &out)
+{
+    const std::optional<std::string> id = r.optionalString(key, "the environment's id, a DNS label");
+    if (!id)
+    {
+        return;
+    }
+    bool ok = !id->empty() && id->size() <= 63 && '-' != id->front() && '-' != id->back();
+    for (const char ch : *id)
+    {
+        ok = ok && (('a' <= ch && ch <= 'z') || ('0' <= ch && ch <= '9') || '-' == ch);
+    }
+    if (!ok)
+    {
+        r.problem(key + " must be a DNS label (a-z, 0-9, '-', 1 to 63 characters, no '-' at either end), got '" + *id +
+            "'");
+        return;
+    }
+    out = *id;
+}
+
 void parseClientIpHeader(SettingsReader &r, const std::string &key, std::string &out)
 {
     const std::optional<std::string> header = r.raw(key);
@@ -838,6 +860,8 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
     g.loginBurst = r.positive("GATEWAY_LOGIN_BURST", g.loginBurst);
     g.authSourceRate = r.rate("GATEWAY_AUTH_SOURCE_RATE", "10/min");
     g.authSourceBurst = r.positive("GATEWAY_AUTH_SOURCE_BURST", g.authSourceBurst);
+    g.edgeReadySourceRate = r.rate("GATEWAY_EDGE_READY_SOURCE_RATE", "10/s");
+    g.edgeReadySourceBurst = r.positive("GATEWAY_EDGE_READY_SOURCE_BURST", g.edgeReadySourceBurst);
     g.sourceV6PrefixBits = r.positive("GATEWAY_SOURCE_IPV6_PREFIX", g.sourceV6PrefixBits);
     if (g.sourceV6PrefixBits > 128)
     {
@@ -1034,7 +1058,9 @@ const std::vector<std::string> &gatewayFeatures()
 {
     // Sorted and unique. "ready-edge": GET /ready/edge on the public
     // listeners (GatewayFront, a load balancer's health check of one backend).
-    static const std::vector<std::string> features{ "ready-edge" };
+    // "ready-edge-environment": its answer names <P>_ENVIRONMENT_ID, and the
+    // gateway's goes through the request counters and a per-source budget.
+    static const std::vector<std::string> features{ "ready-edge", "ready-edge-environment" };
     return features;
 }
 

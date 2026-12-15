@@ -143,7 +143,8 @@ GatewayApi::GatewayApi(ApiDeps deps) :
     m_sourceBuckets(m_s.authSourceRate, m_s.authSourceBurst),
     m_lookupBuckets(m_s.tokenLookupRate, m_s.tokenLookupBurst),
     m_principalBuckets(m_s.principalRate, m_s.principalBurst),
-    m_faucetBuckets(m_s.faucetRate, m_s.faucetBurst)
+    m_faucetBuckets(m_s.faucetRate, m_s.faucetBurst),
+    m_edgeBuckets(m_s.edgeReadySourceRate, m_s.edgeReadySourceBurst)
 {
     if (!m_deps.nowMs)
     {
@@ -486,6 +487,28 @@ std::string GatewayApi::sourceKey(const Ex &ex) const
         forwarded = ex->headers(m_s.clientIpHeader);
     }
     return budgetKey(m_sources.resolve(ex->peer(), forwarded), static_cast<int>(m_s.sourceV6PrefixBits));
+}
+
+void GatewayApi::edgeReady(Ex ex, const AdminView &view)
+{
+    static const char *route = "ready_edge";
+    const TakeResult t = m_edgeBuckets.take(sourceKey(ex), m_deps.nowMs());
+    if (!t.ok)
+    {
+        m_edgeRateLimited.fetch_add(1, std::memory_order_relaxed);
+        api::ErrorSpec s;
+        s.status = 429;
+        s.code = api::code::RATE_LIMITED;
+        s.text = "too many requests";
+        s.retryAfterMs = t.retryAfterMs;
+        finish(ex, route, api::error(std::move(s)));
+        return;
+    }
+    const auto r = edgeRoute(ex->method(), ex->target(), view);
+    ApiResponse a;
+    a.status = static_cast<unsigned>(r.status);
+    a.body = r.body;
+    finish(ex, route, std::move(a));
 }
 
 bool GatewayApi::takeAuthBudget(const Ex &ex, const char *route, RateBucket &global)
@@ -862,6 +885,9 @@ std::string GatewayApi::metrics(const std::string &p) const
     out += "# HELP " + p + "auth_rate_limited_total Register and login requests refused by their rate budgets.\n"
         "# TYPE " + p + "auth_rate_limited_total counter\n" + p + "auth_rate_limited_total " +
         std::to_string(m_authRateLimited.load(std::memory_order_relaxed)) + "\n";
+    out += "# HELP " + p + "edge_ready_rate_limited_total GET /ready/edge requests refused by the per-source budget.\n"
+        "# TYPE " + p + "edge_ready_rate_limited_total counter\n" + p + "edge_ready_rate_limited_total " +
+        std::to_string(m_edgeRateLimited.load(std::memory_order_relaxed)) + "\n";
     if (nullptr != m_deps.hashPool)
     {
         out += "# HELP " + p + "hash_queue Password hashing jobs waiting.\n# TYPE " + p + "hash_queue gauge\n" + p +

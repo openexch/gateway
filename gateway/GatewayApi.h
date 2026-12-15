@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "gateway/common/Admin.h"
 #include "gateway/common/Api.h"
 #include "gateway/common/Authenticator.h"
 #include "gateway/common/History.h"
@@ -140,6 +141,10 @@ public:
     ~GatewayApi();
 
     void handle(std::shared_ptr<HttpExchange> ex);
+    // GET /ready/edge (Admin.h edgeRoute over `view`), the load balancer's health check of this backend: counted as
+    // route ready_edge like every request, and under its own per-source budget (GATEWAY_EDGE_READY_SOURCE_RATE, _BURST:
+    // a 429 with Retry-After past it). Never under /api/v2, never a principal's budget.
+    void edgeReady(std::shared_ptr<HttpExchange> ex, const AdminView &view);
 
     // The history probe behind /health: every GATEWAY_HISTORY_PROBE_MS one heartbeat read on the history pool, through
     // the checks of a history read (History.h). /health shows history {ageMs, stale, cause, eventSeq, probedAgoMs} from
@@ -257,6 +262,7 @@ private:
     KeyedRateLimiter m_lookupBuckets; // per source: store lookups of tokens the cache does not hold
     KeyedRateLimiter m_principalBuckets; // per principal: every core-backed route (GATEWAY_PRINCIPAL_RATE + _BURST)
     KeyedRateLimiter m_faucetBuckets;    // per principal: deposit and withdraw (GATEWAY_FAUCET_RATE, GATEWAY_FAUCET_BURST)
+    KeyedRateLimiter m_edgeBuckets;      // per source: GET /ready/edge (GATEWAY_EDGE_READY_SOURCE_RATE, _BURST)
     std::vector<std::pair<std::int32_t, std::int64_t>> m_faucetCaps; // assetId -> cap in units
     struct CacheEntry
     {
@@ -272,6 +278,7 @@ private:
     std::atomic<std::uint64_t> m_fundingDeposits{ 0 };
     std::atomic<std::uint64_t> m_userIdConflicts{ 0 };
     std::atomic<std::uint64_t> m_authRateLimited{ 0 };
+    std::atomic<std::uint64_t> m_edgeRateLimited{ 0 };
     std::atomic<std::uint64_t> m_hashBusy{ 0 };
     struct HistoryHealth
     {

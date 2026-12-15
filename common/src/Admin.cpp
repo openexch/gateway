@@ -366,7 +366,9 @@ rt::HttpResponse edgeRoute(std::string_view method, std::string_view target, con
         r.body = "{\"error\":\"/ready/edge takes no query string\"}\n";
         return r;
     }
-    return readyResponse(edgeConditions(view));
+    // the id is a DNS label (parseEnvironmentId): nothing to escape
+    return readyResponse(edgeConditions(view),
+        view.environmentId.empty() ? std::string() : ",\"environment\":\"" + view.environmentId + "\"");
 }
 
 }}
