@@ -238,6 +238,7 @@ struct ParseResult
     S settings;
     std::vector<std::string> errors;     // every problem, in reading order
     std::vector<SettingRecord> records;  // every setting in force (boot log and /health)
+    std::vector<std::string> known;      // every name the pass read, sorted: what it accepts
 
     bool ok() const noexcept { return errors.empty(); }
 };
@@ -246,6 +247,15 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env,
     const cluster_tools::runtime::DirProbe &probe = cluster_tools::runtime::systemDirProbe());
 ParseResult<StreamSettings> parseStreamSettings(const Environment &env,
     const cluster_tools::runtime::DirProbe &probe = cluster_tools::runtime::systemDirProbe());
+
+// What a published oe-gateway build accepts, for its package manifest (`oe-gateway --describe`, written into
+// manifest.json by the publish job): every GATEWAY_ key its settings pass reads (the table parseGatewaySettings
+// builds, sorted, so the list cannot drift from the code), and the features this build serves, by name. A console
+// refuses a build whose list lacks a key it would render or a feature it needs.
+std::vector<std::string> gatewaySettingKeys();
+const std::vector<std::string> &gatewayFeatures();
+// {"settings":[...],"features":[...]} on one line.
+std::string gatewayDescribeJson();
 
 // The media driver keys of one binary, <prefix>_DRIVER_MODE, AERON_DIR, <prefix>_DRIVER_DIR and
 // <prefix>_DRIVER_TIMEOUT_MS, with the rules listed at the top of this file (oe-projector reads them under

@@ -70,6 +70,8 @@ public:
 
     const std::vector<std::string> &errors() const noexcept { return m_errors; }
     const std::vector<SettingRecord> &records() const noexcept { return m_records; }
+    // Every name a reader asked for, sorted: the settings table of this pass (what refuseUnknown accepts).
+    std::vector<std::string> known() const { return { m_known.begin(), m_known.end() }; }
 
 private:
     const Environment &m_env;

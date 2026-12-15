@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "gateway/build_info.h"
 
@@ -25,10 +26,11 @@ inline int printVersion(const char *processName)
 }
 
 // The command line of oe-gateway, oe-stream and oe-marketdata (settings come from the environment only): no argument,
-// or exactly `--version`. Anything else (another argument, a second one after --version) is refused with exit 64
-// (EX_USAGE) before any setting is read, naming the first argument not taken. Returns -1 when the process is to start,
-// else the exit code.
-inline int commandLine(int argc, char **argv, const char *processName)
+// or exactly `--version`, or (a binary that passes `describe`, oe-gateway) exactly `--describe`: one JSON line of
+// what the build accepts, for its package manifest, then exit 0, before any setting of the environment is read.
+// Anything else (another argument, a second one after --version) is refused with exit 64 (EX_USAGE) before any
+// setting is read, naming the first argument not taken. Returns -1 when the process is to start, else the exit code.
+inline int commandLine(int argc, char **argv, const char *processName, std::string (*describe)() = nullptr)
 {
     if (argc <= 1)
     {
@@ -37,6 +39,11 @@ inline int commandLine(int argc, char **argv, const char *processName)
     if (versionRequested(argc, argv))
     {
         return printVersion(processName);
+    }
+    if (nullptr != describe && 2 == argc && 0 == std::strcmp("--describe", argv[1]))
+    {
+        std::printf("%s\n", describe().c_str());
+        return 0 == std::fflush(stdout) ? 0 : 74;
     }
     const char *refused = 0 == std::strcmp("--version", argv[1]) ? argv[2] : argv[1];
     std::fprintf(stderr, "%s: argument '%s' is not taken\nusage: %s [--version] (settings from the environment)\n",
