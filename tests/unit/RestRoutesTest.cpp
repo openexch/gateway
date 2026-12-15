@@ -1032,9 +1032,9 @@ TEST(routes_treasury_lane_on)
     burst.g.faucetRate = Rate{ 60, 60'000, "60/min" };
     burst.g.faucetBurst = 60;
     burst.start();
-    for (int i = 0; i < 3; ++i)
+    for (const char *key : { "b0", "b1", "b2" })
     {
-        r = burst.call("POST", "/api/v2/balances/deposit", R"({"assetId":"2","amount":"1"})", as(7, "b" + std::to_string(i)));
+        r = burst.call("POST", "/api/v2/balances/deposit", R"({"assetId":"2","amount":"1"})", as(7, key));
         CHECK_MSG(200 == r.status, what(r));
     }
 
