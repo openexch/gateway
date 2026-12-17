@@ -49,8 +49,10 @@ Every setting comes from the environment. Every problem is reported in one pass 
 unknown name with the process's own prefix is refused, and `oe-stream` also refuses every `GATEWAY_` name it does not
 read (the shared auth keys `GATEWAY_ALLOW_DEV_AUTH`, `GATEWAY_API_KEYS_FILE`, `GATEWAY_JWT_SECRET_FILE`,
 `GATEWAY_PG_URL`, `GATEWAY_TOKEN_CACHE_TTL_MS` and `GATEWAY_TOKEN_STALE_MS`): an `oe-gateway` setting in its
-environment would be ignored. The command line takes nothing but `--version` (`oe-projector` also `--rebuild`); any
-other argument exits 64 before a setting is read.
+environment would be ignored. All binaries accept `--version`. The projector also accepts `--rebuild`.
+`oe-gateway --describe` reports the settings and features of that build. The package advertises
+`market-catalog-v1` only when every architecture describes it and each binary reports the package commit.
+Other arguments exit 64 before a setting is read.
 `/health` lists every setting in force with its source, secrets redacted. Required settings for both
 binaries (`<P>` is `GATEWAY` or `STREAM`):
 

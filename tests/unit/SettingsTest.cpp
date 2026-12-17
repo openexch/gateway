@@ -478,7 +478,9 @@ TEST(describe_lists_every_gateway_key_the_settings_pass_reads)
     const std::vector<std::string> &features = gatewayFeatures();
     CHECK(std::is_sorted(features.begin(), features.end()) && std::adjacent_find(features.begin(), features.end()) == features.end());
     CHECK(features.end() != std::find(features.begin(), features.end(), "ready-edge"));
-    CHECK_MSG(std::string::npos != json.find("\"features\":[\"ready-edge\",\"ready-edge-environment\"]"), json);
+    CHECK(features.end() != std::find(features.begin(), features.end(), "market-catalog-v1"));
+    CHECK_MSG(std::string::npos != json.find(
+        "\"features\":[\"market-catalog-v1\",\"ready-edge\",\"ready-edge-environment\"]"), json);
 }
 
 TEST(treasury_lane_needs_flag_credential_and_caps_together)

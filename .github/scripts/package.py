@@ -284,9 +284,16 @@ def cmd_manifest(a):
         described = d
     m["settings"] = described["settings"]
     m["features"] = described["features"]
-    # This package implements the versioned fixed-point market catalog.
-    if a.repo == "gateway" and not a.no_money_schema:
-        m["features"] = sorted(set(m.get("features", [])) | {"market-catalog-v1"})
+    # A dispatch may build an older commit. Only the native --describe lines above declare support.
+    if "market-catalog-v1" in described["features"]:
+        if a.repo != "gateway" or a.no_money_schema:
+            refuse("market-catalog-v1 requires a gateway package with a money schema")
+        for arch in want:
+            for binary in ("oe-gateway", "oe-stream", "oe-projector", "oe-marketdata"):
+                name = f"{binary}-linux-{arch}"
+                if not any(e["name"] == name and e["goarch"] == arch and e.get("reportedSha") == a.sha
+                           for e in artifacts):
+                    refuse(f"{name} must report the catalog build sha {a.sha}")
     m["artifacts"] = artifacts
 
     path = os.path.join(files_dir, MANIFEST)

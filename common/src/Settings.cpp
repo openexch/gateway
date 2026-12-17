@@ -1060,7 +1060,8 @@ const std::vector<std::string> &gatewayFeatures()
     // listeners (GatewayFront, a load balancer's health check of one backend).
     // "ready-edge-environment": its answer names <P>_ENVIRONMENT_ID, and the
     // gateway's goes through the request counters and a per-source budget.
-    static const std::vector<std::string> features{ "ready-edge", "ready-edge-environment" };
+    // "market-catalog-v1": the build accepts configured markets and their asset table.
+    static const std::vector<std::string> features{ "market-catalog-v1", "ready-edge", "ready-edge-environment" };
     return features;
 }
 
