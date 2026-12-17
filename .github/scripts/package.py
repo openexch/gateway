@@ -284,6 +284,9 @@ def cmd_manifest(a):
         described = d
     m["settings"] = described["settings"]
     m["features"] = described["features"]
+    # This package implements the versioned fixed-point market catalog.
+    if a.repo == "gateway" and not a.no_money_schema:
+        m["features"] = sorted(set(m.get("features", [])) | {"market-catalog-v1"})
     m["artifacts"] = artifacts
 
     path = os.path.join(files_dir, MANIFEST)
