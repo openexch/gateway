@@ -875,6 +875,36 @@ def run(args, cluster, procs):
           f"backfills {st.m('backfills_total')}, resyncs {r1b.resyncs} {r2b.resyncs}")
     everyone += [r1b, r2b]
 
+    # Measure before SIGSTOP. The duty maximum covers the life of the process, including a pause mid-cycle.
+    # ---- slow: a slow client is closed 4001 at the bound; others are not delayed
+    slow_user = 7001
+    http(gw.public, "/api/v2/balances/deposit", "POST", {"assetId": "0", "amount": "50000000"}, user=slow_user,
+         key=str(uuid.uuid4()))
+    slow = loop.connect(st.ws, slow_user, ["orders"], rcvbuf=4096)
+    fast = loop.connect(st.ws, buyers[3], ["orders"])
+    wait_until(lambda: slow.snapshots == 1 and fast.snapshots == 1, 10)
+    slow.pause()
+    lat = []
+    for i in range(500):
+        flow.create(slow_user, "BUY", 1)
+        if i % 25 == 0:
+            n = len(fast.frames)
+            t0 = time.time()
+            if flow.create(buyers[3], "BUY", 1) is not None:
+                wait_until(lambda: len(fast.frames) > n, 5, every=0.002)
+                lat.append(time.time() - t0)
+    max_cycle = st.m("duty_max_cycle_us")
+    slow.resume()
+    check(wait_until(lambda: slow.close_code == 4001, 30), f"slow: the slow client is closed 4001 at the bound "
+          f"(close {slow.close_code}, queue high water {st.m('ws_queue_high_water')})")
+    check(st.m("ws_queue_high_water") <= 64 + 64 + 1, "slow: queue exceeded bound",
+          f"high water {st.m('ws_queue_high_water')}")
+    check(lat and max(lat) < 1.0,
+          f"slow: another client's create-to-frame latency stays under 1 s (max {max(lat):.3f} s)")
+    check(max_cycle is not None and max_cycle < 100_000, f"slow: the stream's duty max cycle stays under 100 ms "
+          f"({max_cycle} us)")
+    everyone += [fast]
+
     # ---- readiness: an open gap is 503 (a replay in pages of STREAM_REPLAY_PAGE), every core member stopped is 503
     live = loop.connect(st.ws, buyers[2], ["orders", "fills"])
     live2 = loop.connect(st.ws, sellers[2], ["orders", "fills"])
@@ -909,35 +939,6 @@ def run(args, cluster, procs):
     wait_until(lambda: a4.snapshots == 1, 10)
     check(st.m("snapshot_queries_total") > snaps, "cache: the cache is dropped on session loss")
     everyone += [a4]
-
-    # ---- slow: a slow client is closed 4001 at the bound; others are not delayed
-    slow_user = 7001
-    http(gw.public, "/api/v2/balances/deposit", "POST", {"assetId": "0", "amount": "50000000"}, user=slow_user,
-         key=str(uuid.uuid4()))
-    slow = loop.connect(st.ws, slow_user, ["orders"], rcvbuf=4096)
-    fast = loop.connect(st.ws, buyers[3], ["orders"])
-    wait_until(lambda: slow.snapshots == 1 and fast.snapshots == 1, 10)
-    slow.pause()
-    lat = []
-    for i in range(500):
-        flow.create(slow_user, "BUY", 1)
-        if i % 25 == 0:
-            n = len(fast.frames)
-            t0 = time.time()
-            if flow.create(buyers[3], "BUY", 1) is not None:
-                wait_until(lambda: len(fast.frames) > n, 5, every=0.002)
-                lat.append(time.time() - t0)
-    max_cycle = st.m("duty_max_cycle_us")
-    slow.resume()
-    check(wait_until(lambda: slow.close_code == 4001, 30), f"slow: the slow client is closed 4001 at the bound "
-          f"(close {slow.close_code}, queue high water {st.m('ws_queue_high_water')})")
-    check(st.m("ws_queue_high_water") <= 64 + 64 + 1, "slow: queue exceeded bound",
-          f"high water {st.m('ws_queue_high_water')}")
-    check(lat and max(lat) < 1.0,
-          f"slow: another client's create-to-frame latency stays under 1 s (max {max(lat):.3f} s)")
-    check(max_cycle is not None and max_cycle < 100_000, f"slow: the stream's duty max cycle stays under 100 ms "
-          f"({max_cycle} us)")
-    everyone += [fast]
 
     # ---- balances: deposits and fills racing BALANCE_CLIENTS balance subscribes
     bal = []
