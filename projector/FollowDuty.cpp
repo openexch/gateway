@@ -1096,11 +1096,13 @@ private:
             trackReplay(tp);
             return work;
         }
-        std::vector<SourceView> vs = views(now);
         if (!m_current && awaitingFirstNodeRound(now))
         {
             return work; // the members' roles are not known yet: no source is chosen blind (it may be the leader)
         }
+        // Read the published roles and budgets after the first-round check. A round can finish
+        // between a snapshot and the check, leaving the selection with the initial unknown values.
+        std::vector<SourceView> vs = views(now);
         if (!m_current)
         {
             const std::optional<std::size_t> pick = chooseSource(vs, now, std::nullopt);

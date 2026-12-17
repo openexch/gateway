@@ -4,6 +4,8 @@
 # builds and the test media driver, never published).
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME package.catalog COMMAND Python3::Interpreter -I
+    "${PROJECT_SOURCE_DIR}/.github/scripts/test_catalog_package.py")
 option(GW_PG_TESTS "Run the users-store tests against PostgreSQL in a docker container" OFF)
 set(GW_PG_TEST_IMAGE "postgres:16.9-alpine@sha256:7c688148e5e156d0e86df7ba8ae5a05a2386aaec1e2ad8e6d11bdf10504b1fb7"
     CACHE STRING "the PostgreSQL image of the users-store tests (pinned by digest)")

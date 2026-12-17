@@ -49,8 +49,10 @@ Every setting comes from the environment. Every problem is reported in one pass 
 unknown name with the process's own prefix is refused, and `oe-stream` also refuses every `GATEWAY_` name it does not
 read (the shared auth keys `GATEWAY_ALLOW_DEV_AUTH`, `GATEWAY_API_KEYS_FILE`, `GATEWAY_JWT_SECRET_FILE`,
 `GATEWAY_PG_URL`, `GATEWAY_TOKEN_CACHE_TTL_MS` and `GATEWAY_TOKEN_STALE_MS`): an `oe-gateway` setting in its
-environment would be ignored. The command line takes nothing but `--version` (`oe-projector` also `--rebuild`); any
-other argument exits 64 before a setting is read.
+environment would be ignored. All binaries accept `--version`. The projector also accepts `--rebuild`.
+`oe-gateway --describe` reports the settings and features of that build. The package advertises
+`market-catalog-v1` only when every architecture describes it and each binary reports the package commit.
+Other arguments exit 64 before a setting is read.
 `/health` lists every setting in force with its source, secrets redacted. Required settings for both
 binaries (`<P>` is `GATEWAY` or `STREAM`):
 
@@ -67,6 +69,10 @@ binaries (`<P>` is `GATEWAY` or `STREAM`):
 - `GATEWAY_HTTP_BIND` or `STREAM_WS_BIND`.
 - `<P>_ADMIN_BIND`: IPv4, never the public bind.
 - `<P>_AUTH_MODES`.
+
+Set `MD_EXPECTED_MARKETS` to the comma-separated IDs served by the ME, for example `1,2,3,4,5,6`.
+Each ID must be unique and in 1..64. Every listed book must be fresh for book readiness. Other IDs
+are refused on subscription, and an unexpected trade halts the tape before advancing its cursor.
 
 `oe-marketdata` holds a GATEWAY-class ME session with `ME_AUTH_CREDENTIAL` (`keyId:GATEWAY:secretHex`) and presents
 the same credential at connect to every archive of `MD_ME_JOURNAL_ARCHIVES`: the ME settlement journal archive admits

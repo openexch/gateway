@@ -12,12 +12,12 @@
 
 #include "gateway/common/Environment.h"
 #include "gateway/common/Settings.h"
+#include "gateway/common/Status.h"
 
 // The settings of oe-marketdata, read from the environment with the rules of SettingsReader. Every problem is found in
 // one pass and printed as "missing setting: <KEY> ..." or "invalid setting: <KEY> ..."; the process exits 78 before
-// anything starts (no bind, no driver, no Aeron object). Every size, bound and timeout is a setting with a default,
-// never a limit in code. Two sizes are not settings: the number of book ladders (5, markets 1..5) and the levels a side
-// (20) are constants of the cluster-tools book ladder.
+// anything starts (no bind, no driver, no Aeron object). The catalog supports up to 64 markets. Each
+// cluster-tools BookLadder holds 20 levels per side.
 //
 // Required (no default):
 //   MD_DRIVER_MODE           embedded (dev and demo) or external (prod, the host aeronmd)
@@ -39,7 +39,7 @@
 //                            public listener
 //   MD_PG_URL, MD_PG_USER, MD_PG_PASSWORD_FILE   the market history database (the trade path)
 //   MD_CORS_ORIGINS          a list of http(s) origins, or exactly `none`
-//   MD_EXPECTED_MARKETS      the market ids this service serves, each 1..5, no repeats; readiness and the tape are
+//   MD_EXPECTED_MARKETS      the market ids this service serves, each 1..64, no repeats; readiness and the tape are
 //                            judged against it
 // With defaults:
 //   MD_DRIVER_TIMEOUT_MS 10000 (3000..60000), MD_EGRESS_STALE_MS 10000, MD_BOOK_STALE_MS 15000,
@@ -69,7 +69,7 @@
 namespace openexchange { namespace gateway { namespace marketdata {
 
 inline constexpr int MARKET_ID_MIN = 1;
-inline constexpr int MARKET_ID_MAX = 5; // the book ladders of the cluster-tools library (TICK_MARKETS)
+inline constexpr int MARKET_ID_MAX = static_cast<int>(MD_MARKET_SLOTS);
 
 struct MarketDataSettings
 {

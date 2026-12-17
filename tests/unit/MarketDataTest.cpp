@@ -519,7 +519,7 @@ TEST(md_settings_required_keys)
 TEST(md_settings_invalid_forms)
 {
     const std::vector<std::pair<std::pair<std::string, std::string>, std::string>> cases = {
-        { { "MD_EXPECTED_MARKETS", "1,6" }, "invalid setting: MD_EXPECTED_MARKETS" },
+        { { "MD_EXPECTED_MARKETS", "1,65" }, "invalid setting: MD_EXPECTED_MARKETS" },
         { { "MD_EXPECTED_MARKETS", "0" }, "invalid setting: MD_EXPECTED_MARKETS" },
         { { "MD_EXPECTED_MARKETS", "1,1" }, "invalid setting: MD_EXPECTED_MARKETS" },
         { { "MD_EXPECTED_MARKETS", "1,,2" }, "invalid setting: MD_EXPECTED_MARKETS" },
@@ -665,6 +665,37 @@ TEST(md_session_end_resets_books)
     CHECK(1 == rig.stats.staleTerm.load() && MdBookState::NO_SNAPSHOT == rig.core.bookState(3, rig.now));
 }
 
+TEST(md_catalog_market_ids)
+{
+    auto env = mdEnv();
+    env["MD_EXPECTED_MARKETS"] = "1,6,64";
+    const auto p = md(env);
+    CHECK_MSG(p.ok(), joined(p.errors));
+    CHECK((p.settings.expectedMarkets == std::vector<int>{ 1, 6, 64 }));
+    Rig rig(p.settings.expectedMarkets);
+    const MarketDataReadyBounds bounds{ 10'000, 15'000 };
+    auto client = rig.client(1, 64);
+    rig.core.onSessionUp(rig.now);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    for (const int id : { 1, 6, 63, 65 })
+    {
+        rig.egress(snapshot(id, 10, 1, {}, {}));
+    }
+    CHECK(2 == rig.stats.foreignMarket.load());
+    CHECK(!failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty());
+    CHECK(MdBookState::FRESH == rig.core.bookState(6, rig.now));
+    CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(64, rig.now));
+    rig.egress(snapshot(64, 20, 2, { { 100'000'000, 1, 1 } }, {}));
+    CHECK(failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty());
+    rig.egress(delta(64, 20, 21, 3, { { 100'000'000, 2, 2, 0, 1 } }));
+    CHECK(!client->frames.empty() && FrameType::BOOK_DELTA == client->frames.back().type &&
+        64 == parsed(client->frames.back().text).at("marketId").as_int64());
+    rig.core.onSessionEnd(rig.now);
+    CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(64, rig.now));
+    CHECK(!rig.status().mdMarkets[63].ladderOk);
+    CHECK(!client->frames.empty() && client->frames.back().text.find("\"stale\":true") != std::string::npos);
+}
+
 TEST(md_expected_set)
 {
     Rig rig; // expected 1,2,3
@@ -678,7 +709,7 @@ TEST(md_expected_set)
     rig.egress(snapshot(4, 50, 1'700'000'000'000LL, { { 100'000'000, 1, 1 } }, {}));
     CHECK(2 == rig.stats.foreignMarket.load());
     CHECK(snapshots == rig.stats.snapshots.load() && 0 == rig.stats.breaks.load());
-    CHECK(cluster_tools::domain::forwarder::LadderState::EMPTY == rig.core.stitcher().ladder(4).state());
+    CHECK(!rig.status().mdMarkets[3].ladderOk);
     bool served = false;
     for (const auto &o : { a, b })
     {

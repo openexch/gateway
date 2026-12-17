@@ -13,9 +13,8 @@
 namespace openexchange { namespace gateway {
 
 inline constexpr std::size_t WIRE_IGNORED_SLOTS = 4; // at least wire::IGNORED_TEMPLATES.size() (CoreSession asserts it)
-// oe-marketdata: one slot per book ladder of the cluster-tools library (markets 1..5, its TICK_MARKETS; the marketdata
-// sources static_assert the two agree)
-inline constexpr std::size_t MD_MARKET_SLOTS = 5;
+// One readiness slot per supported catalog ID. Only expected markets participate in book freshness.
+inline constexpr std::size_t MD_MARKET_SLOTS = 64;
 
 // oe-marketdata: what readiness needs of one market's book (Readiness.h judges it against the clock and the bounds)
 struct MdMarketStatus

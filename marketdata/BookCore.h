@@ -24,15 +24,15 @@
 // duty cycle hands in the monotonic time, the PONG time comes from an injected clock), so the tests drive it with the
 // engine's golden bytes.
 //
-// Egress. Only 21 ClusterHeartbeat, 22 BookSnapshot and 25 BookDelta of the order schema (id 1, version exactly 12) are
+// Egress. Only 21 ClusterHeartbeat, 22 BookSnapshot and 25 BookDelta of the order schema (id 1, version exactly 13) are
 // decoded. Every other frame (24 OrderStatusBatch and 26 TradeExecutionBatch carry user ids) is counted by its
 // template and dropped after the 8-byte message header, before any field is read. A book frame of an ended ME term is
 // dropped (a stopped leader's late egress). A frame of another order-schema version is refused, never decoded by
 // guess. Liveness (readiness me_session, an empty book's freshness): a ClusterHeartbeat, or any order-schema frame of
 // the current term and version, dropped templates included; the ME sends heartbeats only when it sent no egress for a
-// second, so under traffic the other frames carry it. The book ladder is the cluster-tools BookStitcher (markets 1..5, 20 levels a side; a market outside 1..5 is
-// counted foreign by the library). A book frame of a market inside 1..5 and outside MD_EXPECTED_MARKETS is dropped
-// here, before the ladder, and counted foreign the same way: no frame of it reaches a client.
+// second, so under traffic the other frames carry it. Each expected market has its own cluster-tools
+// BookLadder (20 levels per side). A readable book frame outside MD_EXPECTED_MARKETS is counted as
+// foreign before reaching a ladder or a client.
 //
 // Book frames. A snapshot the ladder applied goes to the market's subscribers as BOOK_SNAPSHOT; a delta it applied as
 // BOOK_DELTA (the ME's own changes and versions). A delta the ladder ignores (no chain) is never sent. When the book
@@ -56,9 +56,6 @@
 namespace openexchange { namespace gateway { namespace marketdata {
 
 class TradeCore;
-
-static_assert(MD_MARKET_SLOTS == static_cast<std::size_t>(cluster_tools::domain::forwarder::TICK_MARKETS),
-    "the readiness slots are the library's ladders");
 
 enum class FrameType : std::uint8_t
 {
@@ -154,7 +151,6 @@ public:
     void fillStatus(Status &status) const;
     bool expected(std::int64_t marketId) const noexcept;
     MdBookState bookState(int marketId, std::int64_t nowNs) const noexcept;
-    const cluster_tools::domain::forwarder::BookStitcher &stitcher() const noexcept { return m_stitcher; }
     std::size_t connections() const noexcept { return m_conns.size(); }
 
 private:
@@ -167,6 +163,7 @@ private:
     };
     struct Market
     {
+        cluster_tools::domain::forwarder::BookLadder ladder;
         MdMarketStatus status;
         BookStamps stamps;
         Sent sent = Sent::NONE;
@@ -195,7 +192,6 @@ private:
     BookCoreSettings m_settings;
     MdStats &m_stats;
     std::function<std::int64_t()> m_wallClockUs;
-    cluster_tools::domain::forwarder::BookStitcher m_stitcher;
     cluster_tools::domain::forwarder::BookFrame m_frame; // decode scratch (large: kept out of the stack)
     std::array<Market, MD_MARKET_SLOTS> m_markets{};
     std::unordered_map<std::uint64_t, Conn> m_conns;
