@@ -68,6 +68,10 @@ binaries (`<P>` is `GATEWAY` or `STREAM`):
 - `<P>_ADMIN_BIND`: IPv4, never the public bind.
 - `<P>_AUTH_MODES`.
 
+Set `MD_EXPECTED_MARKETS` to the comma-separated IDs served by the ME, for example `1,2,3,4,5,6`.
+Each ID must be unique and in 1..64. Every listed book must be fresh for book readiness. Other IDs
+are refused on subscription, and an unexpected trade halts the tape before advancing its cursor.
+
 `oe-marketdata` holds a GATEWAY-class ME session with `ME_AUTH_CREDENTIAL` (`keyId:GATEWAY:secretHex`) and presents
 the same credential at connect to every archive of `MD_ME_JOURNAL_ARCHIVES`: the ME settlement journal archive admits
 only a reader whose GATEWAY key the member lists in `SETTLEMENT_JOURNAL_READER_KEY_IDS`, so add that key id there on

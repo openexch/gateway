@@ -14,6 +14,7 @@ namespace codec = cluster_tools::sbe_adapter::forwarder_codec;
 
 namespace {
 
+constexpr int MAX_MARKET_ID = static_cast<int>(MD_MARKET_SLOTS);
 constexpr std::size_t STAMPS_END = codec::MESSAGE_HEADER_LENGTH + 28; // through askVersion
 
 std::int64_t readI64(const std::uint8_t *p)
@@ -70,7 +71,7 @@ BookCore::BookCore(BookCoreSettings settings, MdStats &stats, std::function<std:
 {
     for (const int id : m_settings.expectedMarkets)
     {
-        if (fwd::BookStitcher::marketInRange(id))
+        if (id >= 1 && id <= MAX_MARKET_ID)
         {
             market(id).status.expected = true;
         }
@@ -79,12 +80,12 @@ BookCore::BookCore(BookCoreSettings settings, MdStats &stats, std::function<std:
 
 bool BookCore::expected(std::int64_t marketId) const noexcept
 {
-    if (marketId < 1 || marketId > fwd::TICK_MARKETS)
+    if (marketId < 1 || marketId > MAX_MARKET_ID)
     {
         return false;
     }
 #ifdef MD_NC_NO_EXPECTED_SET_CHECK
-    return true; // control build only (never published): every market of the library is served
+    return true; // control build only (never published): every supported ID is served
 #else
     return market(static_cast<int>(marketId)).status.expected;
 #endif
@@ -101,7 +102,7 @@ MdBookState BookCore::bookState(int marketId, std::int64_t nowNs) const noexcept
 
 void BookCore::refreshLadderFacts(int marketId)
 {
-    const fwd::BookLadder &l = m_stitcher.ladder(marketId);
+    const fwd::BookLadder &l = market(marketId).ladder;
     MdMarketStatus &s = market(marketId).status;
     s.ladderOk = fwd::LadderState::OK == l.state();
     s.empty = 0 == l.bidCount() && 0 == l.askCount();
@@ -118,10 +119,10 @@ void BookCore::onSessionEnd(std::int64_t nowNs)
     m_sessionUp = false;
     m_lastHeartbeatNs = -1;
     m_lastMeFrameNs = -1;
-    m_stitcher.onMeSessionEnd(nowNs);
-    for (int id = 1; id <= fwd::TICK_MARKETS; ++id)
+    for (int id = 1; id <= MAX_MARKET_ID; ++id)
     {
         Market &m = market(id);
+        m.ladder.reset(nowNs);
         m.status.snapshot = false;
         m.status.lastBookFrameNs = -1;
         refreshLadderFacts(id);
@@ -200,28 +201,21 @@ void BookCore::onEgress(const std::uint8_t *payload, std::size_t length, std::in
 
 void BookCore::onBookFrame(const fwd::BookFrame &f, const std::uint8_t *payload, std::size_t length, std::int64_t nowNs)
 {
-    if (f.marketReadable && fwd::BookStitcher::marketInRange(f.marketId) && !expected(f.marketId))
+    if (!f.marketReadable)
     {
-        m_stats.foreignMarket.fetch_add(1, std::memory_order_relaxed); // inside 1..5, outside MD_EXPECTED_MARKETS
+        m_stats.malformedNoMarket.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    fwd::LadderOutcome outcome = fwd::LadderOutcome::IGNORED;
-    const int id = m_stitcher.onBookFrame(f, nowNs, &outcome);
-    if (0 == id)
+    if (!expected(f.marketId))
     {
-        if (f.marketReadable)
-        {
-            m_stats.foreignMarket.fetch_add(1, std::memory_order_relaxed); // outside 1..5 (the library counted it)
-        }
-        else
-        {
-            m_stats.malformedNoMarket.fetch_add(1, std::memory_order_relaxed);
-        }
+        m_stats.foreignMarket.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    const int id = f.marketId;
+    Market &m = market(id);
+    const fwd::LadderOutcome outcome = m.ladder.apply(f, nowNs);
     (f.snapshot ? m_stats.snapshots : m_stats.deltas).fetch_add(1, std::memory_order_relaxed);
     noteInput(id, nowNs);
-    Market &m = market(id);
     refreshLadderFacts(id);
 #ifdef MD_NC_NO_CHAIN_CHECK
     // control build only (never published): every decoded delta is sent, whatever the ladder made of it
@@ -241,7 +235,7 @@ void BookCore::onBookFrame(const fwd::BookFrame &f, const std::uint8_t *payload,
             m.status.snapshot = true;
             m.status.lastBookFrameNs = nowNs;
             m.stamps = readBookStamps(payload, length);
-            emit(id, make(renderBookSnapshot(id, &m_stitcher.ladder(id), m_stitcher.ladder(id).version(),
+            emit(id, make(renderBookSnapshot(id, &m.ladder, m.ladder.version(),
                 m.stamps.sentAtUs, false), FrameType::BOOK_SNAPSHOT));
             m.sent = Sent::FRESH;
             return;
@@ -271,7 +265,7 @@ void BookCore::onBookFrame(const fwd::BookFrame &f, const std::uint8_t *payload,
 Frame BookCore::snapshotFrame(int id, std::int64_t nowNs, Sent *kind) const
 {
     const Market &m = market(id);
-    const fwd::BookLadder &l = m_stitcher.ladder(id);
+    const fwd::BookLadder &l = m.ladder;
     const MdBookState state = bookState(id, nowNs);
     const bool fresh = MdBookState::FRESH == state;
     const bool levels = fwd::LadderState::OK == l.state();
@@ -286,7 +280,7 @@ Frame BookCore::snapshotFrame(int id, std::int64_t nowNs, Sent *kind) const
 void BookCore::emitStale(int id, std::int64_t nowNs)
 {
     Market &m = market(id);
-    const fwd::BookLadder &l = m_stitcher.ladder(id);
+    const fwd::BookLadder &l = m.ladder;
     const bool levels = fwd::LadderState::OK == l.state();
     emit(id, make(renderBookSnapshot(id, levels ? &l : nullptr, l.version(), m.stamps.sentAtUs, true),
         FrameType::BOOK_SNAPSHOT));
@@ -328,7 +322,7 @@ int BookCore::doWork(std::int64_t nowNs)
 {
     int work = 0;
     std::int64_t stale = 0;
-    for (int id = 1; id <= fwd::TICK_MARKETS; ++id)
+    for (int id = 1; id <= MAX_MARKET_ID; ++id)
     {
         if (!expected(id))
         {

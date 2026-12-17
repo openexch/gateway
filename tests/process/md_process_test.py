@@ -320,7 +320,7 @@ def case_config_refused(ctx):
 
 def case_config_bad_values(ctx):
     parent = tmpfs_parent(ctx, "bad")
-    extra = {"MD_EXPECTED_MARKETS": "1,6", "ME_AUTH_CREDENTIAL": f"7:FORWARDER:{SECRET}", "MD_DRIVER_TIMEOUT_MS": "2000",
+    extra = {"MD_EXPECTED_MARKETS": "1,65", "ME_AUTH_CREDENTIAL": f"7:FORWARDER:{SECRET}", "MD_DRIVER_TIMEOUT_MS": "2000",
              "MD_PUBLIC_BIND": "127.0.0.1:0", "MD_TYPO_SETTING": "1"}
     needles = ["invalid setting: MD_EXPECTED_MARKETS", "ME credential class must be GATEWAY",
                "invalid setting: MD_DRIVER_TIMEOUT_MS", "invalid setting: MD_PUBLIC_BIND",

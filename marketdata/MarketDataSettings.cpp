@@ -435,7 +435,7 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
                 if (!parsePositiveDecimal(item, v) || v < MARKET_ID_MIN || v > MARKET_ID_MAX)
                 {
                     r.problem(INVALID + key + ": '" + item + "' is not a market id in " + std::to_string(MARKET_ID_MIN) +
-                        ".." + std::to_string(MARKET_ID_MAX) + " (the book ladders of the library)");
+                        ".." + std::to_string(MARKET_ID_MAX));
                     ok = false;
                 }
                 else if (std::find(ids.begin(), ids.end(), static_cast<int>(v)) != ids.end())
