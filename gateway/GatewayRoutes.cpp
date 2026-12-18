@@ -95,6 +95,16 @@ namespace json = boost::json;
 
 namespace {
 
+// Manual limits are valid only for the same asset the operator reviewed.
+// A stale asset number must not authorize a different asset after a reset.
+bool matchesAsset(const GatewaySettings &settings, std::int64_t id, const std::string &code)
+{
+    return !settings.manualDemoTransfers || std::any_of(settings.faucetMaxAmount.begin(),
+        settings.faucetMaxAmount.end(), [&](const FaucetCap &cap) {
+            return cap.assetId == id && !cap.code.empty() && cap.code == code;
+        });
+}
+
 ApiResponse unavailable503(const char *code, std::string text, std::optional<std::string> detail = std::nullopt,
     std::int64_t retryAfterMs = 1000)
 {
@@ -1666,7 +1676,17 @@ void GatewayApi::balances(const Ex &ex)
                 const auto code = codes.find(assetId);
                 out += (first ? "" : ",") + std::string("{\"assetId\":") + idJson(assetId) + ",\"asset\":" +
                     (code == codes.end() ? std::string("null") : api::quote(code->second)) + ",\"available\":" +
-                    moneyJson(v.first) + ",\"locked\":" + moneyJson(v.second) + ",\"total\":" + moneyJson(total) + "}";
+                    moneyJson(v.first) + ",\"locked\":" + moneyJson(v.second) + ",\"total\":" + moneyJson(total);
+                if (m_deps.askTreasury && code != codes.end() && matchesAsset(m_s, assetId, code->second))
+                {
+                    const auto cap = std::find_if(m_faucetCaps.begin(), m_faucetCaps.end(),
+                        [id = assetId](const auto &c) { return c.first == id; });
+                    if (cap != m_faucetCaps.end())
+                    {
+                        out += ",\"demoTransferMax\":" + moneyJson(cap->second);
+                    }
+                }
+                out += "}";
                 first = false;
             }
             out += "]}";
@@ -1691,8 +1711,7 @@ void GatewayApi::moneyCommand(const Ex &ex, bool isDeposit)
     const char *route = isDeposit ? "balances_deposit" : "balances_withdraw";
     if (!m_deps.askTreasury)
     {
-        finish(ex, route, api::error(404, api::code::FEATURE_DISABLED, "the treasury lane is off",
-            "deposit and withdraw are a demo feature (GATEWAY_ALLOW_TREASURY_LANE)"));
+        finish(ex, route, api::error(404, api::code::FEATURE_DISABLED, "Demo deposits and withdrawals are disabled."));
         return;
     }
     ApiResponse bad;
@@ -1741,6 +1760,14 @@ void GatewayApi::moneyCommand(const Ex &ex, bool isDeposit)
         return;
     }
 #endif
+    if (m_s.manualDemoTransfers && !std::any_of(config->assets.begin(), config->assets.end(),
+            [&](const wire::AssetConfig &a) {
+                return a.assetId == assetId && matchesAsset(m_s, assetId, rest::fixedText(a.code.data(), a.code.size()));
+            }))
+    {
+        finish(ex, route, api::error(404, api::code::FEATURE_DISABLED, "Demo transfers are unavailable for this asset."));
+        return;
+    }
     const auto cap = std::find_if(m_faucetCaps.begin(), m_faucetCaps.end(),
         [assetId](const auto &c) { return c.first == assetId; });
     if (cap == m_faucetCaps.end() || amount > cap->second)

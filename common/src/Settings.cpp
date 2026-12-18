@@ -830,7 +830,15 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
     parseCommon(r, Role::GATEWAY, probe, g.common);
 
     credentialSetting(r, "GATEWAY_TREASURY_CREDENTIAL", cl::SessionClass::TREASURY, false, g.treasuryCredentials);
-    g.allowTreasuryLane = r.flag01("GATEWAY_ALLOW_TREASURY_LANE", false);
+    // A binary that knows only the 0/1 switch must reject a manual mode.
+    // Falling back to 1 would also credit each newly registered account.
+    const int lane = r.choice("GATEWAY_ALLOW_TREASURY_LANE", { "0", "1", "manual-devbox", "manual-test" }, 0);
+    g.manualDemoTransfers = lane == 2 || lane == 3;
+    g.allowTreasuryLane = lane == 1 || g.manualDemoTransfers;
+    if (g.manualDemoTransfers && g.common.environmentId.empty())
+    {
+        r.problem("manual demo balances require GATEWAY_ENVIRONMENT_ID");
+    }
     const bool credentialGiven = r.isSet("GATEWAY_TREASURY_CREDENTIAL");
     if (credentialGiven && !g.allowTreasuryLane)
     {
@@ -986,6 +994,7 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
     {
         const auto items = splitList(*caps);
         std::set<std::int64_t> seen;
+        std::set<std::string> codes;
         if (!items)
         {
             r.problem("GATEWAY_FAUCET_MAX_AMOUNT must be a comma-separated list with no empty item");
@@ -999,17 +1008,36 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
                 // asset 0 is a real asset id (the core accepts it), so the id is 0 or a positive decimal
                 const std::string assetText = std::string::npos == colon ? std::string() : item.substr(0, colon);
                 const bool assetOk = "0" == assetText || parsePositiveDecimal(assetText, cap.assetId);
+                std::size_t last = colon;
+                if (g.manualDemoTransfers)
+                {
+                    last = item.rfind(':');
+                    if (last == colon || !assetOk || assetText != std::to_string(cap.assetId) || cap.assetId >= 64)
+                    {
+                        r.problem("manual demo caps require assetId:CODE:amount, with assetId in 0..63");
+                        continue;
+                    }
+                    cap.code = item.substr(colon + 1, last - colon - 1);
+                    if (cap.code.empty() || cap.code.size() > 8 ||
+                        cap.code.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos ||
+                        !codes.insert(cap.code).second)
+                    {
+                        r.problem("manual demo caps require unique asset codes of 1..8 uppercase letters or digits");
+                        continue;
+                    }
+                }
                 if (std::string::npos == colon || !assetOk || cap.assetId > 2147483647 ||
-                    !isDecimalAmount(item.substr(colon + 1)))
+                    !isDecimalAmount(item.substr(last + 1)))
                 {
                     r.problem("GATEWAY_FAUCET_MAX_AMOUNT: '" + item + "' is not assetId:amount (an asset id from 0 to "
                         "2147483647 and a positive decimal amount, at most 8 fraction digits)");
                     continue;
                 }
-                cap.amount = item.substr(colon + 1);
+                cap.amount = item.substr(last + 1);
                 // the REST layer reads the cap with the money parser; an amount it refuses (above INT64_MAX in units)
                 // is refused here, so every cap that passes this reader is one the faucet route enforces
-                if (!rest::parseMoney(cap.amount))
+                const auto units = rest::parseMoney(cap.amount);
+                if (!units || *units <= 0 || (g.manualDemoTransfers && rest::formatMoney(*units) != cap.amount))
                 {
                     r.problem("GATEWAY_FAUCET_MAX_AMOUNT: asset " + std::to_string(cap.assetId) + " amount '" +
                         cap.amount + "' is out of range (at most 92233720368.54775807)");
@@ -1061,7 +1089,7 @@ const std::vector<std::string> &gatewayFeatures()
     // "ready-edge-environment": its answer names <P>_ENVIRONMENT_ID, and the
     // gateway's goes through the request counters and a per-source budget.
     // "market-catalog-v1": the build accepts configured markets and their asset table.
-    static const std::vector<std::string> features{ "market-catalog-v1", "ready-edge", "ready-edge-environment" };
+    static const std::vector<std::string> features{ "manual-demo-balances", "market-catalog-v1", "ready-edge", "ready-edge-environment" };
     return features;
 }
 

@@ -917,14 +917,20 @@ Rates are written `<n>/s` or `<n>/min`.
 ## 7. Treasury lane (demo faucet)
 
 Deposit and withdraw exist for demos that hand out play money. The lane is **off by default**. It is on only when both
-`GATEWAY_TREASURY_CREDENTIAL` is set and `GATEWAY_ALLOW_TREASURY_LANE=1`, and then `GATEWAY_FAUCET_MAX_AMOUNT` is
+`GATEWAY_TREASURY_CREDENTIAL` is set and a supported enabled mode are set, and then `GATEWAY_FAUCET_MAX_AMOUNT` is
 required; any other combination stops the process at boot. `/health` shows `"treasuryLane":"on"` or `"off"`.
 
 A treasury credential can credit and debit any user for any amount. The caps below live in the gateway process, so
 they guard against bugs, not against whoever controls that process. Production deployments keep the lane off.
 
-With the lane off both routes answer 404 `FEATURE_DISABLED` `the treasury lane is off` (detail `deposit and withdraw
-are a demo feature (GATEWAY_ALLOW_TREASURY_LANE)`), before any other check, and registration funds nothing.
+With the lane off both routes answer 404 FEATURE_DISABLED and registration funds nothing.
+
+The manual-demo-balances capability supports GATEWAY_ALLOW_TREASURY_LANE values manual-devbox and manual-test.
+These modes require GATEWAY_ENVIRONMENT_ID, the treasury credential and at least one cap. Registration always
+starts at zero. Manual caps use assetId:CODE:amount, e.g. 0:BTC:0.01,4:USD:100. Both the number and the code must
+match the current asset. The authenticated balances response includes a decimal string demoTransferMax only for
+assets that support transfers. Clients should hide transfers if it is absent. The operator must restrict manual
+modes to development and test deployments. Older builds reject these modes at startup.
 
 #### POST /api/v2/balances/deposit, POST /api/v2/balances/withdraw
 
@@ -960,11 +966,11 @@ Content-Type: application/json
 | 503 | `CORE_UNAVAILABLE` | `the core config is not loaded yet` | |
 | 504 | `OUTCOME_UNKNOWN` | `the core did not answer in time` | retry with the same key; the retry also takes a faucet token |
 
-Plus 4.1 and 4.2. `GATEWAY_FAUCET_MAX_AMOUNT` is `assetId:amount,...` (each amount at most 92233720368.54775807, or the gateway does not start); an asset without an entry cannot be deposited
+Plus 4.1 and 4.2. In mode 1, `GATEWAY_FAUCET_MAX_AMOUNT` is `assetId:amount,...` (each amount at most 92233720368.54775807, or the gateway does not start); an asset without an entry cannot be deposited
 or withdrawn through the lane. `GATEWAY_FAUCET_RATE` (1/s) is per user; its burst is `GATEWAY_FAUCET_BURST` (a positive integer;
 default: one period's count, so "60/min" alone allows 60 at once and "60/min" with burst 1 allows one per second).
 
-Registration funding: when the lane is on, register deposits each capped asset of the config its cap, with a request
+Registration funding applies only to GATEWAY_ALLOW_TREASURY_LANE=1. Registration deposits each capped asset of the config its cap, with a request
 id derived from the user and asset (never random). A deposit whose outcome is unknown is re-sent once inside the same
 register request, and only when `idempotencyWindowMs` is longer than twice `GATEWAY_REQUEST_TIMEOUT_MS`; otherwise
 `funded` is `false`. A user completes a partial funding through the deposit route with a key of their own. Each
