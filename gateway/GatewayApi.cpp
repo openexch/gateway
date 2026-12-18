@@ -698,9 +698,9 @@ void GatewayApi::registerInsert(const Ex &ex, const std::string &username, const
     }
     m_deps.auth->remember(tokenHash, userId, username);
     const std::string head = "{" + userJson(userId, username) + ",\"token\":" + api::quote(token) + ",\"funded\":";
-    if (!m_deps.askTreasury)
+    if (!m_deps.askTreasury || m_s.manualDemoTransfers)
     {
-        finish(ex, route, api::jsonBody(201, head + "false}")); // the treasury lane is off: nothing is funded
+        finish(ex, route, api::jsonBody(201, head + "false}")); // no automatic funding
         return;
     }
     fundRegistration(userId, [this, ex, head](bool funded) {

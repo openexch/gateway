@@ -1000,6 +1000,34 @@ TEST(routes_treasury_lane_off)
     CHECK(0 == rig.core.count(wire::tid::DEPOSIT));
 }
 
+TEST(manual_balances_start_empty_and_match_the_asset_code)
+{
+    Rig rig;
+    rig.treasury = true;
+    rig.g.manualDemoTransfers = true;
+    rig.g.faucetMaxAmount = { FaucetCap{ 1, "2", "ETH" }, FaucetCap{ 2, "5.5", "USD" } };
+    rig.start();
+    HttpResult r = rig.call("POST", "/api/v2/auth/register", R"({"username":"alice","password":"secret-1"})");
+    CHECK_MSG(201 == r.status && str(body(r), "funded") == "false", what(r));
+    CHECK(0 == rig.core.count(wire::tid::DEPOSIT));
+    r = rig.call("GET", "/api/v2/balances", "", as(7));
+    CHECK_MSG(200 == r.status, what(r));
+    const json::array assets = body(r).at("assets").as_array();
+    CHECK(assets.size() == 2 && !assets.at(0).as_object().contains("demoTransferMax"));
+    CHECK("5.5" == str(assets.at(1).as_object(), "demoTransferMax"));
+    for (const std::string path : { "/api/v2/balances/deposit", "/api/v2/balances/withdraw" })
+    {
+        r = rig.call("POST", path, R"({"assetId":"1","amount":"1"})", as(7, KEY_A));
+        CHECK_MSG(404 == r.status && str(body(r), "code") == "FEATURE_DISABLED", what(r));
+        r = rig.call("POST", path, R"({"assetId":"2","amount":"5.50000001"})", as(7, KEY_A));
+        CHECK_MSG(422 == r.status, what(r));
+    }
+    CHECK(0 == rig.core.count(wire::tid::DEPOSIT));
+    r = rig.call("POST", "/api/v2/balances/deposit", R"({"assetId":"2","amount":"5.5"})", as(7, KEY_A));
+    CHECK_MSG(200 == r.status, what(r));
+    CHECK(1 == rig.core.count(wire::tid::DEPOSIT));
+}
+
 TEST(routes_treasury_lane_on)
 {
     Rig rig;

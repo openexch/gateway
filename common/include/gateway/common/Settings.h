@@ -127,8 +127,10 @@ struct CommonSettings
 
 struct FaucetCap
 {
+    // Manual demo transfers bind the exact installed asset code as well as its ID.
     std::int64_t assetId = 0;
     std::string amount; // decimal text, validated for form and range (rest::parseMoney reads it) by the reader
+    std::string code{};
 };
 
 struct GatewaySettings
@@ -136,6 +138,7 @@ struct GatewaySettings
     CommonSettings common;
     std::optional<cluster_tools::client::CoreCredentials> treasuryCredentials;
     bool allowTreasuryLane = false;
+    bool manualDemoTransfers = false; // Never fund registration in this mode.
     std::int64_t maxInflight = 4096;
     std::int64_t requestTimeoutMs = 5000;
     std::int64_t maxBodyBytes = 65'536;
