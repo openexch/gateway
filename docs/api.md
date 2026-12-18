@@ -924,6 +924,7 @@ they guard against bugs, not against whoever controls that process. Production d
 With the lane off both routes answer 404 FEATURE_DISABLED and registration funds nothing.
 
 The manual-demo-balances capability supports GATEWAY_ALLOW_TREASURY_LANE values manual-devbox and manual-test.
+Only a signed-in demo user with a bearer token can deposit or withdraw in these modes. API keys have no transfer permission.
 These modes require GATEWAY_ENVIRONMENT_ID, the treasury credential and at least one cap. Registration always
 starts at zero. Manual caps use `assetId:CODE:amount`, e.g. `0:BTC:0.01,4:USD:100`. Use canonical decimals without redundant zeros, up to eight fractional digits. Both the number and the code must
 match the current asset. The authenticated balances response includes a decimal string demoTransferMax only for

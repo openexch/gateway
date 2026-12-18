@@ -1787,12 +1787,12 @@ void GatewayApi::moneyCommand(const Ex &ex, bool isDeposit)
     c.requestIdHigh = key.high;
     c.requestIdLow = key.low;
     withPrincipal(ex, route, [this, ex, c, isDeposit, route, limits = *cap](const Principal &p) mutable {
-        if (m_s.fundedDemo)
+        if (m_s.fundedDemo || m_s.manualDemoTransfers)
         {
             // The simulator has dedicated API-key identities. Neither a
             // bearer token nor a key for another user grants bot funding.
             std::int64_t limit = p.mode == PrincipalMode::DEMO ? limits.manual : 0;
-            if (isDeposit && p.mode == PrincipalMode::API_KEY &&
+            if (m_s.fundedDemo && isDeposit && p.mode == PrincipalMode::API_KEY &&
                 ((p.userId >= 900001 && p.userId <= 900050) || p.userId == 900999))
             {
                 limit = limits.simulator;
