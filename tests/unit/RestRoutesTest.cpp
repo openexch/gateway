@@ -350,7 +350,14 @@ struct Rig
         AuthenticatorSettings as;
         as.modes = g.common.authModes;
         as.unknownLookupInflight = g.tokenLookupInflight;
-        auth = std::make_unique<Authenticator>(as, AuthMaterial{}, &store, storePool.get());
+        AuthMaterial keys;
+        if (g.fundedDemo)
+        {
+            as.modes |= auth_mode::API_KEY;
+            keys.apiKeys.add("sim-test-key-900001", 900001);
+            keys.apiKeys.add("other-test-key-900051", 900051);
+        }
+        auth = std::make_unique<Authenticator>(as, std::move(keys), &store, storePool.get());
         ApiDeps d;
         d.settings = &g;
         d.auth = auth.get();
@@ -985,6 +992,61 @@ TEST(routes_principal_budget_and_history)
     CHECK_MSG(400 == r.status, what(r));
     r = rig.call("GET", "/api/v2/fills");
     CHECK_MSG(401 == r.status, what(r));
+}
+
+TEST(routes_funded_demo_separates_new_accounts_manual_transfers_and_bots)
+{
+    Rig rig;
+    rig.treasury = true;
+    rig.g.fundedDemo = true;
+    rig.g.faucetMaxAmount = { FaucetCap{ 1, "0", "BTC", 1, 5 * FP }, FaucetCap{ 2, "5", "USD", 10000 * FP, 0 } };
+    rig.start();
+    const std::string signup = R"({"username":"alice","password":"secret-1"})";
+    auto r = rig.call("POST", "/api/v2/auth/register", signup);
+    CHECK_MSG(201 == r.status && str(body(r), "funded") == "true", what(r));
+    const auto id = std::stoll(str(body(r), "userId"));
+    const Headers user = { { "Authorization", "Bearer " + str(body(r), "token") }, { "Idempotency-Key", KEY_A } };
+    {
+        std::lock_guard<std::mutex> lock(rig.core.mutex);
+        const auto btc = rig.core.available[{ id, 1 }];
+        const auto usd = rig.core.available[{ id, 2 }];
+        CHECK(btc == 1 && usd == 10000 * FP);
+    }
+    CHECK(rig.call("POST", "/api/v2/auth/register", signup).status == 409);
+    CHECK(rig.core.count(wire::tid::DEPOSIT) == 2);
+    const std::string btc = R"({"assetId":"1","amount":"1"})";
+    const std::string usd = R"({"assetId":"2","amount":"6"})";
+    const std::string deposit = "/api/v2/balances/deposit";
+    const Headers bot = { { "X-API-Key", "sim-test-key-900001" }, { "Idempotency-Key", KEY_A } };
+    const Headers other = { { "X-API-Key", "other-test-key-900051" }, { "Idempotency-Key", KEY_A } };
+    CHECK(rig.call("POST", deposit, btc, user).status == 404);
+    CHECK(rig.call("POST", deposit, usd, user).status == 422);
+    CHECK(rig.call("POST", deposit, btc, as(900001, KEY_A)).status == 404);
+    CHECK(rig.call("POST", deposit, btc, other).status == 404);
+    CHECK(rig.call("POST", deposit, usd, bot).status == 404);
+    CHECK(rig.call("POST", "/api/v2/balances/withdraw", btc, bot).status == 404);
+    CHECK(rig.call("POST", deposit, R"({"assetId":"1","amount":"5.00000001"})", bot).status == 422);
+    CHECK(rig.core.count(wire::tid::DEPOSIT) == 2);
+    CHECK(rig.call("POST", deposit, btc, bot).status == 200);
+    CHECK(rig.call("POST", deposit, R"({"assetId":"2","amount":"5"})", user).status == 200);
+    CHECK(rig.core.count(wire::tid::DEPOSIT) == 4);
+}
+
+TEST(routes_funded_demo_no_registration_on_catalog_mismatch_or_bot_only)
+{
+    for (bool mismatch : { false, true })
+    {
+        Rig rig;
+        rig.treasury = true;
+        rig.g.fundedDemo = true;
+        const std::int64_t grant = mismatch ? FP : 0;
+        rig.g.faucetMaxAmount = { FaucetCap{ 1, "0", mismatch ? "ETH" : "BTC", grant, FP },
+            FaucetCap{ 2, "0", "USD", grant, FP } };
+        rig.start();
+        auto r = rig.call("POST", "/api/v2/auth/register", R"({"username":"alice","password":"secret-1"})");
+        CHECK_MSG(201 == r.status && str(body(r), "funded") == "false", what(r));
+        CHECK(rig.core.count(wire::tid::DEPOSIT) == 0);
+    }
 }
 
 TEST(routes_treasury_lane_off)

@@ -175,7 +175,7 @@ Content-Type: application/json
 {"userId":"1007","username":"alice_01","token":"q3W0mB8x...43 chars...","funded":true}
 ```
 
-`funded` is `true` only in mode `1` when every registration deposit was acknowledged (section 7). Both manual modes and the default off mode always return `false`.
+`funded` is `true` when at least one registration deposit was configured and every such deposit was acknowledged (section 7). Both manual modes and the default off mode always return `false`.
 
 Before the user row is written, the gateway asks the core whether the new userId already exists. If it does, nothing is
 written or funded and the answer is 503 `IDENTITY_STORE_INCONSISTENT` with `Retry-After: 60`.
@@ -930,6 +930,20 @@ match the current asset. The authenticated balances response includes a decimal 
 assets that support transfers. Clients should hide transfers if it is absent. The operator must restrict manual
 modes to development and test deployments. Older builds reject these modes at startup.
 
+The `funded-demo-balances` capability adds `funded-devbox` and `funded-test` for isolated simulated ledgers.
+Both require an environment ID and the treasury credential. Set `GATEWAY_FAUCET_MAX_AMOUNT` to comma-separated
+`assetId:CODE:manual:registration:simulator` rows. A zero denies that use. Each row must enable at least one use.
+Asset IDs and codes must be unique and must match the active catalog.
+
+- Manual amounts limit each deposit or withdrawal by a demo account.
+- Registration amounts apply only after a successful new account insert. A catalog mismatch among the
+  registration assets stops the whole plan before any deposit. A login never grants funds.
+- Simulator limits apply only to deposits authenticated with the simulator's API keys for users 900001–900050
+  and 900999. A bot cannot withdraw or fund a different user.
+
+For example, `2:USD:0:10000:0` grants 10,000 simulated USD to a new user if USD has ID 2.
+It leaves manual transfers and bot funding disabled for USD. Never use demo modes on production or preproduction ledgers.
+
 #### POST /api/v2/balances/deposit, POST /api/v2/balances/withdraw
 
 Always for the caller's own userId. `Idempotency-Key` required.
@@ -968,10 +982,10 @@ Plus 4.1 and 4.2. In mode 1, `GATEWAY_FAUCET_MAX_AMOUNT` is `assetId:amount,...`
 or withdrawn through the lane. `GATEWAY_FAUCET_RATE` (1/s) is per user; its burst is `GATEWAY_FAUCET_BURST` (a positive integer;
 default: one period's count, so "60/min" alone allows 60 at once and "60/min" with burst 1 allows one per second).
 
-Registration funding applies only to GATEWAY_ALLOW_TREASURY_LANE=1. Registration deposits each capped asset of the config its cap, with a request
+Legacy mode `1` deposits each capped asset's cap at registration. All registration modes use a request
 id derived from the user and asset (never random). A deposit whose outcome is unknown is re-sent once inside the same
 register request, and only when `idempotencyWindowMs` is longer than twice `GATEWAY_REQUEST_TIMEOUT_MS`; otherwise
-`funded` is `false`. A user completes a partial funding through the deposit route with a key of their own. Each
+`funded` is `false`. A user can request a separate deposit only if the manual limit allows it. Each
 funding deposit takes a slot of the user's request cap for the window.
 
 ## 8. Operator endpoints

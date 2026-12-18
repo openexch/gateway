@@ -255,7 +255,9 @@ MOVEMENTS_UNAVAILABLE; no other database stands in for it. Display only: nothing
 Use demo balances only in development or test environments. The default is off. Set
 `GATEWAY_ALLOW_TREASURY_LANE` to `manual-devbox` or `manual-test` to keep registration balances at zero.
 These modes require an environment ID, a treasury credential and explicit `assetId:CODE:amount` limits.
-See [Demo transfers](docs/api.md#7-treasury-lane-demo-faucet).
+For isolated development and test ledgers, `funded-devbox` and `funded-test` let operators configure
+one-time registration amounts separately from manual limits and simulator deposits. See
+[Demo transfers](docs/api.md#7-treasury-lane-demo-faucet).
 
 Legacy demo with automatic registration deposits requires `GATEWAY_TREASURY_CREDENTIAL` plus `GATEWAY_ALLOW_TREASURY_LANE=1` plus
 `GATEWAY_FAUCET_MAX_AMOUNT` (`assetId:amount,...`; an amount above 92233720368.54775807 stops the process at boot), rate limited by `GATEWAY_FAUCET_RATE` with burst `GATEWAY_FAUCET_BURST` (default: one period's count). A deposit or withdraw

@@ -131,6 +131,10 @@ struct FaucetCap
     std::int64_t assetId = 0;
     std::string amount; // decimal text, validated for form and range (rest::parseMoney reads it) by the reader
     std::string code{};
+    // In funded demo modes these independent allowances are zero unless
+    // explicitly configured. Neither authorizes a manual transfer.
+    std::int64_t registrationUnits = 0;
+    std::int64_t simulatorUnits = 0;
 };
 
 struct GatewaySettings
@@ -139,6 +143,8 @@ struct GatewaySettings
     std::optional<cluster_tools::client::CoreCredentials> treasuryCredentials;
     bool allowTreasuryLane = false;
     bool manualDemoTransfers = false; // Never fund registration in this mode.
+    bool fundedDemo = false;
+    bool namedDemoAssets() const noexcept { return manualDemoTransfers || fundedDemo; }
     std::int64_t maxInflight = 4096;
     std::int64_t requestTimeoutMs = 5000;
     std::int64_t maxBodyBytes = 65'536;

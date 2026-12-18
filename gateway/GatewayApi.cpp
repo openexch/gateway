@@ -169,7 +169,8 @@ GatewayApi::GatewayApi(ApiDeps deps) :
                 "parse (a defect): the asset has no faucet", cap.amount.c_str(), static_cast<long long>(cap.assetId));
             continue;
         }
-        m_faucetCaps.emplace_back(static_cast<std::int32_t>(cap.assetId), *units);
+        m_faucetCaps.push_back({ static_cast<std::int32_t>(cap.assetId), *units,
+            m_s.fundedDemo ? cap.registrationUnits : *units, m_s.fundedDemo ? cap.simulatorUnits : 0 });
     }
 }
 

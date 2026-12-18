@@ -480,7 +480,7 @@ TEST(describe_lists_every_gateway_key_the_settings_pass_reads)
     CHECK(features.end() != std::find(features.begin(), features.end(), "ready-edge"));
     CHECK(features.end() != std::find(features.begin(), features.end(), "market-catalog-v1"));
     CHECK_MSG(std::string::npos != json.find(
-        "\"features\":[\"manual-demo-balances\",\"market-catalog-v1\",\"ready-edge\",\"ready-edge-environment\"]"), json);
+        "\"features\":[\"funded-demo-balances\",\"manual-demo-balances\",\"market-catalog-v1\",\"ready-edge\",\"ready-edge-environment\"]"), json);
 }
 
 TEST(manual_demo_transfers_require_a_scoped_environment_and_named_limits)
@@ -503,6 +503,34 @@ TEST(manual_demo_transfers_require_a_scoped_environment_and_named_limits)
     }
     for (const char *cap : { "0:5", "00:BTC:1", "64:BTC:1", "0::1", "0:btc:1", "0:USD:0",
              "1:BTC:1,1:ETH:2", "1:BTC:1,2:BTC:2", "1:BTC:1.0", "1:BTC:92233720368.54775808" })
+    {
+        CHECK_MSG(!gw(with(scoped, { { "GATEWAY_FAUCET_MAX_AMOUNT", cap } })).ok(), cap);
+    }
+}
+
+TEST(funded_demo_requires_scoped_non_overlapping_named_amounts)
+{
+    const auto env = with(gatewayEnv(), { { "GATEWAY_ALLOW_TREASURY_LANE", "funded-devbox" },
+        { "GATEWAY_TREASURY_CREDENTIAL", "9:TREASURY:" + SECRET_HEX },
+        { "GATEWAY_FAUCET_MAX_AMOUNT", "0:BTC:0:0.00000001:5,4:USD:2:10000:0" } });
+    CHECK(!gw(env).ok());
+    const auto scoped = with(env, { { "GATEWAY_ENVIRONMENT_ID", "sandbox-1" } });
+    for (const char *mode : { "funded-devbox", "funded-test" })
+    {
+        const auto r = gw(with(scoped, { { "GATEWAY_ALLOW_TREASURY_LANE", mode } }));
+        CHECK_MSG(r.ok(), joined(r.errors));
+        CHECK(r.settings.fundedDemo && r.settings.allowTreasuryLane && !r.settings.manualDemoTransfers);
+        const auto &caps = r.settings.faucetMaxAmount;
+        CHECK(caps.size() == 2 && caps[0].registrationUnits == 1 && caps[0].simulatorUnits == 500000000);
+        CHECK(caps[0].amount == "0" && caps[1].registrationUnits == 1000000000000 && !caps[1].simulatorUnits);
+    }
+    for (const char *mode : { "funded-prod", "funded-preprod", "manual-devbox", "manual-test", "1", "0" })
+    {
+        CHECK(!gw(with(scoped, { { "GATEWAY_ALLOW_TREASURY_LANE", mode } })).ok());
+    }
+    for (const char *cap : { "0:5", "1:BTC:1", "1:BTC:1:1", "0:USD:0:0:0", "64:USD:0:1:0", "0:BTC:0:-1:2",
+            "0:btc:0:1:0", "1:BTC:0:1:2,1:USD:0:1:2", "0:BTC:0:1:0,1:BTC:1:0:0", "1:BTC:0:0:0.000000001",
+            "1:BTC:0:1:0:0", "0:USD:0:92233720368.54775808:0", "1:ETH:0:0:00", "1:ETH:1.0:0:0" })
     {
         CHECK_MSG(!gw(with(scoped, { { "GATEWAY_FAUCET_MAX_AMOUNT", cap } })).ok(), cap);
     }

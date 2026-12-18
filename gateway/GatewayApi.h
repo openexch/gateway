@@ -263,7 +263,14 @@ private:
     KeyedRateLimiter m_principalBuckets; // per principal: every core-backed route (GATEWAY_PRINCIPAL_RATE + _BURST)
     KeyedRateLimiter m_faucetBuckets;    // per principal: deposit and withdraw (GATEWAY_FAUCET_RATE, GATEWAY_FAUCET_BURST)
     KeyedRateLimiter m_edgeBuckets;      // per source: GET /ready/edge (GATEWAY_EDGE_READY_SOURCE_RATE, _BURST)
-    std::vector<std::pair<std::int32_t, std::int64_t>> m_faucetCaps; // assetId -> cap in units
+    struct DemoAmounts
+    {
+        std::int32_t assetId;
+        std::int64_t manual;
+        std::int64_t registration;
+        std::int64_t simulator;
+    };
+    std::vector<DemoAmounts> m_faucetCaps;
     struct CacheEntry
     {
         std::int64_t atMs = 0;
