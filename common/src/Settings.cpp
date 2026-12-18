@@ -842,12 +842,12 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
     const bool credentialGiven = r.isSet("GATEWAY_TREASURY_CREDENTIAL");
     if (credentialGiven && !g.allowTreasuryLane)
     {
-        r.problem("GATEWAY_TREASURY_CREDENTIAL is set without GATEWAY_ALLOW_TREASURY_LANE=1: a TREASURY key can credit "
+        r.problem("GATEWAY_TREASURY_CREDENTIAL is set without an enabled GATEWAY_ALLOW_TREASURY_LANE mode: a TREASURY key can credit "
             "and debit any user; the lane is on only with both");
     }
     if (g.allowTreasuryLane && !credentialGiven)
     {
-        r.problem("GATEWAY_ALLOW_TREASURY_LANE=1 needs GATEWAY_TREASURY_CREDENTIAL (keyId:TREASURY:secretHex)");
+        r.problem("an enabled GATEWAY_ALLOW_TREASURY_LANE needs GATEWAY_TREASURY_CREDENTIAL (keyId:TREASURY:secretHex)");
     }
     g.maxInflight = r.positive("GATEWAY_MAX_INFLIGHT", g.maxInflight);
     g.requestTimeoutMs = r.positive("GATEWAY_REQUEST_TIMEOUT_MS", g.requestTimeoutMs);
@@ -990,7 +990,7 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
         r.problem("GATEWAY_HISTORY_LIMIT_DEFAULT (" + std::to_string(g.historyLimitDefault) +
             ") must not exceed GATEWAY_HISTORY_LIMIT_MAX (" + std::to_string(g.historyLimitMax) + ")");
     }
-    if (const auto caps = r.optionalString("GATEWAY_FAUCET_MAX_AMOUNT", "a list of assetId:amount"))
+    if (const auto caps = r.optionalString("GATEWAY_FAUCET_MAX_AMOUNT", g.manualDemoTransfers ? "a list of assetId:CODE:amount" : "a list of assetId:amount"))
     {
         const auto items = splitList(*caps);
         std::set<std::int64_t> seen;
@@ -1029,6 +1029,11 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
                 if (std::string::npos == colon || !assetOk || cap.assetId > 2147483647 ||
                     !isDecimalAmount(item.substr(last + 1)))
                 {
+                    if (g.manualDemoTransfers)
+                    {
+                        r.problem("GATEWAY_FAUCET_MAX_AMOUNT requires assetId:CODE:amount for manual demo transfers");
+                        continue;
+                    }
                     r.problem("GATEWAY_FAUCET_MAX_AMOUNT: '" + item + "' is not assetId:amount (an asset id from 0 to "
                         "2147483647 and a positive decimal amount, at most 8 fraction digits)");
                     continue;
@@ -1054,7 +1059,7 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
     }
     else if (g.allowTreasuryLane)
     {
-        r.problem("GATEWAY_ALLOW_TREASURY_LANE=1 needs GATEWAY_FAUCET_MAX_AMOUNT (the lane's caps live in this process)");
+        r.problem("an enabled GATEWAY_ALLOW_TREASURY_LANE needs GATEWAY_FAUCET_MAX_AMOUNT (the lane's caps live in this process)");
     }
     g.faucetRate = r.rate("GATEWAY_FAUCET_RATE", "1/s");
     g.faucetBurst = r.positive("GATEWAY_FAUCET_BURST", std::max<std::int64_t>(1, g.faucetRate.count));

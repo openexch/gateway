@@ -512,12 +512,12 @@ TEST(treasury_lane_needs_flag_credential_and_caps_together)
 {
     const std::string cred = "9:TREASURY:" + SECRET_HEX;
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_TREASURY_CREDENTIAL", cred } })), "GATEWAY_TREASURY_CREDENTIAL",
-        "without GATEWAY_ALLOW_TREASURY_LANE=1");
+        "without an enabled GATEWAY_ALLOW_TREASURY_LANE mode");
     const auto flagOnly = gw(with(gatewayEnv(), { { "GATEWAY_ALLOW_TREASURY_LANE", "1" },
         { "GATEWAY_FAUCET_MAX_AMOUNT", "1:1000" } }));
-    onlyProblem(flagOnly, "GATEWAY_ALLOW_TREASURY_LANE=1 needs GATEWAY_TREASURY_CREDENTIAL");
+    onlyProblem(flagOnly, "an enabled GATEWAY_ALLOW_TREASURY_LANE needs GATEWAY_TREASURY_CREDENTIAL");
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_ALLOW_TREASURY_LANE", "1" }, { "GATEWAY_TREASURY_CREDENTIAL", cred } })),
-        "GATEWAY_ALLOW_TREASURY_LANE=1 needs GATEWAY_FAUCET_MAX_AMOUNT");
+        "an enabled GATEWAY_ALLOW_TREASURY_LANE needs GATEWAY_FAUCET_MAX_AMOUNT");
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_ALLOW_TREASURY_LANE", "1" },
                     { "GATEWAY_TREASURY_CREDENTIAL", "9:GATEWAY:" + SECRET_HEX }, { "GATEWAY_FAUCET_MAX_AMOUNT", "1:5" } })),
         "GATEWAY_TREASURY_CREDENTIAL", "needs TREASURY");

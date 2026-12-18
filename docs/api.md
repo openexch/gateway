@@ -175,8 +175,7 @@ Content-Type: application/json
 {"userId":"1007","username":"alice_01","token":"q3W0mB8x...43 chars...","funded":true}
 ```
 
-`funded` is `true` only when the treasury lane is on and every funding deposit was acknowledged (section 7). With the
-lane off it is always `false`.
+`funded` is `true` only in mode `1` when every registration deposit was acknowledged (section 7). Both manual modes and the default off mode always return `false`.
 
 Before the user row is written, the gateway asks the core whether the new userId already exists. If it does, nothing is
 written or funded and the answer is 503 `IDENTITY_STORE_INCONSISTENT` with `Retry-After: 60`.
@@ -651,7 +650,7 @@ other 400 and 503 of this section applies; a method other than GET is 405.
 
 #### GET /api/v2/balances
 
-Every asset in the core config, zero balances included, read from the core.
+Every asset in the core config, zero balances included, read from the core. The optional decimal string `demoTransferMax` gives the per-transfer limit for this asset when demo deposits and withdrawals are available (section 7).
 
 ```json
 {"asOf":{"logPosition":51234816},
@@ -916,9 +915,8 @@ Rates are written `<n>/s` or `<n>/min`.
 
 ## 7. Treasury lane (demo faucet)
 
-Deposit and withdraw exist for demos that hand out play money. The lane is **off by default**. It is on only when both
-`GATEWAY_TREASURY_CREDENTIAL` is set and a supported enabled mode are set, and then `GATEWAY_FAUCET_MAX_AMOUNT` is
-required; any other combination stops the process at boot. `/health` shows `"treasuryLane":"on"` or `"off"`.
+Deposit and withdraw exist for demos that hand out play money. The lane is **off by default**. Enabling it requires an explicit mode,
+`GATEWAY_TREASURY_CREDENTIAL` and `GATEWAY_FAUCET_MAX_AMOUNT`. A missing credential or limit prevents startup. `/health` shows `"treasuryLane":"on"` or `"off"`.
 
 A treasury credential can credit and debit any user for any amount. The caps below live in the gateway process, so
 they guard against bugs, not against whoever controls that process. Production deployments keep the lane off.
@@ -927,7 +925,7 @@ With the lane off both routes answer 404 FEATURE_DISABLED and registration funds
 
 The manual-demo-balances capability supports GATEWAY_ALLOW_TREASURY_LANE values manual-devbox and manual-test.
 These modes require GATEWAY_ENVIRONMENT_ID, the treasury credential and at least one cap. Registration always
-starts at zero. Manual caps use assetId:CODE:amount, e.g. 0:BTC:0.01,4:USD:100. Both the number and the code must
+starts at zero. Manual caps use `assetId:CODE:amount`, e.g. `0:BTC:0.01,4:USD:100`. Use canonical decimals without redundant zeros, up to eight fractional digits. Both the number and the code must
 match the current asset. The authenticated balances response includes a decimal string demoTransferMax only for
 assets that support transfers. Clients should hide transfers if it is absent. The operator must restrict manual
 modes to development and test deployments. Older builds reject these modes at startup.
@@ -958,7 +956,7 @@ Content-Type: application/json
 | 400 | `VALIDATION` | `invalid field` | `field 'assetId' ...` (0 to 2147483647), `field 'amount' must be above zero` |
 | 400 | `VALIDATION` | `unknown asset` | `assetId N is not in the core's asset list (/api/v2/markets)` |
 | 400 | `MISSING_IDEMPOTENCY_KEY` | | |
-| 404 | `FEATURE_DISABLED` | `the treasury lane is off` | |
+| 404 | `FEATURE_DISABLED` | `Demo deposits and withdrawals are disabled.` or `Demo transfers are unavailable for this asset.` | |
 | 409 | `CONFLICT` | `conflict` | reason `REQUEST_ID_MISMATCH` |
 | 422 | `REJECTED` | `above the faucet cap` | `at most <cap> of asset N per request`, or `asset N has no GATEWAY_FAUCET_MAX_AMOUNT entry` |
 | 422 | `REJECTED` | `rejected by the core` | reason `INSUFFICIENT_FUNDS` (withdraw), `INVALID_AMOUNT`, `BALANCE_OVERFLOW` |

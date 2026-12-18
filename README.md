@@ -252,7 +252,12 @@ MOVEMENTS_UNAVAILABLE; no other database stands in for it. Display only: nothing
   (`Retry-After` from `GATEWAY_HISTORY_RETRY_AFTER_MS`, 60000); the cause is in `gateway_history_reads_total`. A
   connection the server dropped is retried once on a fresh connection.
 
-Treasury lane (demo only): `GATEWAY_TREASURY_CREDENTIAL` plus `GATEWAY_ALLOW_TREASURY_LANE=1` plus
+Use demo balances only in development or test environments. The default is off. Set
+`GATEWAY_ALLOW_TREASURY_LANE` to `manual-devbox` or `manual-test` to keep registration balances at zero.
+These modes require an environment ID, a treasury credential and explicit `assetId:CODE:amount` limits.
+See [Demo transfers](docs/api.md#7-treasury-lane-demo-faucet).
+
+Legacy demo with automatic registration deposits requires `GATEWAY_TREASURY_CREDENTIAL` plus `GATEWAY_ALLOW_TREASURY_LANE=1` plus
 `GATEWAY_FAUCET_MAX_AMOUNT` (`assetId:amount,...`; an amount above 92233720368.54775807 stops the process at boot), rate limited by `GATEWAY_FAUCET_RATE` with burst `GATEWAY_FAUCET_BURST` (default: one period's count). A deposit or withdraw
 retried after a 504 also takes a faucet token. A TREASURY key can credit any user; the caps in the gateway only
 guard against bugs. Registration funding re-sends a deposit whose outcome is unknown only when the core's
