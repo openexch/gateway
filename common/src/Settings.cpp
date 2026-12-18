@@ -830,14 +830,16 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
     parseCommon(r, Role::GATEWAY, probe, g.common);
 
     credentialSetting(r, "GATEWAY_TREASURY_CREDENTIAL", cl::SessionClass::TREASURY, false, g.treasuryCredentials);
-    // A binary that knows only the 0/1 switch must reject a manual mode.
-    // Falling back to 1 would also credit each newly registered account.
-    const int lane = r.choice("GATEWAY_ALLOW_TREASURY_LANE", { "0", "1", "manual-devbox", "manual-test" }, 0);
+    // Distinct names make older binaries refuse settings they cannot enforce.
+    // Legacy mode 1 grants the entire manual cap at registration.
+    const int lane = r.choice("GATEWAY_ALLOW_TREASURY_LANE",
+        { "0", "1", "manual-devbox", "manual-test", "funded-devbox", "funded-test" }, 0);
     g.manualDemoTransfers = lane == 2 || lane == 3;
-    g.allowTreasuryLane = lane == 1 || g.manualDemoTransfers;
-    if (g.manualDemoTransfers && g.common.environmentId.empty())
+    g.fundedDemo = lane == 4 || lane == 5;
+    g.allowTreasuryLane = lane == 1 || g.namedDemoAssets();
+    if (g.namedDemoAssets() && g.common.environmentId.empty())
     {
-        r.problem("manual demo balances require GATEWAY_ENVIRONMENT_ID");
+        r.problem("named demo balances require GATEWAY_ENVIRONMENT_ID");
     }
     const bool credentialGiven = r.isSet("GATEWAY_TREASURY_CREDENTIAL");
     if (credentialGiven && !g.allowTreasuryLane)
@@ -990,7 +992,9 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
         r.problem("GATEWAY_HISTORY_LIMIT_DEFAULT (" + std::to_string(g.historyLimitDefault) +
             ") must not exceed GATEWAY_HISTORY_LIMIT_MAX (" + std::to_string(g.historyLimitMax) + ")");
     }
-    if (const auto caps = r.optionalString("GATEWAY_FAUCET_MAX_AMOUNT", g.manualDemoTransfers ? "a list of assetId:CODE:amount" : "a list of assetId:amount"))
+    const char *capForm = g.fundedDemo ? "a list of assetId:CODE:manual:registration:simulator" :
+        (g.manualDemoTransfers ? "a list of assetId:CODE:amount" : "a list of assetId:amount");
+    if (const auto caps = r.optionalString("GATEWAY_FAUCET_MAX_AMOUNT", capForm))
     {
         const auto items = splitList(*caps);
         std::set<std::int64_t> seen;
@@ -1009,12 +1013,12 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
                 const std::string assetText = std::string::npos == colon ? std::string() : item.substr(0, colon);
                 const bool assetOk = "0" == assetText || parsePositiveDecimal(assetText, cap.assetId);
                 std::size_t last = colon;
-                if (g.manualDemoTransfers)
+                if (g.namedDemoAssets())
                 {
-                    last = item.rfind(':');
-                    if (last == colon || !assetOk || assetText != std::to_string(cap.assetId) || cap.assetId >= 64)
+                    last = item.find(':', colon + 1);
+                    if (last == std::string::npos || !assetOk || assetText != std::to_string(cap.assetId) || cap.assetId >= 64)
                     {
-                        r.problem("manual demo caps require assetId:CODE:amount, with assetId in 0..63");
+                        r.problem("demo caps require a named asset with assetId in 0..63");
                         continue;
                     }
                     cap.code = item.substr(colon + 1, last - colon - 1);
@@ -1022,9 +1026,39 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
                         cap.code.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos ||
                         !codes.insert(cap.code).second)
                     {
-                        r.problem("manual demo caps require unique asset codes of 1..8 uppercase letters or digits");
+                        r.problem("demo caps require unique asset codes of 1..8 uppercase letters or digits");
                         continue;
                     }
+                }
+                if (g.fundedDemo)
+                {
+                    const auto signup = item.find(':', last + 1);
+                    const auto bot = signup == std::string::npos ? std::string::npos : item.find(':', signup + 1);
+                    if (bot == std::string::npos)
+                    {
+                        r.problem("funded demo mode requires assetId:CODE:manual:registration:simulator");
+                        continue;
+                    }
+                    const auto amount = [](const std::string &s) -> std::int64_t {
+                        if (s == "0")
+                        {
+                            return 0;
+                        }
+                        const auto units = rest::parseMoney(s);
+                        return units && *units > 0 && rest::formatMoney(*units) == s ? *units : -1;
+                    };
+                    cap.amount = item.substr(last + 1, signup - last - 1);
+                    const auto manual = amount(cap.amount);
+                    cap.registrationUnits = amount(item.substr(signup + 1, bot - signup - 1));
+                    cap.simulatorUnits = amount(item.substr(bot + 1));
+                    if (manual < 0 || cap.registrationUnits < 0 || cap.simulatorUnits < 0 ||
+                        (!manual && !cap.registrationUnits && !cap.simulatorUnits) || !seen.insert(cap.assetId).second)
+                    {
+                        r.problem("funded demo mode needs distinct assets with canonical nonnegative amounts and at least one positive amount per asset");
+                        continue;
+                    }
+                    g.faucetMaxAmount.push_back(cap);
+                    continue;
                 }
                 if (std::string::npos == colon || !assetOk || cap.assetId > 2147483647 ||
                     !isDecimalAmount(item.substr(last + 1)))
@@ -1094,7 +1128,7 @@ const std::vector<std::string> &gatewayFeatures()
     // "ready-edge-environment": its answer names <P>_ENVIRONMENT_ID, and the
     // gateway's goes through the request counters and a per-source budget.
     // "market-catalog-v1": the build accepts configured markets and their asset table.
-    static const std::vector<std::string> features{ "manual-demo-balances", "market-catalog-v1", "ready-edge", "ready-edge-environment" };
+    static const std::vector<std::string> features{ "funded-demo-balances", "manual-demo-balances", "market-catalog-v1", "ready-edge", "ready-edge-environment" };
     return features;
 }
 

@@ -99,7 +99,7 @@ namespace {
 // A stale asset number must not authorize a different asset after a reset.
 bool matchesAsset(const GatewaySettings &settings, std::int64_t id, const std::string &code)
 {
-    return !settings.manualDemoTransfers || std::any_of(settings.faucetMaxAmount.begin(),
+    return !settings.namedDemoAssets() || std::any_of(settings.faucetMaxAmount.begin(),
         settings.faucetMaxAmount.end(), [&](const FaucetCap &cap) {
             return cap.assetId == id && !cap.code.empty() && cap.code == code;
         });
@@ -1680,10 +1680,10 @@ void GatewayApi::balances(const Ex &ex)
                 if (m_deps.askTreasury && code != codes.end() && matchesAsset(m_s, assetId, code->second))
                 {
                     const auto cap = std::find_if(m_faucetCaps.begin(), m_faucetCaps.end(),
-                        [id = assetId](const auto &c) { return c.first == id; });
-                    if (cap != m_faucetCaps.end())
+                        [id = assetId](const auto &c) { return c.assetId == id; });
+                    if (cap != m_faucetCaps.end() && cap->manual > 0)
                     {
-                        out += ",\"demoTransferMax\":" + moneyJson(cap->second);
+                        out += ",\"demoTransferMax\":" + moneyJson(cap->manual);
                     }
                 }
                 out += "}";
@@ -1760,7 +1760,7 @@ void GatewayApi::moneyCommand(const Ex &ex, bool isDeposit)
         return;
     }
 #endif
-    if (m_s.manualDemoTransfers && !std::any_of(config->assets.begin(), config->assets.end(),
+    if (m_s.namedDemoAssets() && !std::any_of(config->assets.begin(), config->assets.end(),
             [&](const wire::AssetConfig &a) {
                 return a.assetId == assetId && matchesAsset(m_s, assetId, rest::fixedText(a.code.data(), a.code.size()));
             }))
@@ -1769,15 +1769,15 @@ void GatewayApi::moneyCommand(const Ex &ex, bool isDeposit)
         return;
     }
     const auto cap = std::find_if(m_faucetCaps.begin(), m_faucetCaps.end(),
-        [assetId](const auto &c) { return c.first == assetId; });
-    if (cap == m_faucetCaps.end() || amount > cap->second)
+        [assetId](const auto &c) { return c.assetId == assetId; });
+    if (cap == m_faucetCaps.end() || (!m_s.fundedDemo && amount > cap->manual))
     {
         api::ErrorSpec s;
         s.status = 422;
         s.code = api::code::REJECTED;
         s.text = "above the faucet cap";
         s.detail = cap == m_faucetCaps.end() ? "asset " + std::to_string(assetId) + " has no GATEWAY_FAUCET_MAX_AMOUNT entry"
-            : "at most " + rest::formatMoney(cap->second) + " of asset " + std::to_string(assetId) + " per request";
+            : "at most " + rest::formatMoney(cap->manual) + " of asset " + std::to_string(assetId) + " per request";
         finish(ex, route, api::error(std::move(s)));
         return;
     }
@@ -1786,7 +1786,28 @@ void GatewayApi::moneyCommand(const Ex &ex, bool isDeposit)
     c.amount = amount;
     c.requestIdHigh = key.high;
     c.requestIdLow = key.low;
-    withPrincipal(ex, route, [this, ex, c, isDeposit, route](const Principal &p) mutable {
+    withPrincipal(ex, route, [this, ex, c, isDeposit, route, limits = *cap](const Principal &p) mutable {
+        if (m_s.fundedDemo || m_s.manualDemoTransfers)
+        {
+            // The simulator has dedicated API-key identities. Neither a
+            // bearer token nor a key for another user grants bot funding.
+            std::int64_t limit = p.mode == PrincipalMode::DEMO ? limits.manual : 0;
+            if (m_s.fundedDemo && isDeposit && p.mode == PrincipalMode::API_KEY &&
+                ((p.userId >= 900001 && p.userId <= 900050) || p.userId == 900999))
+            {
+                limit = limits.simulator;
+            }
+            if (limit <= 0)
+            {
+                finish(ex, route, api::error(404, api::code::FEATURE_DISABLED, "Demo transfers are unavailable for this asset."));
+                return;
+            }
+            if (c.amount > limit)
+            {
+                finish(ex, route, api::error(422, api::code::REJECTED, "above the faucet cap"));
+                return;
+            }
+        }
         if (!takePrincipal(ex, route, p.userId, 1))
         {
             return;
@@ -1829,27 +1850,34 @@ void GatewayApi::moneyCommand(const Ex &ex, bool isDeposit)
     });
 }
 
-// Register funding: one deposit per capped asset the config lists, each its cap, with the derived requestId; `done`
-// gets true when every one was acked (a duplicate ack included).
+// Registration uses only the configured starting amounts on a managed
+// demo. The legacy sample uses its per-transfer limits as before.
 void GatewayApi::fundRegistration(std::int64_t userId, std::function<void(bool)> done)
 {
     const auto config = m_deps.config();
     std::vector<std::pair<std::int32_t, std::int64_t>> plan;
-    bool complete = !m_faucetCaps.empty();
-    for (const auto &[assetId, amount] : m_faucetCaps)
+    bool complete = true;
+    for (const auto &cap : m_faucetCaps)
     {
+        if (cap.registration <= 0)
+        {
+            continue;
+        }
+        const auto assetId = cap.assetId;
         const bool listed = config && std::any_of(config->assets.begin(), config->assets.end(),
-            [assetId = assetId](const wire::AssetConfig &a) { return a.assetId == assetId; });
+            [this, assetId](const wire::AssetConfig &a) {
+                return a.assetId == assetId && matchesAsset(m_s, assetId, rest::fixedText(a.code.data(), a.code.size()));
+            });
         if (listed)
         {
-            plan.emplace_back(assetId, amount);
+            plan.emplace_back(assetId, cap.registration);
         }
         else
         {
             complete = false; // never sent: the core would drop it unanswered
         }
     }
-    if (plan.empty())
+    if (plan.empty() || (m_s.fundedDemo && !complete))
     {
         done(false);
         return;
