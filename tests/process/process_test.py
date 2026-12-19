@@ -472,7 +472,7 @@ def case_external_driver_killed(ctx, role):
     env = ctx.env(role, "external", aeron_dir=driver_dir)
     proc = ctx.start([ctx.binary("oe-gateway" if role == "gateway" else "oe-stream")], env, f"driver-killed-{role}.log")
     check(wait_for_line(proc, "Aeron client connected", 20), f"did not connect:\n{text_of(proc)}")
-    check(http(admin_port(env), "/health")[0] == 200, "/health before the kill")
+    wait_healthy(proc, admin_port(env), "before the driver kill")
     killed = time.monotonic()
     driver.send_signal(signal.SIGKILL)
     code = wait_exit(proc, 20)

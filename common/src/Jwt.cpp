@@ -190,6 +190,7 @@ Result verifyHs256(std::string_view token, std::string_view secret, std::int64_t
     }
     r.verdict = Verdict::OK;
     r.userId = static_cast<std::int64_t>(value);
+    r.expiresAtSeconds = *expAt;
     return r;
 }
 

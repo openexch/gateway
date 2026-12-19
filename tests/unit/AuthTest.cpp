@@ -84,6 +84,13 @@ AuthResult resolveNow(Authenticator &a, std::optional<std::string> authorization
     return w.get();
 }
 
+AuthResult revalidateNow(Authenticator &a, Principal principal)
+{
+    Waiter w;
+    a.revalidateDemo(std::move(principal), w.done());
+    return w.get();
+}
+
 std::string jwtFor(const std::string &sub, std::int64_t exp, const std::string &secret = JWT_SECRET,
     const std::string &header = R"({"alg":"HS256","typ":"JWT"})")
 {
@@ -167,8 +174,9 @@ TEST(jwt_verdicts)
 {
     const std::int64_t now = 1'800'000'000;
     const std::string H = R"({"alg":"HS256","typ":"JWT"})";
-    CHECK(jwt::verifyHs256(jwtFor("1001", now + 60), JWT_SECRET, now).verdict == jwt::Verdict::OK);
-    CHECK(jwt::verifyHs256(jwtFor("1001", now + 60), JWT_SECRET, now).userId == 1001);
+    const jwt::Result valid = jwt::verifyHs256(jwtFor("1001", now + 60), JWT_SECRET, now);
+    CHECK(valid.verdict == jwt::Verdict::OK && valid.userId == 1001);
+    CHECK(valid.expiresAtSeconds == static_cast<double>(now + 60));
     CHECK(jwt::verifyHs256(jwtFor("1001", now), JWT_SECRET, now).verdict == jwt::Verdict::EXPIRED);
     CHECK(jwt::verifyHs256(jwtFor("1001", now - 1), JWT_SECRET, now).verdict == jwt::Verdict::EXPIRED);
     CHECK(jwt::verifyHs256(jwtFor("1001", now + 60, "another-test-secret-0123456789abcdef"), JWT_SECRET, now).verdict ==
@@ -500,6 +508,7 @@ TEST(auth_modes_alone_and_combined)
         if (AuthOutcome::OK == token.outcome)
         {
             CHECK(1001 == token.principal.userId && PrincipalMode::JWT == token.principal.mode);
+            CHECK(token.principal.expiresAtSeconds == static_cast<double>(now + 60));
         }
         if (AuthOutcome::OK == dev.outcome)
         {
@@ -578,6 +587,33 @@ TEST(auth_demo_cache_stale_and_store_down)
     jwtOnly.modes = auth_mode::JWT;
     Authenticator b(jwtOnly, material(), &store, &pool);
     CHECK(AuthOutcome::UNAUTHORIZED == resolveNow(b, "Bearer " + token, std::nullopt).outcome);
+    pool.stop(2000);
+}
+
+TEST(auth_established_demo_revalidation_is_fresh_and_fail_closed)
+{
+    MemoryStore store;
+    WorkPool pool("t-pg", 1, 4);
+    pool.start();
+    AuthenticatorSettings s;
+    s.modes = auth_mode::DEMO;
+    Authenticator a(s, AuthMaterial{}, &store, &pool);
+    const std::string token = newDemoToken();
+    const std::string hash(crypto::view(crypto::sha256(token)));
+    store.users[100001] = StoredUser{ 100001, "alice", "pbkdf2$x", hash };
+
+    const AuthResult initial = resolveNow(a, "Bearer " + token, std::nullopt);
+    CHECK(AuthOutcome::OK == initial.outcome);
+    AuthResult checked = revalidateNow(a, initial.principal);
+    CHECK(AuthOutcome::OK == checked.outcome && checked.principal.userId == initial.principal.userId);
+
+    store.down = true;
+    checked = revalidateNow(a, initial.principal);
+    CHECK_MSG(AuthOutcome::UNAVAILABLE == checked.outcome, "a warm cache bypassed fail-closed revalidation");
+    store.down = false;
+    store.users[100001].tokenHash.reset();
+    checked = revalidateNow(a, initial.principal);
+    CHECK_MSG(AuthOutcome::UNAUTHORIZED == checked.outcome, "a revoked established token remained valid");
     pool.stop(2000);
 }
 

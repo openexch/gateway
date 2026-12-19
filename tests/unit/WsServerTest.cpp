@@ -1,6 +1,7 @@
 // T0 rows of oe-stream's WebSocket edge, the binding: the three credential paths, never a query parameter, one
-// credential per connection, the first-frame timeout, a userId in a client frame closes 4003, and no frame of another
-// user reaches a connection; the anonymous engine-only connection: its handshake, its refusals, its cap and counters. The real WsServer on a loopback port, dev principals, and a duty thread driving StreamCore
+// credential per connection, the first-frame timeout, established-credential lifetime, a userId in a client frame
+// closes 4003, and no frame of another user reaches a connection; the anonymous engine-only connection: its handshake,
+// its refusals, its cap and counters. The real WsServer runs on a loopback port, with a duty thread driving StreamCore
 // over the model core of StreamRig.h.
 
 #include <sys/socket.h>
@@ -23,6 +24,8 @@
 #include "MemoryStore.h"
 #include "StreamRig.h"
 #include "WsServer.h"
+#include "gateway/common/Crypto.h"
+#include "gateway/common/Jwt.h"
 #include "gateway/common/WorkPool.h"
 
 using namespace gwtest::stream_rig;
@@ -37,6 +40,7 @@ using openexchange::gateway::AuthenticatorSettings;
 using openexchange::gateway::Rate;
 using openexchange::gateway::WorkPool;
 using openexchange::gateway::newDemoToken;
+using gwtest::MemoryStore;
 namespace auth_mode = openexchange::gateway::auth_mode;
 
 namespace {
@@ -321,6 +325,77 @@ TEST(ws_listener_refuses_non_loopback_plaintext)
     st::WsServer server(settings, auth, ring);
     std::string error;
     CHECK_MSG(!server.bind(error) && std::string::npos != error.find("loopback"), error);
+}
+
+TEST(ws_established_jwt_closes_at_expiry)
+{
+    const std::string secret = "test-only-stream-secret-0123456789";
+    AuthMaterial material;
+    material.jwtSecret = secret;
+    AuthenticatorSettings authSettings;
+    authSettings.modes = auth_mode::JWT;
+    Authenticator auth(authSettings, std::move(material), nullptr, nullptr);
+    st::CommandRing ring(8);
+    st::WsServerSettings settings;
+    settings.host = "127.0.0.1";
+    settings.port = 0;
+    settings.authTimeoutMs = 400;
+    settings.pingMs = 60'000;
+    settings.idleMs = 10'000;
+    st::WsServer server(settings, auth, ring);
+    std::string error;
+    CHECK_MSG(server.bind(error), error);
+    server.start();
+
+    const std::int64_t expires = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count() + 3;
+    const std::string token = openexchange::gateway::jwt::signHs256(R"({"alg":"HS256","typ":"JWT"})",
+        R"({"sub":"601","exp":)" + std::to_string(expires) + "}", secret);
+    WsClient client;
+    CHECK_MSG(client.connect(server.boundPort(), { { "Authorization", "Bearer " + token } }),
+        "a currently valid JWT was refused");
+    timeval tv{ 5, 0 };
+    setsockopt(client.ws.next_layer().native_handle(), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    CHECK(!client.next().has_value());
+    CHECK_MSG(1008 == client.closeCode, "the established JWT connection survived exp");
+    server.stop(2000);
+}
+
+TEST(ws_established_demo_closes_after_revocation)
+{
+    MemoryStore store;
+    WorkPool pool("t-st-pg", 1, 8);
+    pool.start();
+    const std::string token = openexchange::gateway::newDemoToken();
+    const std::string hash(openexchange::gateway::crypto::view(openexchange::gateway::crypto::sha256(token)));
+    store.users[602] = openexchange::gateway::StoredUser{ 602, "stream-user", "pbkdf2$x", hash };
+    AuthenticatorSettings authSettings;
+    authSettings.modes = auth_mode::DEMO;
+    Authenticator auth(authSettings, AuthMaterial{}, &store, &pool);
+    st::CommandRing ring(8);
+    st::WsServerSettings settings;
+    settings.host = "127.0.0.1";
+    settings.port = 0;
+    settings.authTimeoutMs = 400;
+    settings.demoRevalidateMs = 100;
+    settings.pingMs = 60'000;
+    settings.idleMs = 5000;
+    st::WsServer server(settings, auth, ring);
+    std::string error;
+    CHECK_MSG(server.bind(error), error);
+    server.start();
+
+    WsClient client;
+    CHECK_MSG(client.connect(server.boundPort(), { { "Authorization", "Bearer " + token } }),
+        "a current demo token was refused");
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        store.users[602].tokenHash.reset();
+    }
+    CHECK(!client.next().has_value());
+    CHECK_MSG(1008 == client.closeCode, "the established demo connection survived token revocation");
+    server.stop(2000);
+    pool.stop(2000);
 }
 
 }

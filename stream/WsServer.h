@@ -63,9 +63,12 @@
 // connection through the st-wake thread (an atomic notify, no lock and no syscall that can block on the duty thread);
 // st-wake posts the write to the strand.
 //
-// Liveness: a ping every STREAM_WS_PING_MS while the connection is not writing; a connection that sent nothing (no frame,
-// no pong) for STREAM_WS_IDLE_MS is closed 1001. A close the duty thread asks for (4001 at the queue bound) is sent after
-// the write in progress; a peer that does not let that write finish within STREAM_WS_IDLE_MS loses its socket.
+// Authority and liveness: a JWT connection closes at exp, and a demo connection pauses delivery while its token is
+// rechecked against the users store every GATEWAY_TOKEN_CACHE_TTL_MS. Revocation, rotation, or a store failure closes
+// the connection. A ping is sent every STREAM_WS_PING_MS while the connection is not writing; a connection that sent
+// nothing (no frame, no pong) for STREAM_WS_IDLE_MS is closed 1001. A close the duty thread asks for (4001 at the queue
+// bound) is sent after the write in progress; a peer that does not let that write finish within STREAM_WS_IDLE_MS loses
+// its socket.
 
 namespace openexchange { namespace gateway { namespace stream {
 
@@ -113,6 +116,7 @@ struct WsServerSettings
     std::int64_t anonOpsPerSecond = 1;
     std::int64_t anonOpsBurst = 4;
     std::int64_t authTimeoutMs = 5000;
+    std::int64_t demoRevalidateMs = 5000; // normally GATEWAY_TOKEN_CACHE_TTL_MS
     std::int64_t pingMs = 15'000;
     std::int64_t idleMs = 60'000;
     std::int64_t maxMessageBytes = 65'536;

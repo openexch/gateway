@@ -41,6 +41,11 @@ std::int64_t monoNs()
         .count();
 }
 
+double epochSeconds()
+{
+    return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
 std::size_t closeSlot(std::uint16_t code)
 {
     for (std::size_t i = 0; i < COUNTED_CLOSE_CODES.size(); ++i)
@@ -501,7 +506,7 @@ private:
                             return;
                     }
                 }
-                if (!self->admitUser(result.principal.userId))
+                if (!self->admitPrincipal(std::move(result.principal)))
                 {
                     self->httpError(429, api::code::RATE_LIMITED, "too many connections",
                         "this user has reached STREAM_USER_MAX_CONNECTIONS");
@@ -618,14 +623,19 @@ private:
 
     // ---------------------------------------------------------------- after the upgrade
 
-    bool admitUser(std::int64_t userId)
+    bool admitPrincipal(Principal principal)
     {
-        if (!m_impl.reserveUser(userId))
+        if (!m_impl.reserveUser(principal.userId))
         {
             m_impl.counters.userRefusedCapacity.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
-        m_userId = userId;
+        m_userId = principal.userId;
+        m_principal = std::move(principal);
+        if (PrincipalMode::DEMO == m_principal->mode)
+        {
+            m_demoRevalidateAtNs = monoNs() + m_impl.settings.demoRevalidateMs * 1'000'000LL;
+        }
         m_userReserved = true;
         establishSource();
         return true;
@@ -946,7 +956,7 @@ private:
                     self->closeWith(later ? 1013 : 1008, later ? "AUTH_UNAVAILABLE" : "UNAUTHORIZED");
                     return;
                 }
-                if (!self->admitUser(result.principal.userId))
+                if (!self->admitPrincipal(std::move(result.principal)))
                 {
                     self->closeWith(1013, "USER_CAPACITY");
                     return;
@@ -992,9 +1002,80 @@ private:
 
     // ---------------------------------------------------------------- writes, in handover order
 
+    bool sameAuthority(const Principal &principal) const
+    {
+        return m_principal && principal.userId == m_principal->userId && principal.mode == m_principal->mode &&
+            (PrincipalMode::DEMO != principal.mode || principal.tokenHash == m_principal->tokenHash);
+    }
+
+    void beginDemoRevalidation()
+    {
+        if (m_revalidationPending || !m_principal || PrincipalMode::DEMO != m_principal->mode)
+        {
+            return;
+        }
+        m_revalidationPending = true;
+        m_impl.auth.revalidateDemo(*m_principal, [self = shared_from_this()](AuthResult result) {
+            net::post(self->m_ws.get_executor(), [self, result = std::move(result)]() mutable {
+                self->m_revalidationPending = false;
+                if (self->m_finished || self->m_closing)
+                {
+                    return;
+                }
+                if (AuthOutcome::OK != result.outcome || !self->sameAuthority(result.principal))
+                {
+                    self->m_impl.counters.authFailed.fetch_add(1, std::memory_order_relaxed);
+                    const bool later = AuthOutcome::UNAVAILABLE == result.outcome || AuthOutcome::BUSY == result.outcome;
+                    self->closeWith(later ? 1013 : 1008, later ? "AUTH_UNAVAILABLE" : "AUTH_REVOKED");
+                    return;
+                }
+                self->m_principal = std::move(result.principal);
+                self->m_demoRevalidateAtNs = monoNs() + self->m_impl.settings.demoRevalidateMs * 1'000'000LL;
+                if (!self->m_writing)
+                {
+                    self->writeNext();
+                }
+            });
+        });
+    }
+
+    bool authorityCurrent(std::int64_t nowNs)
+    {
+        if (!m_principal)
+        {
+            return true;
+        }
+        if (PrincipalMode::JWT == m_principal->mode)
+        {
+            if (!m_principal->expiresAtSeconds || epochSeconds() >= *m_principal->expiresAtSeconds)
+            {
+                closeWith(1008, "AUTH_EXPIRED");
+                return false;
+            }
+        }
+        else if (PrincipalMode::DEMO == m_principal->mode)
+        {
+            if (m_revalidationPending)
+            {
+                return false;
+            }
+            if (m_demoRevalidateAtNs >= 0 && nowNs >= m_demoRevalidateAtNs)
+            {
+                beginDemoRevalidation();
+                return false;
+            }
+        }
+        return true;
+    }
+
     void writeNext()
     {
         if (m_closing)
+        {
+            return;
+        }
+        m_writing = false;
+        if (!m_closeAfterWrite && !authorityCurrent(monoNs()))
         {
             return;
         }
@@ -1038,10 +1119,40 @@ private:
 
     void armTimer()
     {
-        // the timer's step: fine enough for the shortest of the three bounds it checks (a step, not a bound)
+        // Wake exactly at an authority deadline when it is nearer than the ordinary liveness step.
         const std::int64_t stepMs = std::max<std::int64_t>(1, std::min({ m_impl.settings.pingMs,
             m_impl.settings.authTimeoutMs, m_impl.settings.idleMs, std::int64_t{ 2000 } }) / 2);
-        m_timer.expires_after(std::chrono::milliseconds(stepMs));
+        net::steady_timer::duration delay = std::chrono::duration_cast<net::steady_timer::duration>(
+            std::chrono::milliseconds(stepMs));
+        if (!m_closing && !m_closeAfterWrite && m_principal)
+        {
+            if (PrincipalMode::JWT == m_principal->mode && m_principal->expiresAtSeconds)
+            {
+                const double left = *m_principal->expiresAtSeconds - epochSeconds();
+                if (left <= 0.0)
+                {
+                    delay = net::steady_timer::duration::zero();
+                }
+                else if (left * 1000.0 < static_cast<double>(stepMs))
+                {
+                    delay = std::chrono::duration_cast<net::steady_timer::duration>(std::chrono::duration<double>(left));
+                }
+            }
+            else if (PrincipalMode::DEMO == m_principal->mode && !m_revalidationPending &&
+                m_demoRevalidateAtNs >= 0)
+            {
+                const std::int64_t left = m_demoRevalidateAtNs - monoNs();
+                if (left <= 0)
+                {
+                    delay = net::steady_timer::duration::zero();
+                }
+                else if (left < stepMs * 1'000'000LL)
+                {
+                    delay = std::chrono::duration_cast<net::steady_timer::duration>(std::chrono::nanoseconds(left));
+                }
+            }
+        }
+        m_timer.expires_after(delay);
         m_timer.async_wait([self = shared_from_this()](beast::error_code ec) {
             if (!ec)
             {
@@ -1072,6 +1183,11 @@ private:
         {
             m_impl.counters.authFailed.fetch_add(1, std::memory_order_relaxed);
             closeWith(1008, "AUTH_TIMEOUT");
+            armTimer();
+            return;
+        }
+        if (!authorityCurrent(now))
+        {
             armTimer();
             return;
         }
@@ -1184,6 +1300,7 @@ private:
     std::string m_lookupSource;
     bool m_subprotocol = false;
     std::int64_t m_userId = 0;
+    std::optional<Principal> m_principal;
     std::int64_t m_frameUserId = 0;
     bool m_anonymous = false; // counted in anonConnections
     bool m_sourcePending = true;
@@ -1193,6 +1310,8 @@ private:
     bool m_opened = false;
     bool m_authPending = false;
     std::int64_t m_authDeadlineNs = -1;
+    std::int64_t m_demoRevalidateAtNs = -1;
+    bool m_revalidationPending = false;
     bool m_writing = false;
     bool m_pinging = false;
     bool m_closing = false;
