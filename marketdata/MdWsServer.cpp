@@ -430,7 +430,6 @@ private:
         m_outlet = std::make_shared<WsOutlet>(m_impl.settings.queueBytes, m_impl.counters);
         m_outlet->attach(shared_from_this());
         m_open = true;
-        m_impl.counters.connections.fetch_add(1, std::memory_order_relaxed);
         MdCommand open;
         open.kind = MdCommand::Kind::OPEN;
         open.connId = m_connId;

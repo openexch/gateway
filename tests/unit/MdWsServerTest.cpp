@@ -363,6 +363,7 @@ TEST(md_ws_prehandshake_admission)
         CHECK(overSource.connect(front.port()));
         CHECK(front.waitFor([&] { return overSource.peerClosed(); }, 3000));
         CHECK(1 == front.server.counters().sourceRefusedConnections.load());
+        CHECK(2 == front.server.counters().connections.load()); // upgrades retain their original accept slots
         beast::error_code ignored;
         first.ws.next_layer().close(ignored);
         CHECK(front.waitFor([&] { return 1 == front.server.counters().connections.load(); }, 3000));
