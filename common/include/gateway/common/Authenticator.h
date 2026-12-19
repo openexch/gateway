@@ -57,6 +57,7 @@ struct Principal
     PrincipalMode mode = PrincipalMode::DEMO;
     std::optional<std::string> username; // demo only
     std::string tokenHash;               // demo only: SHA-256 of the bearer token (32 bytes)
+    std::optional<double> expiresAtSeconds; // JWT only: the verified exp NumericDate
 };
 
 enum class AuthOutcome : std::uint8_t
@@ -132,6 +133,10 @@ public:
 
     // Calls `done` exactly once: at once for every mode but a demo lookup, from a store worker for that one.
     void resolve(const CredentialHeaders &headers, Done done);
+
+    // Rechecks an established demo principal against the users store without accepting a stale cache entry. Calls
+    // `done` from a store worker, or at once with BUSY when the bounded store queue cannot take the check.
+    void revalidateDemo(Principal principal, Done done);
 
     // Register and login: the new token is valid now. Logout and rotation: the old one is gone.
     void remember(const std::string &tokenHash, std::int64_t userId, const std::string &username);

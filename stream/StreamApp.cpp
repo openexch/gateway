@@ -256,6 +256,7 @@ public:
         ws.userMaxConnections = s.userMaxConnections;
         ws.anonMaxConnections = s.anonMaxConnections;
         ws.authTimeoutMs = s.wsAuthTimeoutMs;
+        ws.demoRevalidateMs = c.tokenCacheTtlMs;
         ws.pingMs = s.wsPingMs;
         ws.idleMs = s.wsIdleMs;
         ws.maxMessageBytes = s.wsMaxMessageBytes;
