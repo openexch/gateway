@@ -186,7 +186,8 @@ private:
 struct WsServer::Impl
 {
     Impl(WsServerSettings s, Authenticator &a, CommandRing &c) :
-        settings(std::move(s)), auth(a), commands(c), acceptor(net::make_strand(ioc)),
+        settings(std::move(s)), auth(a), commands(c), sources(settings.trustedProxies),
+        lookupBuckets(settings.tokenLookupRate, settings.tokenLookupBurst), acceptor(net::make_strand(ioc)),
         waker(static_cast<std::size_t>(settings.maxConnections) + 16)
     {
     }
@@ -284,6 +285,8 @@ struct WsServer::Impl
     WsServer::EdgeAnswer edge; // GET /ready/edge, set before start
     Authenticator &auth;
     CommandRing &commands;
+    SourceAddress sources;
+    KeyedRateLimiter lookupBuckets;
     net::io_context ioc;
     tcp::acceptor acceptor;
     Waker waker;
@@ -327,9 +330,9 @@ bool Waker::stop(std::int64_t boundMs)
 class WsConn : public std::enable_shared_from_this<WsConn>
 {
 public:
-    WsConn(tcp::socket socket, WsServer::Impl &impl, std::string source) :
+    WsConn(tcp::socket socket, WsServer::Impl &impl, net::ip::address peer, std::string source) :
         m_ws(std::move(socket)), m_impl(impl), m_timer(m_ws.get_executor()), m_id(impl.nextConnId.fetch_add(1)),
-        m_source(std::move(source))
+        m_peer(std::move(peer)), m_source(std::move(source))
     {
     }
 
@@ -421,6 +424,16 @@ private:
             httpError(426, api::code::VALIDATION, "a WebSocket upgrade is required", std::nullopt);
             return;
         }
+        std::vector<std::string_view> forwarded;
+        if (m_impl.sources.enabled())
+        {
+            for (auto range = m_request.equal_range(m_impl.settings.clientIpHeader); range.first != range.second;
+                 ++range.first)
+            {
+                forwarded.emplace_back(range.first->value().data(), range.first->value().size());
+            }
+        }
+        m_lookupSource = budgetKey(m_impl.sources.resolve(m_peer, forwarded), m_impl.settings.sourceV6PrefixBits);
         // the credential paths: subprotocol, header, or none (the first frame)
         int given = 0;
         if (auto it = m_request.find(http::field::sec_websocket_protocol); it != m_request.end())
@@ -510,6 +523,9 @@ private:
         {
             h.apiKey = std::string_view(m_apiKey);
         }
+        h.lookupBudget = [this] {
+            return m_impl.lookupBuckets.take(m_lookupSource, m_impl.auth.nowMs());
+        };
         m_impl.auth.resolve(h, std::move(done));
     }
 
@@ -1163,7 +1179,9 @@ private:
     std::shared_ptr<WsOutlet> m_outlet;
     std::string m_authorization;
     std::string m_apiKey;
+    net::ip::address m_peer;
     std::string m_source;
+    std::string m_lookupSource;
     bool m_subprotocol = false;
     std::int64_t m_userId = 0;
     std::int64_t m_frameUserId = 0;
@@ -1265,7 +1283,7 @@ void WsServer::Impl::accept()
                     socket.set_option(net::socket_base::send_buffer_size(static_cast<int>(
                         std::min<std::int64_t>(settings.sendBufferBytes, INT32_MAX))), ignored);
                 }
-                std::make_shared<WsConn>(std::move(socket), *this, source)->start();
+                std::make_shared<WsConn>(std::move(socket), *this, peer.address(), source)->start();
             }
         }
         accept();

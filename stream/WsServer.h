@@ -31,6 +31,11 @@
 // upgrade; a first-frame credential that fails closes 1008 (1013 when the users store cannot answer). The principal
 // decides the user: a "userId" key anywhere in any client frame closes the connection 4003.
 //
+// A demo bearer token the cache does not hold takes one STREAM_TOKEN_LOOKUP_RATE + _BURST token for its source before
+// the users store is asked. The source is the socket peer, or the right-most untrusted STREAM_CLIENT_IP_HEADER address
+// when the peer is in STREAM_TRUSTED_PROXIES; IPv6 sources share STREAM_SOURCE_IPV6_PREFIX. Header, subprotocol and
+// first-frame credentials all use the same budget. JWT, API-key, dev and cached demo credentials do not spend it.
+//
 // Admission is bounded inside STREAM_MAX_CONNECTIONS: at most STREAM_SOURCE_MAX_CONNECTIONS accepted sockets and
 // STREAM_SOURCE_MAX_PENDING pre-auth sockets from one TCP source (IPv6 addresses share STREAM_SOURCE_IPV6_PREFIX), and
 // at most STREAM_USER_MAX_CONNECTIONS authenticated sockets for one user. Each actor cap is below the global cap, so
@@ -94,6 +99,10 @@ struct WsServerSettings
     std::uint16_t port = 0;
     int ioThreads = 2;
     std::int64_t maxConnections = 2000;
+    Rate tokenLookupRate{ 60, 60'000, "60/min" };
+    std::int64_t tokenLookupBurst = 20;
+    std::vector<std::string> trustedProxies;
+    std::string clientIpHeader = "X-Forwarded-For";
     std::int64_t sourceMaxConnections = 64;
     std::int64_t sourceMaxPendingConnections = 8;
     int sourceV6PrefixBits = 64;

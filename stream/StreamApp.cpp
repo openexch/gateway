@@ -250,6 +250,10 @@ public:
         ws.port = c.publicBind.port;
         ws.ioThreads = static_cast<int>(c.ioThreads);
         ws.maxConnections = c.maxConnections;
+        ws.tokenLookupRate = s.tokenLookupRate;
+        ws.tokenLookupBurst = s.tokenLookupBurst;
+        ws.trustedProxies = s.trustedProxies;
+        ws.clientIpHeader = s.clientIpHeader;
         ws.sourceMaxConnections = s.sourceMaxConnections;
         ws.sourceMaxPendingConnections = s.sourceMaxPendingConnections;
         ws.sourceV6PrefixBits = static_cast<int>(s.sourceV6PrefixBits);
