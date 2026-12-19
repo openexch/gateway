@@ -17,9 +17,10 @@
 
 #include "StreamCore.h"
 
-// WsServer - oe-stream's public listener: WebSocket on Boost.Beast over one Asio reactor run by STREAM_IO_THREADS
-// threads (st-io-<n>). The I/O threads accept, authenticate, parse client frames and write; they never touch the
-// cluster session or any window or cache state (the duty thread's), and the duty thread never touches a socket.
+// WsServer - oe-stream's WebSocket backend on Boost.Beast over one Asio reactor run by STREAM_IO_THREADS threads
+// (st-io-<n>). It is plaintext and therefore binds loopback only, behind a same-host TLS terminator. The I/O threads
+// accept, authenticate, parse client frames and write; they never touch the cluster session or any window or cache
+// state (the duty thread's), and the duty thread never touches a socket.
 //
 // Path /ws/v2, nothing else; a query string is refused (400): a credential never comes from a URL. One credential, by
 // one of three paths:

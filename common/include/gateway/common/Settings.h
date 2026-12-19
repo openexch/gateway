@@ -35,7 +35,8 @@
 //                          64k..1g (optional k, m or g suffix, either case).
 //   CORE_AUTH_CREDENTIAL   required: keyId:GATEWAY:secretHex (a GATEWAY key; another class is refused).
 //   <P>_INSTANCE_ID        required: a positive int64; the registration identity and the embedded dir suffix.
-//   GATEWAY_HTTP_BIND / STREAM_WS_BIND, <P>_ADMIN_BIND   required host:port; the admin bind is an IPv4 address and
+//   GATEWAY_HTTP_BIND / STREAM_WS_BIND, <P>_ADMIN_BIND   required host:port; the plaintext public backend bind is a
+//                          loopback address for a same-host TLS terminator, and the admin bind is an IPv4 address and
 //                          never the public bind.
 //   <P>_IDLE               busy_spin | backoff | sleep, unset = backoff (cluster-tools IdleMode.h, one vocabulary for
 //                          the stack): the duty thread's idle policy and the embedded driver's agents. backoff = spin

@@ -36,7 +36,7 @@ std::map<std::string, std::string> gatewayEnv()
         { "GATEWAY_CORE_RESPONSE_CHANNEL", "aeron:udp?endpoint=10.0.0.9:0|term-length=4m|mtu=8192" },
         { "CORE_AUTH_CREDENTIAL", "7:GATEWAY:" + SECRET_HEX },
         { "GATEWAY_INSTANCE_ID", "1" },
-        { "GATEWAY_HTTP_BIND", "0.0.0.0:8080" },
+        { "GATEWAY_HTTP_BIND", "127.0.0.1:8080" },
         { "GATEWAY_ADMIN_BIND", "127.0.0.1:9180" },
         { "GATEWAY_AUTH_MODES", "api-key" },
         { "GATEWAY_API_KEYS_FILE", "/etc/oe/api-keys" },
@@ -53,7 +53,7 @@ std::map<std::string, std::string> streamEnv()
         { "STREAM_CORE_RESPONSE_CHANNEL", "aeron:udp?endpoint=10.0.0.9:0|term-length=4m|mtu=8192" },
         { "CORE_AUTH_CREDENTIAL", "8:GATEWAY:" + SECRET_HEX },
         { "STREAM_INSTANCE_ID", "2" },
-        { "STREAM_WS_BIND", "0.0.0.0:8081" },
+        { "STREAM_WS_BIND", "127.0.0.1:8081" },
         { "STREAM_ADMIN_BIND", "127.0.0.1:9181" },
         { "STREAM_AUTH_MODES", "api-key" },
         { "GATEWAY_API_KEYS_FILE", "/etc/oe/api-keys" },
@@ -610,16 +610,34 @@ TEST(binds_admin_is_ipv4_and_never_the_public_listener)
         "GATEWAY_ADMIN_BIND", "same listener");
     onlyProblem(st(with(streamEnv(), { { "STREAM_ADMIN_BIND", "0.0.0.0:8081" }, { "STREAM_WS_BIND", "[::1]:8081" } })),
         "STREAM_ADMIN_BIND", "same listener");
-    // other ports, or two distinct non-wildcard hosts, are two listeners
+    // other ports are two listeners
     const auto apart = gw(with(gatewayEnv(), { { "GATEWAY_ADMIN_BIND", "0.0.0.0:9180" }, { "GATEWAY_HTTP_BIND", "127.0.0.1:8080" } }));
     CHECK_MSG(apart.ok(), joined(apart.errors));
-    const auto hosts = gw(with(gatewayEnv(), { { "GATEWAY_ADMIN_BIND", "127.0.0.1:8080" }, { "GATEWAY_HTTP_BIND", "10.0.0.5:8080" } }));
-    CHECK_MSG(hosts.ok(), joined(hosts.errors));
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_ADMIN_BIND", "admin.local:9180" } })), "GATEWAY_ADMIN_BIND", "IPv4");
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_ADMIN_BIND", "127.0.0.1:70000" } })), "GATEWAY_ADMIN_BIND", "0..65535");
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_HTTP_BIND", "8080" } })), "GATEWAY_HTTP_BIND", "host:port");
-    const auto v6 = gw(with(gatewayEnv(), { { "GATEWAY_HTTP_BIND", "[::]:8080" } }));
-    CHECK_MSG(v6.ok(), joined(v6.errors));
+}
+
+TEST(public_plaintext_backends_are_loopback_only)
+{
+    for (const std::string bind : { "0.0.0.0:8080", "10.0.0.5:8080", "[::]:8080", "[2001:db8::1]:8080" })
+    {
+        onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_HTTP_BIND", bind } })), "GATEWAY_HTTP_BIND", "loopback");
+    }
+    for (const std::string bind : { "0.0.0.0:8081", "10.0.0.5:8081", "[::]:8081", "[2001:db8::1]:8081" })
+    {
+        onlyProblem(st(with(streamEnv(), { { "STREAM_WS_BIND", bind } })), "STREAM_WS_BIND", "loopback");
+    }
+    for (const std::string bind : { "localhost:8080", "127.0.0.2:8080", "[::1]:8080" })
+    {
+        const auto r = gw(with(gatewayEnv(), { { "GATEWAY_HTTP_BIND", bind } }));
+        CHECK_MSG(r.ok(), joined(r.errors));
+    }
+    for (const std::string bind : { "localhost:8081", "127.0.0.2:8081", "[::1]:8081" })
+    {
+        const auto r = st(with(streamEnv(), { { "STREAM_WS_BIND", bind } }));
+        CHECK_MSG(r.ok(), joined(r.errors));
+    }
 }
 
 TEST(set_but_empty_is_a_problem_not_the_default)
