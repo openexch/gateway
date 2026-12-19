@@ -307,6 +307,12 @@ bool HttpServer::bind(std::string &error)
         error = "'" + m_impl->settings.host + "' is not an IP address";
         return false;
     }
+    if (!address.is_loopback())
+    {
+        error = "refusing plaintext HTTP on non-loopback address '" + m_impl->settings.host +
+            "': use a loopback backend behind a same-host TLS terminator";
+        return false;
+    }
     const tcp::endpoint endpoint(address, m_impl->settings.port);
     m_impl->acceptor.open(endpoint.protocol(), ec);
     if (!ec)

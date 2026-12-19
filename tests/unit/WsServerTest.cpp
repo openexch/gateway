@@ -257,6 +257,17 @@ public:
 
 bool waitFor(const std::function<bool()> &done, int ms = 2000);
 
+TEST(ws_listener_refuses_non_loopback_plaintext)
+{
+    Authenticator auth(Edge::authSettings(), AuthMaterial{}, nullptr, nullptr);
+    st::CommandRing ring(8);
+    st::WsServerSettings settings;
+    settings.host = "0.0.0.0";
+    st::WsServer server(settings, auth, ring);
+    std::string error;
+    CHECK_MSG(!server.bind(error) && std::string::npos != error.find("loopback"), error);
+}
+
 }
 
 TEST(ws_first_frame_auth)

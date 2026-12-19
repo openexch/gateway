@@ -71,9 +71,9 @@ jobs:
       money_version: ${{ steps.r.outputs.money_version }}
       money_sha256: ${{ steps.r.outputs.money_sha256 }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # main's history: a dispatched ref must be on it
+          fetch-depth: 0 # main's history: every selected commit must be on it
 
       - name: Resolve the build
         id: r
@@ -111,8 +111,6 @@ jobs:
               else
                 refuse "ref '${INPUT_REF}' is not a branch, a tag or a full 40-hex sha of this repository (short shas are refused)"
               fi
-              git merge-base --is-ancestor "${SHA}" refs/remotes/origin/main \
-                || refuse "${SHA} (from '${INPUT_REF}') is not on main's history; only main commits are published"
               REF=refs/heads/main; CHANNEL=edge
               # A dry run builds and packages both architectures and pushes nothing.
               [ "${DRY_RUN}" = "true" ] || PUSH_GHCR=true
@@ -120,6 +118,8 @@ jobs:
             *) refuse "unexpected event ${EVENT}" ;;
           esac
           [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]] || refuse "resolved sha '${SHA}' is not a full sha"
+          git merge-base --is-ancestor "${SHA}" refs/remotes/origin/main \
+            || refuse "${SHA} (from '${INPUT_REF:-${GITHUB_REF}}') is not on main's history; only main commits are published"
           # The money schema this build speaks: the pin in dependencies.lock at the built commit, by content (blob id and
           # sha256, the field the console's gate compares). The file is read from core main's history
           # (scripts/fetch-money-schema.sh) and its version must be the lock's.
@@ -182,6 +182,9 @@ jobs:
       # Aeron 1.54.3 (inside the cluster-tools package) and this repository's cmake_minimum_required need cmake >= 3.30;
       # ubuntu 24.04's apt ships 3.28. The same pinned Kitware tarball the cluster-tools publish job installs.
       CMAKE_VERSION: 3.31.6
+      # Full fingerprint of Kitware's CMake release-signing key. The signed checksum manifest below authenticates the
+      # architecture-specific tarball before anything from it is extracted or added to PATH.
+      CMAKE_SIGNING_KEY: C6C265324BBEBDC350B513D02D2CEF1034921684
       # The commit this run builds: the pushed one, or the one a dispatch resolved. Never GITHUB_SHA, which on a
       # dispatch is the tip of the branch the workflow ran from.
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
@@ -189,21 +192,21 @@ jobs:
       # The dynamic loader as ldd prints it on this architecture
       LOADER_RE: ${{ matrix.arch == 'arm64' && '(/lib/)?ld-linux-aarch64\.so' || '(/lib64/)?ld-linux-x86-64\.so' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
 
       # The packaging scripts come from the workflow's own commit: a dispatch may build an older main commit.
       - name: Check out the packaging scripts
         if: needs.resolve.outputs.package == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: .ci
           sparse-checkout: .github/scripts
 
       # SBE codegen of the pinned cluster-tools package is java (sbe-tool and agrona, fetched and verified by the lock).
       - name: Set up Java 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: 21
@@ -212,21 +215,47 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends uuid-dev ninja-build
+          sudo apt-get install -y --no-install-recommends uuid-dev ninja-build gnupg
 
-      - name: Install cmake
+      - name: Install verified cmake
         run: |
           set -euo pipefail
-          curl -sfL "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-$(uname -m).tar.gz" \
-            -o "${RUNNER_TEMP}/cmake.tgz"
-          tar -xzf "${RUNNER_TEMP}/cmake.tgz" -C "${RUNNER_TEMP}"
-          echo "${RUNNER_TEMP}/cmake-${CMAKE_VERSION}-linux-$(uname -m)/bin" >> "$GITHUB_PATH"
+          case "$(uname -m)" in
+            x86_64 | aarch64) CMAKE_ARCH=$(uname -m) ;;
+            *) echo "::error::no verified CMake archive for $(uname -m)"; exit 1 ;;
+          esac
+          CMAKE_ARCHIVE="cmake-${CMAKE_VERSION}-linux-${CMAKE_ARCH}.tar.gz"
+          CMAKE_RELEASE="https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}"
+          CMAKE_CHECKSUMS="${RUNNER_TEMP}/cmake-${CMAKE_VERSION}-SHA-256.txt"
+          export GNUPGHOME="${RUNNER_TEMP}/cmake-gnupg"
+          install -d -m 700 "${GNUPGHOME}"
+          CURL=(curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20)
+          "${CURL[@]}" -o "${RUNNER_TEMP}/${CMAKE_ARCHIVE}" "${CMAKE_RELEASE}/${CMAKE_ARCHIVE}"
+          "${CURL[@]}" -o "${CMAKE_CHECKSUMS}" "${CMAKE_RELEASE}/cmake-${CMAKE_VERSION}-SHA-256.txt"
+          "${CURL[@]}" -o "${CMAKE_CHECKSUMS}.asc" "${CMAKE_RELEASE}/cmake-${CMAKE_VERSION}-SHA-256.txt.asc"
+
+          gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys "${CMAKE_SIGNING_KEY}"
+          IMPORTED_KEY=$(gpg --batch --with-colons --fingerprint "${CMAKE_SIGNING_KEY}" \
+            | awk -F: '$1 == "fpr" { print $10; exit }')
+          [ "${IMPORTED_KEY}" = "${CMAKE_SIGNING_KEY}" ] \
+            || { echo "::error::the imported CMake signing key has fingerprint ${IMPORTED_KEY}"; exit 1; }
+          CMAKE_KEYRING="${GNUPGHOME}/cmake-release.gpg"
+          gpg --batch --export "${CMAKE_SIGNING_KEY}" > "${CMAKE_KEYRING}"
+          [ -s "${CMAKE_KEYRING}" ] || { echo "::error::the CMake signing key could not be exported"; exit 1; }
+          gpgv --keyring "${CMAKE_KEYRING}" "${CMAKE_CHECKSUMS}.asc" "${CMAKE_CHECKSUMS}"
+
+          EXPECTED_SHA256=$(awk -v archive="${CMAKE_ARCHIVE}" '$2 == archive { print $1 }' "${CMAKE_CHECKSUMS}")
+          [[ "${EXPECTED_SHA256}" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo "::error::the signed checksum manifest has no unique SHA-256 for ${CMAKE_ARCHIVE}"; exit 1; }
+          echo "${EXPECTED_SHA256}  ${RUNNER_TEMP}/${CMAKE_ARCHIVE}" | sha256sum --check --strict -
+          tar -xzf "${RUNNER_TEMP}/${CMAKE_ARCHIVE}" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/cmake-${CMAKE_VERSION}-linux-${CMAKE_ARCH}/bin" >> "$GITHUB_PATH"
 
       # The caches only save work: the package is checked against the lock again at configure (source sha, money schema
       # sha256 and version), the deps prefix by its stamp, so a stale cache is refused, never used.
       - name: Restore the cluster-tools package built from the lock
         id: ct-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/ct-prefix
           key: cluster-tools-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('dependencies.lock', 'scripts/build-cluster-tools.sh', 'scripts/fetch-cluster-tools.sh') }}
@@ -237,7 +266,7 @@ jobs:
       # are restored (restore-keys), only what changed is fetched, PRUNE_CACHE drops what the lock no longer names, and
       # the result is saved under the new key.
       - name: Restore the cluster-tools downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ${{ runner.temp }}/ct-cache/cluster-tools-*.tar.gz
@@ -263,7 +292,7 @@ jobs:
 
       - name: Restore the Boost, OpenSSL and libpq prefix built from the lock
         id: deps-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/deps-prefix
           key: gateway-deps-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('dependencies.lock', 'scripts/build-deps.sh') }}
@@ -273,7 +302,7 @@ jobs:
       # PRUNE_CACHE drops the tarballs the lock no longer names before the save.
       - name: Restore the Boost, OpenSSL and libpq downloads
         if: steps.deps-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/deps-cache
           key: gateway-downloads-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('dependencies.lock') }}
@@ -408,7 +437,7 @@ jobs:
 
       - name: Hand the package to the publishing jobs
         if: needs.resolve.outputs.package == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: package-${{ matrix.arch }}
           path: package/
@@ -418,7 +447,7 @@ jobs:
       # The S3 publish: arm64 only, on a push only, exactly as before.
       - name: Configure AWS credentials
         if: needs.resolve.outputs.s3 == 'true' && matrix.arch == 'arm64'
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: arn:aws:iam::675715936685:role/openexch-ci-artifact-publisher
           aws-region: eu-central-1
@@ -541,12 +570,12 @@ jobs:
       COMPONENT: gateway
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
 
       - name: Collect the staged architectures
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: package-*
           path: pkg
@@ -588,7 +617,7 @@ jobs:
             --out "${RUNNER_TEMP}/layout-pulled" --expect-manifest pkg/files/manifest.json "${ARCH_ARGS[@]}"
 
       - name: Hand the package on
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: package
           path: |
@@ -613,11 +642,11 @@ jobs:
       REPOSITORY: ghcr.io/openexch/gateway-package
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package
           path: dl
@@ -678,11 +707,11 @@ jobs:
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: package
           path: dl

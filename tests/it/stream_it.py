@@ -181,6 +181,11 @@ class Stream(Proc):
             "STREAM_WS_IDLE_MS": "60000",
             "STREAM_REPLAY_PAGE": "16",
             "STREAM_MAX_CONNECTIONS": str(max(4000, args.connections + 500)),
+            # All load clients share loopback. Keep room for the earlier subscribers during the reconnect storm
+            # and for repeated users in the seeded stitch and balance samples.
+            "STREAM_SOURCE_MAX_CONNECTIONS": str(args.connections + STITCH_CLIENTS + BALANCE_CLIENTS + 64),
+            "STREAM_SOURCE_MAX_PENDING": "128",
+            "STREAM_USER_MAX_CONNECTIONS": "16",
             "STREAM_QUERY_RATE": f"{QUERY_RATE}/s",
             "STREAM_IO_THREADS": "2",
             # a 12 s SIGSTOP (past the core's 10 s session timeout) must cost the core session, not the Aeron client

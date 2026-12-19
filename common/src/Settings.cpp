@@ -103,6 +103,21 @@ bool isIpv6(const std::string &host)
     return 1 == ::inet_pton(AF_INET6, host.c_str(), &a);
 }
 
+bool isLoopback(const std::string &host)
+{
+    if ("localhost" == host)
+    {
+        return true;
+    }
+    in_addr a4{};
+    if (1 == ::inet_pton(AF_INET, host.c_str(), &a4))
+    {
+        return 127 == (ntohl(a4.s_addr) >> 24);
+    }
+    in6_addr a6{};
+    return 1 == ::inet_pton(AF_INET6, host.c_str(), &a6) && IN6_IS_ADDR_LOOPBACK(&a6);
+}
+
 // host:port (IPv6 as [addr]:port); port 0..65535 (0 = ephemeral, logged at bind).
 std::optional<Bind> parseBind(const std::string &text, bool ipv4Only, std::string &why)
 {
@@ -448,6 +463,12 @@ void parseCommon(SettingsReader &r, Role role, const rt::DirProbe &probe, Common
         if (const auto b = parseBind(publicText, false, why))
         {
             c.publicBind = *b;
+            if (!isLoopback(b->host))
+            {
+                r.problem(publicKey + " must bind a loopback address behind a same-host TLS terminator, got '" +
+                    publicText + "'");
+                bindsOk = false;
+            }
         }
         else
         {

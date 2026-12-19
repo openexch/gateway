@@ -66,7 +66,8 @@ binaries (`<P>` is `GATEWAY` or `STREAM`):
 - `<P>_INSTANCE_ID`: a positive int64.
 - `<P>_ENVIRONMENT_ID` (optional, `MD_ENVIRONMENT_ID` too): the environment's id, a DNS label, named in
   `GET /ready/edge`.
-- `GATEWAY_HTTP_BIND` or `STREAM_WS_BIND`.
+- `GATEWAY_HTTP_BIND` or `STREAM_WS_BIND`: a loopback address only. These are plaintext backends for a same-host TLS
+  terminator; expose only HTTPS and WSS to clients.
 - `<P>_ADMIN_BIND`: IPv4, never the public bind.
 - `<P>_AUTH_MODES`.
 
@@ -149,7 +150,8 @@ stop bound hit); 75 temporary; 78 configuration (set `RestartPreventExitStatus=7
 
 ## Auth
 
-`oe-gateway` serves `/api/v2` on `GATEWAY_HTTP_BIND` (Boost.Beast, `GATEWAY_IO_THREADS` `gw-io` threads), with
+`oe-gateway` serves `/api/v2` on the loopback-only `GATEWAY_HTTP_BIND` backend (Boost.Beast,
+`GATEWAY_IO_THREADS` `gw-io` threads), with
 `POST /auth/register`, `POST /auth/login`, `POST /auth/logout` and `GET /auth/me`. `GATEWAY_AUTH_MODES` takes:
 
 - `api-key`: `X-API-Key`, keys from `GATEWAY_API_KEYS_FILE` as `key:userId`.

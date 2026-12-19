@@ -2,8 +2,11 @@
 
 This document describes the public API of the two gateway processes:
 
-- `oe-gateway` serves REST under `/api/v2` on `GATEWAY_HTTP_BIND`.
-- `oe-stream` serves the user stream over WebSocket at `/ws/v2` on `STREAM_WS_BIND`.
+- `oe-gateway` serves REST under `/api/v2` on the loopback-only `GATEWAY_HTTP_BIND` backend.
+- `oe-stream` serves the user stream over WebSocket at `/ws/v2` on the loopback-only `STREAM_WS_BIND` backend.
+
+Public clients must use HTTPS and WSS through a TLS terminator on the same host. Both backend listeners are plaintext,
+startup refuses wildcard or non-loopback binds, and the proxy-to-backend hop therefore remains inside the host.
 
 Both processes also serve `/health`, `/ready` and `/metrics` on their admin bind (`GATEWAY_ADMIN_BIND`,
 `STREAM_ADMIN_BIND`). These are operator endpoints and are never served on the public bind.

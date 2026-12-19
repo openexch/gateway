@@ -14,10 +14,11 @@
 
 #include <boost/asio/ip/address.hpp>
 
-// HttpServer - the public HTTP/1.1 listener of oe-gateway on Boost.Beast over one Asio reactor run by
-// GATEWAY_IO_THREADS threads (<prefix>-io-<n>). The I/O threads parse, call the handler and write; they never call
-// the cluster, never hash a password and never wait on PostgreSQL: a handler hands slow work to its pool and answers
-// later, from any thread, through HttpExchange::respond (posted back to the connection's strand).
+// HttpServer - the HTTP/1.1 backend listener of oe-gateway on Boost.Beast over one Asio reactor run by
+// GATEWAY_IO_THREADS threads (<prefix>-io-<n>). It is plaintext and therefore binds loopback only, behind a same-host
+// TLS terminator. The I/O threads parse, call the handler and write; they never call the cluster, never hash a
+// password and never wait on PostgreSQL: a handler hands slow work to its pool and answers later, from any thread,
+// through HttpExchange::respond (posted back to the connection's strand).
 //
 // Bounds (settings, none fixed in code): the body (GATEWAY_MAX_BODY_BYTES: above it 413), the header block
 // (GATEWAY_MAX_HEADER_BYTES: above it 431), the connections held (GATEWAY_MAX_CONNECTIONS: a connection above the
