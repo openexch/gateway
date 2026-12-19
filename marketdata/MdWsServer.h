@@ -31,8 +31,10 @@
 // connection's strand. When a frame would pass the bound the queue is dropped, nothing more is queued, and once the
 // write in progress finishes the connection asks the duty thread for a resync: a fresh initial state. A connection
 // whose write has not finished within MD_WS_UNWRITABLE_CLOSE_MS loses its socket. A connection that sent nothing (no
-// frame, no pong to the server's pings) for MD_WS_IDLE_MS is closed. Above MD_WS_MAX_CONNECTIONS a new connection is
-// closed at accept.
+// frame, no pong to the server's pings) for MD_WS_IDLE_MS is closed. Admission is reserved at accept: all accepted
+// sockets, including incomplete HTTP requests, are inside MD_WS_MAX_CONNECTIONS. One TCP source may hold at most
+// MD_SOURCE_MAX_CONNECTIONS of those sockets and MD_SOURCE_MAX_PENDING incomplete HTTP requests; IPv6 sources share
+// these transport quotas by MD_SOURCE_IPV6_PREFIX. A refusal closes at accept.
 //
 // Budgets per source address (RateLimit.h, the gateway's rules): the source is the socket peer, or, when the peer is
 // one of MD_TRUSTED_PROXIES, the right-most untrusted address of MD_CLIENT_IP_HEADER; an IPv6 source is cut to
@@ -80,6 +82,8 @@ struct MdWsSettings
     std::uint16_t port = 0;
     int ioThreads = 2;
     std::int64_t maxConnections = 4096;
+    std::int64_t sourceMaxConnections = 64;
+    std::int64_t sourceMaxPendingConnections = 8;
     std::int64_t queueBytes = 524'288;
     std::int64_t unwritableCloseMs = 30'000;
     std::int64_t idleMs = 60'000;
@@ -97,8 +101,10 @@ struct MdWsSettings
 
 struct MdWsCounters
 {
-    std::atomic<std::int64_t> connections{ 0 };         // md_ws_connections
+    std::atomic<std::int64_t> connections{ 0 };         // accepted sockets held, including incomplete HTTP requests
     std::atomic<std::uint64_t> refused{ 0 };            // closed at accept above MD_WS_MAX_CONNECTIONS
+    std::atomic<std::uint64_t> sourceRefusedConnections{ 0 }; // above one TCP source's accepted connection cap
+    std::atomic<std::uint64_t> sourceRefusedPending{ 0 }; // above one TCP source's incomplete HTTP request cap
     std::atomic<std::uint64_t> notFound{ 0 };           // an HTTP request that is not the /ws upgrade
     std::atomic<std::uint64_t> opsRefused{ 0 };         // client actions dropped because the command ring was full
     std::atomic<std::uint64_t> closedSlow{ 0 };         // md_ws_closed_slow_total
