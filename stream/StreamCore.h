@@ -89,6 +89,7 @@ inline constexpr unsigned ENGINE = 8u; // the engine status frames (the only cha
 inline constexpr std::int64_t ENGINE_FRAME_KEY = -1;
 
 namespace close_code {
+inline constexpr std::uint16_t CAPACITY = 1013;      // a scoped connection quota was reached
 inline constexpr std::uint16_t RESYNC = 4001;        // the outbound queue reached its bound
 inline constexpr std::uint16_t PROTOCOL = 4003;      // a client frame named a user (or another protocol error of binding)
 }
@@ -132,6 +133,7 @@ struct StreamCoreSettings
     std::int64_t heartbeatMs = 5000;
     std::int64_t wsQueueMessages = 256;
     std::int64_t wsQueueBytes = 1'048'576;
+    std::int64_t userMaxConnections = 8; // authenticated connections retained for one user
     std::int64_t anonQueueMessages = 8;   // the outbound bound of an anonymous connection
     std::int64_t anonQueueBytes = 65'536;
     bool balanceStream = true;
@@ -152,6 +154,7 @@ struct StreamStats : follow::EventFollowerStats
     std::atomic<std::uint64_t> cacheServes{ 0 };       // snapshots answered from a cache (no core query)
     std::atomic<std::uint64_t> windowResumes{ 0 };     // resumes served from the window
     std::atomic<std::uint64_t> closedAtBound{ 0 };     // connections closed 4001
+    std::atomic<std::uint64_t> userRefusedCapacity{ 0 }; // defense-in-depth OPEN refusals above the per-user cap
     std::atomic<std::uint64_t> staleBalanceLines{ 0 }; // lines discarded while a balance read was in flight
     std::atomic<std::uint64_t> foreignSnapshotRows{ 0 }; // snapshot rows of another user, dropped (a defect upstream)
 };

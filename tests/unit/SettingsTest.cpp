@@ -768,8 +768,10 @@ TEST(every_setting_is_recorded_with_its_source)
              "STREAM_QUERY_BURST", "STREAM_USER_LINGER_MS", "STREAM_HEAD_PROBE_MS", "STREAM_READY_STALE_MS",
              "STREAM_HEARTBEAT_MS", "STREAM_WS_QUEUE_MESSAGES", "STREAM_WS_QUEUE_BYTES", "STREAM_WS_AUTH_TIMEOUT_MS",
              "STREAM_WS_PING_MS", "STREAM_WS_IDLE_MS", "STREAM_DUTY_WATCHDOG_MS", "STREAM_STOP_TIMEOUT_MS",
-             "STREAM_RECONNECT_DELAY_MS", "STREAM_REGISTER_RESEND_MS", "STREAM_ANON_MAX_CONNECTIONS",
-             "STREAM_ANON_WS_QUEUE_MESSAGES", "STREAM_ANON_WS_QUEUE_BYTES", "STREAM_ENVIRONMENT_ID" })
+             "STREAM_RECONNECT_DELAY_MS", "STREAM_REGISTER_RESEND_MS", "STREAM_SOURCE_MAX_CONNECTIONS",
+             "STREAM_SOURCE_MAX_PENDING", "STREAM_SOURCE_IPV6_PREFIX", "STREAM_USER_MAX_CONNECTIONS",
+             "STREAM_ANON_MAX_CONNECTIONS", "STREAM_ANON_WS_QUEUE_MESSAGES", "STREAM_ANON_WS_QUEUE_BYTES",
+             "STREAM_ENVIRONMENT_ID" })
     {
         CHECK_MSG(nullptr != recordOf(s, key), std::string(key) + " is not recorded");
     }
@@ -800,6 +802,28 @@ TEST(rate_and_list_helpers)
     CHECK(splitList("a,b").has_value() && 2 == splitList("a,b")->size());
     CHECK(!splitList("a,,b").has_value());
     CHECK(!splitList("").has_value());
+}
+
+// Source pending/accepted caps and a user cap each retain part of the global connection pool for other clients.
+TEST(stream_connection_fairness_settings)
+{
+    const auto d = st(streamEnv());
+    CHECK_MSG(d.ok(), joined(d.errors));
+    CHECK(64 == d.settings.sourceMaxConnections && 8 == d.settings.sourceMaxPendingConnections);
+    CHECK(64 == d.settings.sourceV6PrefixBits && 8 == d.settings.userMaxConnections);
+    const auto r = st(with(streamEnv(), { { "STREAM_SOURCE_MAX_CONNECTIONS", "32" },
+        { "STREAM_SOURCE_MAX_PENDING", "4" }, { "STREAM_SOURCE_IPV6_PREFIX", "56" },
+        { "STREAM_USER_MAX_CONNECTIONS", "6" } }));
+    CHECK_MSG(r.ok(), joined(r.errors));
+    CHECK(32 == r.settings.sourceMaxConnections && 4 == r.settings.sourceMaxPendingConnections);
+    CHECK(56 == r.settings.sourceV6PrefixBits && 6 == r.settings.userMaxConnections);
+    onlyProblem(st(with(streamEnv(), { { "STREAM_SOURCE_MAX_CONNECTIONS", "2000" } })),
+        "STREAM_SOURCE_MAX_CONNECTIONS", "must be below STREAM_MAX_CONNECTIONS");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_SOURCE_MAX_PENDING", "64" } })),
+        "STREAM_SOURCE_MAX_PENDING", "must be below STREAM_SOURCE_MAX_CONNECTIONS");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_SOURCE_IPV6_PREFIX", "129" } })), "STREAM_SOURCE_IPV6_PREFIX");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_USER_MAX_CONNECTIONS", "2000" } })),
+        "STREAM_USER_MAX_CONNECTIONS", "must be below STREAM_MAX_CONNECTIONS");
 }
 
 // The anonymous (engine status only) connections: a cap with a default, a share of STREAM_MAX_CONNECTIONS (at or above

@@ -66,11 +66,15 @@
 //   STREAM_ENGINE_POLL_TIMEOUT_MS 500 (one request's deadline; a node that misses it is unreachable for that round),
 //   STREAM_ENGINE_FRAME_MIN_MS 1000 (the rate cap of the engine frame: a changed frame waits until the last one is this
 //   old), STREAM_ENGINE_MAX_BODY_BYTES 1048576 (a node's answer above it counts as no answer).
+//   STREAM_SOURCE_MAX_CONNECTIONS 64 (accepted connections from one TCP source), STREAM_SOURCE_MAX_PENDING 8
+//   (pre-auth connections inside that source's accepted cap), STREAM_SOURCE_IPV6_PREFIX 64 (IPv6 addresses share
+//   their source quota by prefix), STREAM_USER_MAX_CONNECTIONS 8 (established connections for one authenticated user),
 //   STREAM_ANON_MAX_CONNECTIONS 500 (signed-out connections that receive the engine status only; a share of
 //   STREAM_MAX_CONNECTIONS, so it must be below it), STREAM_ANON_WS_QUEUE_MESSAGES 8, STREAM_ANON_WS_QUEUE_BYTES 65536
 //   (the outbound bound of such a connection: 4001 at the bound).
 //   Pairs: STREAM_READY_STALE_MS above STREAM_HEAD_PROBE_MS, STREAM_WS_PING_MS below STREAM_WS_IDLE_MS,
-//   STREAM_ANON_MAX_CONNECTIONS below STREAM_MAX_CONNECTIONS.
+//   source and user connection caps below STREAM_MAX_CONNECTIONS, STREAM_SOURCE_MAX_PENDING below
+//   STREAM_SOURCE_MAX_CONNECTIONS, STREAM_ANON_MAX_CONNECTIONS below STREAM_MAX_CONNECTIONS.
 
 namespace openexchange { namespace gateway {
 
@@ -1219,6 +1223,10 @@ ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt
     s.heartbeatMs = r.positive("STREAM_HEARTBEAT_MS", s.heartbeatMs);
     s.wsQueueMessages = r.positive("STREAM_WS_QUEUE_MESSAGES", s.wsQueueMessages);
     s.wsQueueBytes = r.positive("STREAM_WS_QUEUE_BYTES", s.wsQueueBytes);
+    s.sourceMaxConnections = r.positive("STREAM_SOURCE_MAX_CONNECTIONS", s.sourceMaxConnections);
+    s.sourceMaxPendingConnections = r.positive("STREAM_SOURCE_MAX_PENDING", s.sourceMaxPendingConnections);
+    s.sourceV6PrefixBits = r.positive("STREAM_SOURCE_IPV6_PREFIX", s.sourceV6PrefixBits);
+    s.userMaxConnections = r.positive("STREAM_USER_MAX_CONNECTIONS", s.userMaxConnections);
     s.anonMaxConnections = r.positive("STREAM_ANON_MAX_CONNECTIONS", s.anonMaxConnections);
     s.anonQueueMessages = r.positive("STREAM_ANON_WS_QUEUE_MESSAGES", s.anonQueueMessages);
     s.anonQueueBytes = r.positive("STREAM_ANON_WS_QUEUE_BYTES", s.anonQueueBytes);
@@ -1237,6 +1245,26 @@ ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt
         // process would flap not ready between two probes
         r.problem("STREAM_READY_STALE_MS (" + std::to_string(s.readyStaleMs) + ") must be above "
             "STREAM_HEAD_PROBE_MS (" + std::to_string(s.headProbeMs) + ")");
+    }
+    if (s.sourceMaxConnections >= s.common.maxConnections)
+    {
+        r.problem("STREAM_SOURCE_MAX_CONNECTIONS (" + std::to_string(s.sourceMaxConnections) + ") must be below "
+            "STREAM_MAX_CONNECTIONS (" + std::to_string(s.common.maxConnections) + ")");
+    }
+    if (s.sourceMaxPendingConnections >= s.sourceMaxConnections)
+    {
+        r.problem("STREAM_SOURCE_MAX_PENDING (" + std::to_string(s.sourceMaxPendingConnections) + ") must be below "
+            "STREAM_SOURCE_MAX_CONNECTIONS (" + std::to_string(s.sourceMaxConnections) + ")");
+    }
+    if (s.sourceV6PrefixBits > 128)
+    {
+        r.problem("STREAM_SOURCE_IPV6_PREFIX is a prefix length of an IPv6 address (1 to 128), got " +
+            std::to_string(s.sourceV6PrefixBits));
+    }
+    if (s.userMaxConnections >= s.common.maxConnections)
+    {
+        r.problem("STREAM_USER_MAX_CONNECTIONS (" + std::to_string(s.userMaxConnections) + ") must be below "
+            "STREAM_MAX_CONNECTIONS (" + std::to_string(s.common.maxConnections) + ")");
     }
     if (s.anonMaxConnections >= s.common.maxConnections)
     {

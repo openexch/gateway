@@ -684,6 +684,29 @@ TEST(stream_channels_and_admission)
     CHECK(0 == rig.clients[c].orderFrames);
 }
 
+// The duty-side state owner repeats the edge's user quota: an unexpected OPEN producer cannot append beyond it, while
+// another user and a reconnect after GONE retain the ordinary path.
+TEST(stream_user_connection_cap)
+{
+    st::StreamCoreSettings s = settings();
+    s.userMaxConnections = 2;
+    Rig rig(s);
+    rig.start();
+    const std::size_t first = rig.connect(92, ch::ORDERS);
+    rig.connect(92, ch::FILLS);
+    const std::size_t over = rig.connect(92, ch::ORDERS);
+    CHECK_MSG(rig.clients[over].out->isClosed && st::close_code::CAPACITY == rig.clients[over].out->closeCode,
+        "an OPEN above the per-user cap was retained");
+    CHECK(2 == rig.core.connectionCount() && 1 == rig.stats().userRefusedCapacity.load());
+    const std::size_t other = rig.connect(93, ch::ORDERS);
+    CHECK_MSG(!rig.clients[other].out->isClosed && 3 == rig.core.connectionCount(),
+        "one capped user prevented another user from opening");
+    rig.disconnect(first);
+    const std::size_t reconnect = rig.connect(92, ch::ORDERS);
+    CHECK_MSG(!rig.clients[reconnect].out->isClosed && 3 == rig.core.connectionCount(),
+        "GONE did not free a user's slot for reconnect");
+}
+
 // Anonymous connections (a signed-out viewer of the engine status): `subscribed` with the engine channel, then the
 // newest engine frame and every later engine and election frame; nothing of any user (no order, fill, balance,
 // admission or heartbeat frame, no snapshot), no core query, no user entry, and an overrun skips them.

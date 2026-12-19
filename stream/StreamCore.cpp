@@ -666,6 +666,16 @@ StreamCore::Conn *StreamCore::conn(std::uint64_t connId)
 
 void StreamCore::open(std::uint64_t connId, std::int64_t userId, std::shared_ptr<Outlet> outlet, std::int64_t)
 {
+    const auto found = m_users.find(userId);
+    if (found != m_users.end() &&
+        found->second.conns.size() >= static_cast<std::size_t>(m_settings.userMaxConnections))
+    {
+        // WsServer reserves this quota before OPEN. Keep the state owner bounded too, so another producer of commands
+        // cannot append past the same per-user limit or consume the shared connection state indefinitely.
+        m_stats.userRefusedCapacity.fetch_add(1, std::memory_order_relaxed);
+        outlet->close(close_code::CAPACITY, "USER_CAPACITY");
+        return;
+    }
     Conn &c = m_conns[connId];
     c.id = connId;
     c.userId = userId;
