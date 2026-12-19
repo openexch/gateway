@@ -729,6 +729,11 @@ The subprotocol and the first frame carry a bearer token (demo, JWT or dev). An 
 A header credential that fails is answered over HTTP before the upgrade: 401 `UNAUTHORIZED`, 429 `RATE_LIMITED`,
 503 `AUTH_UNAVAILABLE` or `AUTH_BUSY`, with the error body of 1.1.
 
+An uncached demo token takes one `STREAM_TOKEN_LOOKUP_RATE` (60/min) and `STREAM_TOKEN_LOOKUP_BURST` (20) token for
+its source before the users store is asked. The source is the socket peer unless it is in `STREAM_TRUSTED_PROXIES`;
+then it is the right-most untrusted address in `STREAM_CLIENT_IP_HEADER` (`X-Forwarded-For`). Header, subprotocol and
+first-frame credentials share this budget, and IPv6 sources share it by `STREAM_SOURCE_IPV6_PREFIX` bits.
+
 ```http
 GET /ws/v2 HTTP/1.1
 Upgrade: websocket
@@ -917,6 +922,8 @@ counts as an auth failure; `/metrics` shows `stream_ws_anon_connections` and
 | `STREAM_USER_LINGER_MS` | 30000 | a reconnect inside it is served from the stream's cache |
 | `STREAM_QUERY_RATE`, `STREAM_QUERY_BURST` | 50/s, 10 | core reads per stream instance (snapshots, balances) |
 | `STREAM_MAX_CONNECTIONS` | 2000 | WebSocket connections per instance |
+| `STREAM_TOKEN_LOOKUP_RATE`, `STREAM_TOKEN_LOOKUP_BURST` | 60/min, 20 | uncached demo bearer tokens per source before a users-store lookup |
+| `STREAM_TRUSTED_PROXIES`, `STREAM_CLIENT_IP_HEADER` | unset, `X-Forwarded-For` | trusted source resolution for token lookup budgets |
 | `STREAM_SOURCE_MAX_CONNECTIONS`, `STREAM_SOURCE_MAX_PENDING` | 64, 8 | accepted and pre-auth connections per TCP source; each cap retains global capacity for other sources |
 | `STREAM_SOURCE_IPV6_PREFIX` | 64 | IPv6 source quota prefix; IPv4-mapped addresses use their IPv4 source |
 | `STREAM_USER_MAX_CONNECTIONS` | 8 | authenticated connections per user; 429 before upgrade or close 1013 after first-frame auth |

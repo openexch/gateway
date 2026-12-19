@@ -789,7 +789,8 @@ TEST(every_setting_is_recorded_with_its_source)
              "STREAM_RECONNECT_DELAY_MS", "STREAM_REGISTER_RESEND_MS", "STREAM_SOURCE_MAX_CONNECTIONS",
              "STREAM_SOURCE_MAX_PENDING", "STREAM_SOURCE_IPV6_PREFIX", "STREAM_USER_MAX_CONNECTIONS",
              "STREAM_ANON_MAX_CONNECTIONS", "STREAM_ANON_WS_QUEUE_MESSAGES", "STREAM_ANON_WS_QUEUE_BYTES",
-             "STREAM_ENVIRONMENT_ID" })
+             "STREAM_TOKEN_LOOKUP_RATE", "STREAM_TOKEN_LOOKUP_BURST", "STREAM_TRUSTED_PROXIES",
+             "STREAM_CLIENT_IP_HEADER", "STREAM_ENVIRONMENT_ID" })
     {
         CHECK_MSG(nullptr != recordOf(s, key), std::string(key) + " is not recorded");
     }
@@ -842,6 +843,28 @@ TEST(stream_connection_fairness_settings)
     onlyProblem(st(with(streamEnv(), { { "STREAM_SOURCE_IPV6_PREFIX", "129" } })), "STREAM_SOURCE_IPV6_PREFIX");
     onlyProblem(st(with(streamEnv(), { { "STREAM_USER_MAX_CONNECTIONS", "2000" } })),
         "STREAM_USER_MAX_CONNECTIONS", "must be below STREAM_MAX_CONNECTIONS");
+}
+
+TEST(stream_token_lookup_settings)
+{
+    const auto d = st(streamEnv());
+    CHECK_MSG(d.ok(), joined(d.errors));
+    CHECK(60 == d.settings.tokenLookupRate.count && 60'000 == d.settings.tokenLookupRate.periodMs &&
+        20 == d.settings.tokenLookupBurst);
+    CHECK(d.settings.trustedProxies.empty() && "X-Forwarded-For" == d.settings.clientIpHeader);
+    const auto r = st(with(streamEnv(), { { "STREAM_TOKEN_LOOKUP_RATE", "2/s" },
+        { "STREAM_TOKEN_LOOKUP_BURST", "3" }, { "STREAM_TRUSTED_PROXIES", "127.0.0.1,2001:db8::/32" },
+        { "STREAM_CLIENT_IP_HEADER", "CF-Connecting-IP" } }));
+    CHECK_MSG(r.ok(), joined(r.errors));
+    CHECK(2 == r.settings.tokenLookupRate.count && 1000 == r.settings.tokenLookupRate.periodMs &&
+        3 == r.settings.tokenLookupBurst);
+    CHECK(2 == r.settings.trustedProxies.size() && "CF-Connecting-IP" == r.settings.clientIpHeader);
+    onlyProblem(st(with(streamEnv(), { { "STREAM_TOKEN_LOOKUP_RATE", "2" } })), "STREAM_TOKEN_LOOKUP_RATE");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_TOKEN_LOOKUP_BURST", "0" } })), "STREAM_TOKEN_LOOKUP_BURST");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_TRUSTED_PROXIES", "127.0.0.1/33" } })),
+        "STREAM_TRUSTED_PROXIES");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_CLIENT_IP_HEADER", "X Forwarded" } })),
+        "STREAM_CLIENT_IP_HEADER");
 }
 
 // The anonymous (engine status only) connections: a cap with a default, a share of STREAM_MAX_CONNECTIONS (at or above
