@@ -21,11 +21,12 @@
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
 
+#include "MemoryStore.h"
 #include "StreamRig.h"
 #include "WsServer.h"
-#include "MemoryStore.h"
 #include "gateway/common/Crypto.h"
 #include "gateway/common/Jwt.h"
+#include "gateway/common/WorkPool.h"
 
 using namespace gwtest::stream_rig;
 namespace beast = boost::beast;
@@ -36,7 +37,9 @@ using tcp = net::ip::tcp;
 using openexchange::gateway::AuthMaterial;
 using openexchange::gateway::Authenticator;
 using openexchange::gateway::AuthenticatorSettings;
+using openexchange::gateway::Rate;
 using openexchange::gateway::WorkPool;
+using openexchange::gateway::newDemoToken;
 using gwtest::MemoryStore;
 namespace auth_mode = openexchange::gateway::auth_mode;
 
@@ -261,6 +264,56 @@ public:
     std::vector<json::object> frames;
 };
 
+// A demo-auth edge with a one-token source budget. It has no duty thread because every token used below is unknown and
+// authentication ends before OPEN; the users-store call count is the boundary under test.
+class DemoAuthEdge
+{
+public:
+    DemoAuthEdge() :
+        pool("t-st-pg", 1, 8), auth(authSettings(), AuthMaterial{}, &store, &pool, [this] { return clock.load(); }),
+        ring(8)
+    {
+        st::WsServerSettings s;
+        s.host = "127.0.0.1";
+        s.port = 0;
+        s.authTimeoutMs = 400;
+        s.tokenLookupRate = Rate{ 1, 60'000, "1/min" };
+        s.tokenLookupBurst = 1;
+        s.trustedProxies = { "127.0.0.1" };
+        pool.start();
+        server = std::make_unique<st::WsServer>(s, auth, ring);
+        std::string error;
+        if (!server->bind(error))
+        {
+            throw std::runtime_error(error);
+        }
+        server->start();
+    }
+
+    ~DemoAuthEdge()
+    {
+        server->stop(2000);
+        pool.stop(2000);
+    }
+
+    static AuthenticatorSettings authSettings()
+    {
+        AuthenticatorSettings s;
+        s.modes = auth_mode::DEMO;
+        s.unknownLookupInflight = 4;
+        return s;
+    }
+
+    std::uint16_t port() const { return server->boundPort(); }
+
+    gwtest::MemoryStore store;
+    WorkPool pool;
+    std::atomic<std::int64_t> clock{ 1'000'000 };
+    Authenticator auth;
+    st::CommandRing ring;
+    std::unique_ptr<st::WsServer> server;
+};
+
 bool waitFor(const std::function<bool()> &done, int ms = 2000);
 
 TEST(ws_listener_refuses_non_loopback_plaintext)
@@ -356,6 +409,36 @@ TEST(ws_first_frame_auth)
     c.send(R"({"op":"subscribe","channels":["orders"]})");
     CHECK_MSG(c.until("subscribed").has_value(), "first-frame auth: the subscribe is answered");
     CHECK_MSG(c.until("snapshot").has_value(), "first-frame auth: the snapshot follows");
+}
+
+// Header, subprotocol and first-frame demo tokens share the trusted-client source budget. Spending one source's token
+// prevents another unknown token from reaching the store, while a different forwarded source retains its own budget.
+TEST(ws_unknown_token_lookups_have_a_source_budget)
+{
+    DemoAuthEdge edge;
+    const std::string source = "198.51.100.10";
+    unsigned status = 0;
+    std::string subprotocol;
+    WsClient header;
+    CHECK(!header.connect(edge.port(), "/ws/v2",
+        { { "Authorization", "Bearer " + newDemoToken() }, { "X-Forwarded-For", source } }, status, subprotocol));
+    CHECK(401 == status && 1 == edge.store.calls.load());
+
+    WsClient frame;
+    CHECK(frame.connect(edge.port(), { { "X-Forwarded-For", source } }));
+    frame.send(R"({"op":"auth","token":")" + newDemoToken() + R"("})");
+    while (frame.next().has_value())
+    {
+    }
+    CHECK(1008 == frame.closeCode && 1 == edge.store.calls.load());
+
+    WsClient subprotocolClient;
+    status = 0;
+    CHECK(!subprotocolClient.connect(edge.port(), "/ws/v2",
+        { { "Sec-WebSocket-Protocol", "bearer, " + newDemoToken() },
+            { "X-Forwarded-For", "203.0.113.20" } },
+        status, subprotocol));
+    CHECK(401 == status && 2 == edge.store.calls.load());
 }
 
 // Pending and total accepted sockets from one normalized TCP source have separate caps. Authentication releases only

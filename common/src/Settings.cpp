@@ -57,6 +57,8 @@
 //   head probe), STREAM_WS_MAX_MESSAGE_BYTES 65536 (a client frame above it closes the connection, 1009),
 //   STREAM_PG_QUEUE 64, STREAM_PG_STATEMENT_TIMEOUT_MS 2000, STREAM_PG_RETRY_MS 1000 (demo token lookups: the auth pool's
 //   queue, statement timeout and reconnect spacing; at most half the queue waits for unknown tokens),
+//   STREAM_TOKEN_LOOKUP_RATE 60/min + STREAM_TOKEN_LOOKUP_BURST 20 (per source address: store lookups of bearer tokens
+//   the cache does not hold), STREAM_TRUSTED_PROXIES none, STREAM_CLIENT_IP_HEADER X-Forwarded-For,
 //   STREAM_WS_SEND_BUFFER_BYTES unset (the kernel's send buffer of each WebSocket socket; unset leaves the OS default and
 //   its autotuning, which can hold megabytes per connection before a slow reader reaches the outbound queue's bound),
 //   STREAM_CORE_NODE_ENDPOINTS and STREAM_ME_NODE_ENDPOINTS unset (<memberId>@<host>:<port>,...: each core and matching
@@ -1244,6 +1246,10 @@ ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt
     s.heartbeatMs = r.positive("STREAM_HEARTBEAT_MS", s.heartbeatMs);
     s.wsQueueMessages = r.positive("STREAM_WS_QUEUE_MESSAGES", s.wsQueueMessages);
     s.wsQueueBytes = r.positive("STREAM_WS_QUEUE_BYTES", s.wsQueueBytes);
+    s.tokenLookupRate = r.rate("STREAM_TOKEN_LOOKUP_RATE", "60/min");
+    s.tokenLookupBurst = r.positive("STREAM_TOKEN_LOOKUP_BURST", s.tokenLookupBurst);
+    parseTrustedProxies(r, "STREAM_TRUSTED_PROXIES", s.trustedProxies);
+    parseClientIpHeader(r, "STREAM_CLIENT_IP_HEADER", s.clientIpHeader);
     s.sourceMaxConnections = r.positive("STREAM_SOURCE_MAX_CONNECTIONS", s.sourceMaxConnections);
     s.sourceMaxPendingConnections = r.positive("STREAM_SOURCE_MAX_PENDING", s.sourceMaxPendingConnections);
     s.sourceV6PrefixBits = r.positive("STREAM_SOURCE_IPV6_PREFIX", s.sourceV6PrefixBits);
