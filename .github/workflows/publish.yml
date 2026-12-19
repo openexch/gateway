@@ -182,6 +182,9 @@ jobs:
       # Aeron 1.54.3 (inside the cluster-tools package) and this repository's cmake_minimum_required need cmake >= 3.30;
       # ubuntu 24.04's apt ships 3.28. The same pinned Kitware tarball the cluster-tools publish job installs.
       CMAKE_VERSION: 3.31.6
+      # Full fingerprint of Kitware's CMake release-signing key. The signed checksum manifest below authenticates the
+      # architecture-specific tarball before anything from it is extracted or added to PATH.
+      CMAKE_SIGNING_KEY: C6C265324BBEBDC350B513D02D2CEF1034921684
       # The commit this run builds: the pushed one, or the one a dispatch resolved. Never GITHUB_SHA, which on a
       # dispatch is the tip of the branch the workflow ran from.
       SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
@@ -212,15 +215,41 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends uuid-dev ninja-build
+          sudo apt-get install -y --no-install-recommends uuid-dev ninja-build gnupg
 
-      - name: Install cmake
+      - name: Install verified cmake
         run: |
           set -euo pipefail
-          curl -sfL "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-$(uname -m).tar.gz" \
-            -o "${RUNNER_TEMP}/cmake.tgz"
-          tar -xzf "${RUNNER_TEMP}/cmake.tgz" -C "${RUNNER_TEMP}"
-          echo "${RUNNER_TEMP}/cmake-${CMAKE_VERSION}-linux-$(uname -m)/bin" >> "$GITHUB_PATH"
+          case "$(uname -m)" in
+            x86_64 | aarch64) CMAKE_ARCH=$(uname -m) ;;
+            *) echo "::error::no verified CMake archive for $(uname -m)"; exit 1 ;;
+          esac
+          CMAKE_ARCHIVE="cmake-${CMAKE_VERSION}-linux-${CMAKE_ARCH}.tar.gz"
+          CMAKE_RELEASE="https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}"
+          CMAKE_CHECKSUMS="${RUNNER_TEMP}/cmake-${CMAKE_VERSION}-SHA-256.txt"
+          export GNUPGHOME="${RUNNER_TEMP}/cmake-gnupg"
+          install -d -m 700 "${GNUPGHOME}"
+          CURL=(curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20)
+          "${CURL[@]}" -o "${RUNNER_TEMP}/${CMAKE_ARCHIVE}" "${CMAKE_RELEASE}/${CMAKE_ARCHIVE}"
+          "${CURL[@]}" -o "${CMAKE_CHECKSUMS}" "${CMAKE_RELEASE}/cmake-${CMAKE_VERSION}-SHA-256.txt"
+          "${CURL[@]}" -o "${CMAKE_CHECKSUMS}.asc" "${CMAKE_RELEASE}/cmake-${CMAKE_VERSION}-SHA-256.txt.asc"
+
+          gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys "${CMAKE_SIGNING_KEY}"
+          IMPORTED_KEY=$(gpg --batch --with-colons --fingerprint "${CMAKE_SIGNING_KEY}" \
+            | awk -F: '$1 == "fpr" { print $10; exit }')
+          [ "${IMPORTED_KEY}" = "${CMAKE_SIGNING_KEY}" ] \
+            || { echo "::error::the imported CMake signing key has fingerprint ${IMPORTED_KEY}"; exit 1; }
+          CMAKE_KEYRING="${GNUPGHOME}/cmake-release.gpg"
+          gpg --batch --export "${CMAKE_SIGNING_KEY}" > "${CMAKE_KEYRING}"
+          [ -s "${CMAKE_KEYRING}" ] || { echo "::error::the CMake signing key could not be exported"; exit 1; }
+          gpgv --keyring "${CMAKE_KEYRING}" "${CMAKE_CHECKSUMS}.asc" "${CMAKE_CHECKSUMS}"
+
+          EXPECTED_SHA256=$(awk -v archive="${CMAKE_ARCHIVE}" '$2 == archive { print $1 }' "${CMAKE_CHECKSUMS}")
+          [[ "${EXPECTED_SHA256}" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo "::error::the signed checksum manifest has no unique SHA-256 for ${CMAKE_ARCHIVE}"; exit 1; }
+          echo "${EXPECTED_SHA256}  ${RUNNER_TEMP}/${CMAKE_ARCHIVE}" | sha256sum --check --strict -
+          tar -xzf "${RUNNER_TEMP}/${CMAKE_ARCHIVE}" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/cmake-${CMAKE_VERSION}-linux-${CMAKE_ARCH}/bin" >> "$GITHUB_PATH"
 
       # The caches only save work: the package is checked against the lock again at configure (source sha, money schema
       # sha256 and version), the deps prefix by its stamp, so a stale cache is refused, never used.
