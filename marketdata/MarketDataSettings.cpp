@@ -477,6 +477,8 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
     s.candleHistory = positive(r, "MD_CANDLE_HISTORY", s.candleHistory);
     s.candlesLimitMax = positive(r, "MD_CANDLES_LIMIT_MAX", s.candlesLimitMax);
     s.wsMaxConnections = positive(r, "MD_WS_MAX_CONNECTIONS", s.wsMaxConnections);
+    s.sourceMaxConnections = positive(r, "MD_SOURCE_MAX_CONNECTIONS", s.sourceMaxConnections);
+    s.sourceMaxPendingConnections = positive(r, "MD_SOURCE_MAX_PENDING", s.sourceMaxPendingConnections);
     s.wsQueueBytes = positive(r, "MD_WS_QUEUE_BYTES", s.wsQueueBytes);
     s.wsUnwritableCloseMs = positive(r, "MD_WS_UNWRITABLE_CLOSE_MS", s.wsUnwritableCloseMs);
     s.wsIdleMs = positive(r, "MD_WS_IDLE_MS", s.wsIdleMs);
@@ -498,6 +500,16 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
     {
         r.problem(INVALID + std::string("MD_SOURCE_IPV6_PREFIX: a prefix length of an IPv6 address (1 to 128), got ") +
             std::to_string(s.sourceV6PrefixBits));
+    }
+    if (s.sourceMaxConnections >= s.wsMaxConnections)
+    {
+        r.problem("MD_SOURCE_MAX_CONNECTIONS (" + std::to_string(s.sourceMaxConnections) + ") must be below "
+            "MD_WS_MAX_CONNECTIONS (" + std::to_string(s.wsMaxConnections) + ")");
+    }
+    if (s.sourceMaxPendingConnections >= s.sourceMaxConnections)
+    {
+        r.problem("MD_SOURCE_MAX_PENDING (" + std::to_string(s.sourceMaxPendingConnections) + ") must be below "
+            "MD_SOURCE_MAX_CONNECTIONS (" + std::to_string(s.sourceMaxConnections) + ")");
     }
 
     // the process shell

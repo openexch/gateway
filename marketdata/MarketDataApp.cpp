@@ -284,6 +284,8 @@ public:
         ws.port = s.common.publicBind.port;
         ws.ioThreads = static_cast<int>(s.common.ioThreads);
         ws.maxConnections = s.wsMaxConnections;
+        ws.sourceMaxConnections = s.sourceMaxConnections;
+        ws.sourceMaxPendingConnections = s.sourceMaxPendingConnections;
         ws.queueBytes = s.wsQueueBytes;
         ws.unwritableCloseMs = s.wsUnwritableCloseMs;
         ws.idleMs = s.wsIdleMs;
@@ -419,9 +421,14 @@ public:
         line("counter", "me_heartbeats_total", "ClusterHeartbeat frames of the ME.", std::to_string(s.heartbeats.load()));
         line("counter", "me_session_ends_total", "ME session ends and leader changes (every ladder reset).",
             std::to_string(s.sessionsEnded.load()));
-        line("gauge", "ws_connections", "WebSocket connections held.", std::to_string(w.connections.load()));
+        line("gauge", "ws_connections", "Accepted public sockets held, including incomplete HTTP requests.",
+            std::to_string(w.connections.load()));
         line("counter", "ws_refused_total", "Connections closed at accept above MD_WS_MAX_CONNECTIONS.",
             std::to_string(w.refused.load()));
+        out += "# HELP " + p + "ws_source_refused_total Connections refused by a TCP-source quota.\n# TYPE " + p +
+            "ws_source_refused_total counter\n" + p + "ws_source_refused_total{reason=\"connections\"} " +
+            std::to_string(w.sourceRefusedConnections.load()) + "\n" + p +
+            "ws_source_refused_total{reason=\"pending\"} " + std::to_string(w.sourceRefusedPending.load()) + "\n";
         line("counter", "ws_ops_refused_total", "Client actions dropped because the command ring was full.",
             std::to_string(w.opsRefused.load()));
         line("counter", "ws_resyncs_total", "Fresh initial states sent after a queue bound.", std::to_string(s.resyncs.load()));
