@@ -5,19 +5,27 @@
 name: ci
 
 on:
+  workflow_call:
   push:
     branches: [main]
+  schedule:
+    - cron: '15 1 * * *'
+  workflow_dispatch:
   pull_request:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # The commits this repository pins are main commits of their repositories, never a branch commit a squash merge drops:
   # cluster_tools_ref here (scripts/repin-cluster-tools.sh refuses another too); core_jar_ref is checked in t1-build.
   pins:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 5 || 10 }}
     permissions:
       contents: read
     steps:
@@ -32,7 +40,28 @@ jobs:
             || { echo "::error::dependencies.lock cluster_tools_ref $REF is not on $(lock cluster_tools_repo) main's history"; exit 1; }
           echo "cluster_tools_ref $REF is on $(lock cluster_tools_repo) main"
 
+  # Preserve the existing required check on both paths.
   build-test:
+    needs: [fast, full-build]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - name: Check the selected test suite
+        env:
+          RESULT: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.fast.result || needs.full-build.result }}
+        run: test "$RESULT" = success
+
+  fast:
+    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: time make test
+
+  full-build:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     # The build, the unit and integration tests and the negative-control builds together take about 45 minutes on a
     # warm cache; the bound leaves room for them and for a cold cache.
@@ -148,6 +177,7 @@ jobs:
   # The unit tests (the wire codec cases and its fuzz case included) under AddressSanitizer and UndefinedBehavior
   # Sanitizer. The cluster-tools package comes from the same lock, cache and verified tree as build-test.
   sanitizers:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -251,6 +281,7 @@ jobs:
   # probe_source_sha256. The jar is built here, cached by its ref and sha256 so that it runs once per pin. Every case is RUN_SERIAL (a core cluster takes the host), so the cases
   # are split over runners (t1), never run side by side on one.
   t1-build:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:

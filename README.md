@@ -335,7 +335,9 @@ New settings with defaults: `STREAM_REQUEST_TIMEOUT_MS` 5000, `STREAM_WS_MAX_MES
 `STREAM_WS_SEND_BUFFER_BYTES` (default: the OS buffer), `STREAM_ENGINE_POLL_MS` 1000,
 `STREAM_ENGINE_POLL_TIMEOUT_MS` 500, `STREAM_ENGINE_FRAME_MIN_MS` 1000, `STREAM_ENGINE_MAX_BODY_BYTES` 1048576.
 
-T1: `ctest -L t1` with `-DGW_IT_CORE_JAR` and `-DGW_IT_PROBE_JAR`. CI runs them on every pull request (jobs
+Ordinary PRs run `make test` (also `make fast`) within a five-minute job. This checks packaging, schema IDs, dependency locks and C++ latency histograms. The full binary build, sanitizers and T1 run on main, nightly, manually, before a release and on PRs labelled `full-ci` before the next push. Locally, `make full BUILD_DIR=build` builds and runs the tests enabled in that CMake configuration.
+
+Run T1 with `ctest -L t1` after configuring `-DGW_IT_CORE_JAR` and `-DGW_IT_PROBE_JAR`. In full CI (jobs
 `t1-build` and `t1`): the core jar is built at the commit of `tests/it/t1-inputs.lock` (a core main commit whose
 `money-schema.xml` is the `money_schema_blob` of `dependencies.lock`; CI checks both) and checked by sha256, CoreProbe
 is compiled from its pinned source, and the cases are split over runners by `tests/it/t1_shards.py`. The money schema
