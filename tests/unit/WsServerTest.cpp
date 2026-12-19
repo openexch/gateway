@@ -40,8 +40,10 @@ namespace {
 class Edge
 {
 public:
-    explicit Edge(std::int64_t anonMaxConnections = 500) :
-        auth(authSettings(), AuthMaterial{}, nullptr, nullptr), ring(1024), core(settings(), fake, [this] { return config; })
+    explicit Edge(std::int64_t anonMaxConnections = 500, std::int64_t sourceMaxConnections = 64,
+        std::int64_t sourceMaxPendingConnections = 8, std::int64_t userMaxConnections = 8) :
+        auth(authSettings(), AuthMaterial{}, nullptr, nullptr), ring(1024),
+        core(coreSettings(userMaxConnections), fake, [this] { return config; })
     {
         config = std::make_shared<gs::CoreConfig>();
         st::WsServerSettings s;
@@ -51,6 +53,9 @@ public:
         s.pingMs = 60'000; // no ping during a case: a quiet connection's read times out
         s.idleMs = 5000;
         s.maxMessageBytes = 4096;
+        s.sourceMaxConnections = sourceMaxConnections;
+        s.sourceMaxPendingConnections = sourceMaxPendingConnections;
+        s.userMaxConnections = userMaxConnections;
         s.anonMaxConnections = anonMaxConnections;
         server = std::make_unique<st::WsServer>(s, auth, ring);
         std::string error;
@@ -74,6 +79,12 @@ public:
         AuthenticatorSettings a;
         a.modes = auth_mode::DEV;
         return a;
+    }
+    static st::StreamCoreSettings coreSettings(std::int64_t userMaxConnections)
+    {
+        st::StreamCoreSettings s = settings();
+        s.userMaxConnections = userMaxConnections;
+        return s;
     }
     static std::int64_t nowNs()
     {
@@ -244,6 +255,8 @@ public:
     std::vector<json::object> frames;
 };
 
+bool waitFor(const std::function<bool()> &done, int ms = 2000);
+
 TEST(ws_listener_refuses_non_loopback_plaintext)
 {
     Authenticator auth(Edge::authSettings(), AuthMaterial{}, nullptr, nullptr);
@@ -266,6 +279,74 @@ TEST(ws_first_frame_auth)
     c.send(R"({"op":"subscribe","channels":["orders"]})");
     CHECK_MSG(c.until("subscribed").has_value(), "first-frame auth: the subscribe is answered");
     CHECK_MSG(c.until("snapshot").has_value(), "first-frame auth: the snapshot follows");
+}
+
+// Pending and total accepted sockets from one normalized TCP source have separate caps. Authentication releases only
+// the pending share, and a closed established connection releases the accepted share for an ordinary reconnect.
+TEST(ws_source_connection_caps)
+{
+    {
+        Edge edge(500, 4, 2);
+        WsClient first;
+        WsClient second;
+        CHECK(first.connect(edge.port()));
+        CHECK(second.connect(edge.port()));
+        WsClient over;
+        CHECK_MSG(!over.connect(edge.port()), "a third pending connection from one source was accepted");
+        CHECK(1 == edge.server->counters().sourceRefusedPending.load());
+        first.send(R"({"op":"auth","token":"dev:480"})");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        WsClient afterAuth;
+        CHECK_MSG(afterAuth.connect(edge.port()), "authentication did not release the source's pending share");
+    }
+    {
+        Edge edge(500, 2, 1);
+        WsClient first;
+        WsClient second;
+        CHECK(first.connect(edge.port(), { { "Authorization", "Bearer dev:481" } }));
+        CHECK(second.connect(edge.port(), { { "Authorization", "Bearer dev:482" } }));
+        WsClient over;
+        CHECK_MSG(!over.connect(edge.port()), "one source exceeded its accepted connection cap");
+        CHECK(1 == edge.server->counters().sourceRefusedConnections.load());
+        first.ws.close(websocket::close_code::normal);
+        CHECK(waitFor([&] { return 1 == edge.server->counters().connections.load(); }));
+        WsClient reconnect;
+        CHECK_MSG(reconnect.connect(edge.port(), { { "Authorization", "Bearer dev:483" } }),
+            "a closed source slot was not reusable by a legitimate reconnect");
+    }
+}
+
+// A principal cannot retain the global pool through many responsive sessions; another principal still connects, and a
+// released slot can be reused by the capped principal.
+TEST(ws_user_connection_cap)
+{
+    Edge edge(500, 64, 8, 2);
+    WsClient first;
+    WsClient second;
+    CHECK(first.connect(edge.port(), { { "Authorization", "Bearer dev:490" } }));
+    CHECK(second.connect(edge.port(), { { "Authorization", "Bearer dev:490" } }));
+    WsClient over;
+    unsigned status = 0;
+    std::string subprotocol;
+    CHECK_MSG(!over.connect(edge.port(), "/ws/v2", { { "Authorization", "Bearer dev:490" } }, status, subprotocol) &&
+            429 == status,
+        "a user above its connection cap was not refused with HTTP 429");
+    WsClient firstFrameOver;
+    CHECK(firstFrameOver.connect(edge.port()));
+    firstFrameOver.send(R"({"op":"auth","token":"dev:490"})");
+    while (firstFrameOver.next().has_value())
+    {
+    }
+    CHECK_MSG(1013 == firstFrameOver.closeCode, "first-frame auth above the user cap did not close 1013");
+    CHECK(2 == edge.server->counters().userRefusedCapacity.load());
+    WsClient other;
+    CHECK_MSG(other.connect(edge.port(), { { "Authorization", "Bearer dev:491" } }),
+        "one capped user prevented another user from connecting");
+    first.ws.close(websocket::close_code::normal);
+    CHECK(waitFor([&] { return 2 == edge.server->counters().connections.load(); }));
+    WsClient reconnect;
+    CHECK_MSG(reconnect.connect(edge.port(), { { "Authorization", "Bearer dev:490" } }),
+        "a user could not reconnect after releasing a connection");
 }
 
 TEST(ws_subprotocol_and_header_credentials)
@@ -476,7 +557,7 @@ std::optional<json::object> nextObject(WsClient &c)
     return json::parse(*f).as_object();
 }
 
-bool waitFor(const std::function<bool()> &done, int ms = 2000)
+bool waitFor(const std::function<bool()> &done, int ms)
 {
     const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     while (std::chrono::steady_clock::now() < end)

@@ -226,6 +226,10 @@ struct StreamSettings
     std::int64_t heartbeatMs = 5000;
     std::int64_t wsQueueMessages = 256;
     std::int64_t wsQueueBytes = 1'048'576;
+    std::int64_t sourceMaxConnections = 64; // accepted connections from one TCP source, below <P>_MAX_CONNECTIONS
+    std::int64_t sourceMaxPendingConnections = 8; // pre-auth connections from one source, below sourceMaxConnections
+    std::int64_t sourceV6PrefixBits = 64; // IPv6 sources share connection quotas per this prefix
+    std::int64_t userMaxConnections = 8; // established connections for one authenticated user, below <P>_MAX_CONNECTIONS
     std::int64_t anonMaxConnections = 500;  // anonymous (engine status only) connections, below <P>_MAX_CONNECTIONS
     std::int64_t anonQueueMessages = 8;     // an anonymous connection's outbound bound
     std::int64_t anonQueueBytes = 65'536;

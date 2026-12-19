@@ -738,8 +738,14 @@ Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
 Sec-WebSocket-Protocol: bearer, q3W0mB8x...
 ```
 
-At most `STREAM_MAX_CONNECTIONS` (2000) connections per instance; above that the socket is closed at accept. Of
-those, at most `STREAM_ANON_MAX_CONNECTIONS` (500) may be anonymous (5.8).
+At most `STREAM_MAX_CONNECTIONS` (2000) connections per instance; above that the socket is closed at accept. One TCP
+source may hold at most `STREAM_SOURCE_MAX_CONNECTIONS` (64) accepted sockets, including at most
+`STREAM_SOURCE_MAX_PENDING` (8) sockets that have not authenticated or opened anonymously. IPv6 addresses share these
+quotas by `STREAM_SOURCE_IPV6_PREFIX` (64) bits, and IPv4-mapped addresses share the IPv4 source's quota. One
+authenticated user may hold at most `STREAM_USER_MAX_CONNECTIONS` (8) sockets. Source and user caps must remain below
+the global cap, retaining capacity for other users' new and reconnecting clients. A source refusal closes at accept; a
+user refusal is HTTP 429 before upgrade or close 1013 `USER_CAPACITY` after first-frame authentication. Of the global
+connections, at most `STREAM_ANON_MAX_CONNECTIONS` (500) may be anonymous (5.8).
 
 ### 5.2 Client frames
 
@@ -856,7 +862,7 @@ connection is closed with code 4001 (`RESYNC`): nothing is dropped silently. Rec
 | 1003 | a binary frame (text frames only) |
 | 1008 | first-frame auth failed (`UNAUTHORIZED`), timed out (`AUTH_TIMEOUT`), or the first frame was neither `{"op":"auth","token":"..."}` nor the anonymous `{"op":"subscribe","channels":["engine"]}` |
 | 1009 | a client frame above `STREAM_WS_MAX_MESSAGE_BYTES` |
-| 1013 | first-frame auth could not be checked (`AUTH_UNAVAILABLE`), the stream could not open the connection (`OVERLOADED`), or the anonymous connections are at `STREAM_ANON_MAX_CONNECTIONS` (`ANON_CAPACITY`) |
+| 1013 | first-frame auth could not be checked (`AUTH_UNAVAILABLE`), the user is at `STREAM_USER_MAX_CONNECTIONS` (`USER_CAPACITY`), the stream could not open the connection (`OVERLOADED`), or anonymous connections are at `STREAM_ANON_MAX_CONNECTIONS` (`ANON_CAPACITY`) |
 | 4001 | `RESYNC`: the outbound bound was reached (5.6) |
 | 4003 | a client frame named a user |
 
@@ -911,6 +917,9 @@ counts as an auth failure; `/metrics` shows `stream_ws_anon_connections` and
 | `STREAM_USER_LINGER_MS` | 30000 | a reconnect inside it is served from the stream's cache |
 | `STREAM_QUERY_RATE`, `STREAM_QUERY_BURST` | 50/s, 10 | core reads per stream instance (snapshots, balances) |
 | `STREAM_MAX_CONNECTIONS` | 2000 | WebSocket connections per instance |
+| `STREAM_SOURCE_MAX_CONNECTIONS`, `STREAM_SOURCE_MAX_PENDING` | 64, 8 | accepted and pre-auth connections per TCP source; each cap retains global capacity for other sources |
+| `STREAM_SOURCE_IPV6_PREFIX` | 64 | IPv6 source quota prefix; IPv4-mapped addresses use their IPv4 source |
+| `STREAM_USER_MAX_CONNECTIONS` | 8 | authenticated connections per user; 429 before upgrade or close 1013 after first-frame auth |
 | `STREAM_ANON_MAX_CONNECTIONS` | 500 | anonymous (engine status only) connections, inside `STREAM_MAX_CONNECTIONS` and below it; above, the first frame is closed 1013 |
 | `STREAM_ANON_WS_QUEUE_MESSAGES`, `STREAM_ANON_WS_QUEUE_BYTES` | 8, 65536 | an anonymous connection's outbound bound; 4001 close |
 

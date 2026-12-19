@@ -285,8 +285,13 @@ Or none, for the engine status only: a first frame `{"op":"subscribe","channels"
 anonymous connection that gets `engine` and `election` frames and nothing of any user, at most
 `STREAM_ANON_MAX_CONNECTIONS` (500, below `STREAM_MAX_CONNECTIONS`) per instance (docs/api.md 5.8).
 
+Connection admission also keeps one actor below the global pool: one TCP source holds at most
+`STREAM_SOURCE_MAX_CONNECTIONS` (64) accepted and `STREAM_SOURCE_MAX_PENDING` (8) pre-auth sockets (IPv6 shares a
+`STREAM_SOURCE_IPV6_PREFIX`, default /64), and one authenticated user holds at most `STREAM_USER_MAX_CONNECTIONS` (8).
+All are configurable; source and user totals must remain below `STREAM_MAX_CONNECTIONS`.
+
 A query string is refused with 400. Any `userId` in a client frame closes the connection with 4003. Other
-close codes: 1008 auth failure or timeout, 1013 users store unavailable, ring full or the anonymous cap, 1001 idle.
+close codes: 1008 auth failure or timeout, 1013 users store unavailable, ring full, user cap or the anonymous cap, 1001 idle.
 
 Client frames: `subscribe` `{channels: orders|fills|balances|engine, resume:{eventSeq}?}`, `unsubscribe`, `ping`,
 each with exactly these keys; another key or a key named twice is an `error` frame.

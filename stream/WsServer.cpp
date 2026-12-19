@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include <boost/asio/dispatch.hpp>
@@ -192,6 +193,93 @@ struct WsServer::Impl
 
     void accept();
 
+    enum class SourceAdmission
+    {
+        ACCEPTED,
+        CONNECTION_LIMIT,
+        PENDING_LIMIT,
+    };
+    struct SourceQuota
+    {
+        std::int64_t connections = 0;
+        std::int64_t pending = 0;
+    };
+
+    SourceAdmission reserveSource(const std::string &source)
+    {
+        std::lock_guard<std::mutex> lock(quotaMutex);
+        SourceQuota &q = sourceQuotas[source];
+        if (q.connections >= settings.sourceMaxConnections)
+        {
+            return SourceAdmission::CONNECTION_LIMIT;
+        }
+        if (q.pending >= settings.sourceMaxPendingConnections)
+        {
+            return SourceAdmission::PENDING_LIMIT;
+        }
+        q.connections++;
+        q.pending++;
+        return SourceAdmission::ACCEPTED;
+    }
+
+    void establishSource(const std::string &source)
+    {
+        std::lock_guard<std::mutex> lock(quotaMutex);
+        const auto it = sourceQuotas.find(source);
+        if (it != sourceQuotas.end() && it->second.pending > 0)
+        {
+            it->second.pending--;
+        }
+    }
+
+    void releaseSource(const std::string &source, bool pending)
+    {
+        std::lock_guard<std::mutex> lock(quotaMutex);
+        const auto it = sourceQuotas.find(source);
+        if (it == sourceQuotas.end())
+        {
+            return;
+        }
+        if (pending && it->second.pending > 0)
+        {
+            it->second.pending--;
+        }
+        if (it->second.connections > 0)
+        {
+            it->second.connections--;
+        }
+        if (0 == it->second.connections)
+        {
+            sourceQuotas.erase(it);
+        }
+    }
+
+    bool reserveUser(std::int64_t userId)
+    {
+        std::lock_guard<std::mutex> lock(quotaMutex);
+        std::int64_t &held = userConnections[userId];
+        if (held >= settings.userMaxConnections)
+        {
+            return false;
+        }
+        held++;
+        return true;
+    }
+
+    void releaseUser(std::int64_t userId)
+    {
+        std::lock_guard<std::mutex> lock(quotaMutex);
+        const auto it = userConnections.find(userId);
+        if (it == userConnections.end())
+        {
+            return;
+        }
+        if (--it->second <= 0)
+        {
+            userConnections.erase(it);
+        }
+    }
+
     WsServerSettings settings;
     WsServer::EdgeAnswer edge; // GET /ready/edge, set before start
     Authenticator &auth;
@@ -201,6 +289,9 @@ struct WsServer::Impl
     Waker waker;
     WsCounters counters;
     std::atomic<std::uint64_t> nextConnId{ 1 };
+    std::mutex quotaMutex;
+    std::unordered_map<std::string, SourceQuota> sourceQuotas;
+    std::unordered_map<std::int64_t, std::int64_t> userConnections;
     std::uint16_t port = 0;
     std::vector<std::thread> threads;
     std::mutex mutex;
@@ -236,13 +327,19 @@ bool Waker::stop(std::int64_t boundMs)
 class WsConn : public std::enable_shared_from_this<WsConn>
 {
 public:
-    WsConn(tcp::socket socket, WsServer::Impl &impl) :
-        m_ws(std::move(socket)), m_impl(impl), m_timer(m_ws.get_executor()), m_id(impl.nextConnId.fetch_add(1))
+    WsConn(tcp::socket socket, WsServer::Impl &impl, std::string source) :
+        m_ws(std::move(socket)), m_impl(impl), m_timer(m_ws.get_executor()), m_id(impl.nextConnId.fetch_add(1)),
+        m_source(std::move(source))
     {
     }
 
     ~WsConn()
     {
+        if (m_userReserved)
+        {
+            m_impl.releaseUser(m_userId);
+        }
+        m_impl.releaseSource(m_source, m_sourcePending);
         m_impl.counters.connections.fetch_sub(1, std::memory_order_relaxed);
         if (m_anonymous)
         {
@@ -391,7 +488,12 @@ private:
                             return;
                     }
                 }
-                self->m_userId = result.principal.userId;
+                if (!self->admitUser(result.principal.userId))
+                {
+                    self->httpError(429, api::code::RATE_LIMITED, "too many connections",
+                        "this user has reached STREAM_USER_MAX_CONNECTIONS");
+                    return;
+                }
                 self->acceptUpgrade();
             });
         });
@@ -499,6 +601,28 @@ private:
     }
 
     // ---------------------------------------------------------------- after the upgrade
+
+    bool admitUser(std::int64_t userId)
+    {
+        if (!m_impl.reserveUser(userId))
+        {
+            m_impl.counters.userRefusedCapacity.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        m_userId = userId;
+        m_userReserved = true;
+        establishSource();
+        return true;
+    }
+
+    void establishSource()
+    {
+        if (m_sourcePending)
+        {
+            m_impl.establishSource(m_source);
+            m_sourcePending = false;
+        }
+    }
 
     void open()
     {
@@ -760,6 +884,7 @@ private:
             return;
         }
         m_anonymous = true; // counted until the connection is destroyed
+        establishSource();
         m_authDeadlineNs = -1;
         m_anonOps.emplace(m_impl.settings.anonOpsPerSecond, 1000, m_impl.settings.anonOpsBurst);
         open();
@@ -805,7 +930,11 @@ private:
                     self->closeWith(later ? 1013 : 1008, later ? "AUTH_UNAVAILABLE" : "UNAUTHORIZED");
                     return;
                 }
-                self->m_userId = result.principal.userId;
+                if (!self->admitUser(result.principal.userId))
+                {
+                    self->closeWith(1013, "USER_CAPACITY");
+                    return;
+                }
                 self->m_authDeadlineNs = -1;
                 self->open();
             });
@@ -1034,10 +1163,13 @@ private:
     std::shared_ptr<WsOutlet> m_outlet;
     std::string m_authorization;
     std::string m_apiKey;
+    std::string m_source;
     bool m_subprotocol = false;
     std::int64_t m_userId = 0;
     std::int64_t m_frameUserId = 0;
     bool m_anonymous = false; // counted in anonConnections
+    bool m_sourcePending = true;
+    bool m_userReserved = false;
     std::optional<TokenBucketMs> m_anonOps; // subscribe and unsubscribe ops of an anonymous connection
     bool m_upgraded = false;
     bool m_opened = false;
@@ -1106,14 +1238,35 @@ void WsServer::Impl::accept()
         }
         else
         {
-            counters.connections.fetch_add(1, std::memory_order_relaxed);
-            if (settings.sendBufferBytes > 0)
+            beast::error_code sourceEc;
+            const tcp::endpoint peer = socket.remote_endpoint(sourceEc);
+            const std::string source = sourceEc ? std::string() :
+                budgetKey(normalized(peer.address()).to_string(), settings.sourceV6PrefixBits);
+            const SourceAdmission admitted = sourceEc ? SourceAdmission::CONNECTION_LIMIT : reserveSource(source);
+            if (SourceAdmission::ACCEPTED != admitted)
             {
+                if (SourceAdmission::PENDING_LIMIT == admitted)
+                {
+                    counters.sourceRefusedPending.fetch_add(1, std::memory_order_relaxed);
+                }
+                else
+                {
+                    counters.sourceRefusedConnections.fetch_add(1, std::memory_order_relaxed);
+                }
                 beast::error_code ignored;
-                socket.set_option(net::socket_base::send_buffer_size(static_cast<int>(
-                    std::min<std::int64_t>(settings.sendBufferBytes, INT32_MAX))), ignored);
+                socket.close(ignored);
             }
-            std::make_shared<WsConn>(std::move(socket), *this)->start();
+            else
+            {
+                counters.connections.fetch_add(1, std::memory_order_relaxed);
+                if (settings.sendBufferBytes > 0)
+                {
+                    beast::error_code ignored;
+                    socket.set_option(net::socket_base::send_buffer_size(static_cast<int>(
+                        std::min<std::int64_t>(settings.sendBufferBytes, INT32_MAX))), ignored);
+                }
+                std::make_shared<WsConn>(std::move(socket), *this, source)->start();
+            }
         }
         accept();
     });
