@@ -235,14 +235,14 @@ jobs:
           "${CURL[@]}" -o "${CMAKE_CHECKSUMS}.asc" "${CMAKE_RELEASE}/cmake-${CMAKE_VERSION}-SHA-256.txt.asc"
 
           gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys "${CMAKE_SIGNING_KEY}"
-          IMPORTED_KEY=$(gpg --batch --with-colons --fingerprint "${CMAKE_SIGNING_KEY}" \
-            | awk -F: '$1 == "fpr" { print $10; exit }')
-          [ "${IMPORTED_KEY}" = "${CMAKE_SIGNING_KEY}" ] \
-            || { echo "::error::the imported CMake signing key has fingerprint ${IMPORTED_KEY}"; exit 1; }
           CMAKE_KEYRING="${GNUPGHOME}/cmake-release.gpg"
           gpg --batch --export "${CMAKE_SIGNING_KEY}" > "${CMAKE_KEYRING}"
           [ -s "${CMAKE_KEYRING}" ] || { echo "::error::the CMake signing key could not be exported"; exit 1; }
-          gpgv --keyring "${CMAKE_KEYRING}" "${CMAKE_CHECKSUMS}.asc" "${CMAKE_CHECKSUMS}"
+          # Kitware signs with a subkey. VALIDSIG reports its fingerprint before the primary key's fingerprint.
+          SIGNER=$(gpgv --status-fd=1 --keyring "${CMAKE_KEYRING}" "${CMAKE_CHECKSUMS}.asc" "${CMAKE_CHECKSUMS}" \
+            | awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" { print $3 }')
+          [ "${SIGNER}" = "${CMAKE_SIGNING_KEY}" ] \
+            || { echo "::error::unexpected CMake signing fingerprint: ${SIGNER}"; exit 1; }
 
           EXPECTED_SHA256=$(awk -v archive="${CMAKE_ARCHIVE}" '$2 == archive { print $1 }' "${CMAKE_CHECKSUMS}")
           [[ "${EXPECTED_SHA256}" =~ ^[0-9a-f]{64}$ ]] \
