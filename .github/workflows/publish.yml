@@ -73,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # main's history: a dispatched ref must be on it
+          fetch-depth: 0 # main's history: every selected commit must be on it
 
       - name: Resolve the build
         id: r
@@ -111,8 +111,6 @@ jobs:
               else
                 refuse "ref '${INPUT_REF}' is not a branch, a tag or a full 40-hex sha of this repository (short shas are refused)"
               fi
-              git merge-base --is-ancestor "${SHA}" refs/remotes/origin/main \
-                || refuse "${SHA} (from '${INPUT_REF}') is not on main's history; only main commits are published"
               REF=refs/heads/main; CHANNEL=edge
               # A dry run builds and packages both architectures and pushes nothing.
               [ "${DRY_RUN}" = "true" ] || PUSH_GHCR=true
@@ -120,6 +118,8 @@ jobs:
             *) refuse "unexpected event ${EVENT}" ;;
           esac
           [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]] || refuse "resolved sha '${SHA}' is not a full sha"
+          git merge-base --is-ancestor "${SHA}" refs/remotes/origin/main \
+            || refuse "${SHA} (from '${INPUT_REF:-${GITHUB_REF}}') is not on main's history; only main commits are published"
           # The money schema this build speaks: the pin in dependencies.lock at the built commit, by content (blob id and
           # sha256, the field the console's gate compares). The file is read from core main's history
           # (scripts/fetch-money-schema.sh) and its version must be the lock's.
