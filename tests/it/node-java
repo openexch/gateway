@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Reserve one physical core in the test JVM only. Never change Maven's or the invoking shell's mask.
 set -eu
-java_bin=${KIT_TEST_JAVA:-java}
+java_bin=java
+: "${CORE_ROLE:?missing Core member role}" "${AERON_DIR:?missing Core driver directory}"
+[ "$CORE_ROLE" = member ] || exit 78
+echo "T1 Core launch CORE_ROLE=$CORE_ROLE AERON_DIR=$AERON_DIR" >&2
+set -- "-Dcore.role=$CORE_ROLE" "-Daeron.driver.dir=$AERON_DIR" "$@"
 if [ -n "${NODE_HTTP_CPU_SET:-}" ]; then
     exec "$java_bin" "$@"
 fi

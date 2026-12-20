@@ -509,6 +509,10 @@ jobs:
           set -euo pipefail
           sudo sysctl -w net.core.rmem_max=16777216 net.core.wmem_max=16777216
 
+      - name: Verify Core member startup and authenticated session
+        timeout-minutes: 3
+        run: python3 -I tests/it/check_core_session.py build/t1-inputs
+
       - name: T1 cases of shard ${{ matrix.shard }}
         # bounded below the job timeout, so that the reports and the work directories are still uploaded
         timeout-minutes: 30
