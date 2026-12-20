@@ -58,6 +58,7 @@ def node_port(base, node):
     return base + node * PORT_STRIDE + NODE_ENDPOINT_OFFSET
 
 
+NODE_JAVA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "node-java")
 JAVA_OPTS = ["--add-opens", "java.base/jdk.internal.misc=ALL-UNNAMED", "--add-opens", "java.base/java.nio=ALL-UNNAMED",
              "--add-opens", "java.base/sun.nio.ch=ALL-UNNAMED",
              # the archive boot reads record checksums through java.util.zip.CRC32C (core deploy/bin/core-launch)
@@ -201,7 +202,7 @@ class Cluster:
                        CLUSTER_PORT_BASE=str(base), CLUSTER_PORT_STRIDE="100", BASE_DIR=d, CORE_AUTH_KEYS=CORE_KEYS,
                        CORE_NODE_PORT=str(node_port(base, i)), **CORE_PROFILE_ENV)
             log = open(os.path.join(self.work, f"core{i}.log"), "w")
-            p = subprocess.Popen(["java"] + JAVA_OPTS + [f"-Daeron.dir={self.shm}/core{i}", "-jar", self.args.core_jar],
+            p = subprocess.Popen([NODE_JAVA] + JAVA_OPTS + [f"-Daeron.dir={self.shm}/core{i}", "-jar", self.args.core_jar],
                                  env=env, stdout=log, stderr=subprocess.STDOUT)
             self.procs[i] = p
             self.pids[i] = p.pid
