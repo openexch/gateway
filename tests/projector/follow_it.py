@@ -90,14 +90,10 @@ import urllib.request
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "it"))
 import session_it  # noqa: E402  (the money wire ceiling and the core profile settings, one copy)
 
-SECRET_ADMIN = "11" * 32
-SECRET_GATEWAY = "55" * 32
-SECRET_BRIDGE = "77" * 32  # obviously fake fixture keys
-CORE_KEYS = (f"1:ADMIN:{SECRET_ADMIN}::users=*;5:GATEWAY:{SECRET_GATEWAY}::users=*;"
-             f"7:BRIDGE:{SECRET_BRIDGE}::users=*")
-GATEWAY_KEY = f"5:GATEWAY:{SECRET_GATEWAY}"
-ADMIN_KEY = f"1:ADMIN:{SECRET_ADMIN}"
-BRIDGE_KEY = f"7:BRIDGE:{SECRET_BRIDGE}"
+CORE_KEYS = session_it.CORE_KEYS
+GATEWAY_KEY = session_it.GATEWAY_KEY
+ADMIN_KEY = session_it.ADMIN_KEY
+BRIDGE_KEY = session_it.BRIDGE_KEY
 JAVA_OPTS = session_it.JAVA_OPTS
 FP = 100_000_000
 GENESIS = 7
@@ -216,7 +212,7 @@ class Cluster:
                        CORE_AUTH_KEYS=CORE_KEYS, CORE_NODE_PORT=str(self.node_port(m)),
                        CORE_ARCHIVE_REPLAY_PROBE_STREAM=str(REPLAY_STREAM), **session_it.CORE_PROFILE_ENV,
                        **self.extra)
-            aeron_dir = f"{self.shm}/core{m}"
+            aeron_dir = f"{self.shm}/core{m}-core-{m}-driver"
             if self.args.core_driver == "external":
                 # the member's own external driver (its host's aeronmd): it outlives a member crash, like on a host
                 aeron_dir = f"{self.shm}/drv{m}"
@@ -225,12 +221,12 @@ class Cluster:
                     self.drivers[m] = subprocess.Popen([os.path.join(self.args.bin_dir, "gw_test_media_driver"),
                                                         aeron_dir], stdout=dlog, stderr=subprocess.STDOUT)
                     wait_for(lambda: os.path.exists(os.path.join(aeron_dir, "cnc.dat")), 10, 0.1)
-                env.update(TRANSPORT_DRIVER_MODE="external", AERON_DIR=aeron_dir)
+                env["TRANSPORT_DRIVER_MODE"] = "external"
+            env["AERON_DIR"] = aeron_dir
             log = open(os.path.join(self.args.work, f"core{m}.log"), "a")
             log.write(f"---- start {self.restarts[m]}\n")
             log.flush()
-            self.procs[m] = subprocess.Popen(["java"] + JAVA_OPTS + [f"-Daeron.dir={aeron_dir}", "-jar",
-                                                                     self.args.core_jar],
+            self.procs[m] = subprocess.Popen([session_it.NODE_JAVA] + JAVA_OPTS + ["-jar", self.args.core_jar],
                                              env=env, stdout=log, stderr=subprocess.STDOUT)
             self.restarts[m] += 1
 

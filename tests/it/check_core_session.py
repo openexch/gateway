@@ -9,6 +9,8 @@ from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import session_it
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "projector"))
+import follow_it
 
 
 def ready(base):
@@ -23,11 +25,13 @@ def ready(base):
     return sorted(roles) == ["follower", "follower", "leader"]
 
 
-def check(inputs):
+def check(inputs, projector=False):
     args = SimpleNamespace(core_jar=str(inputs / "core-cluster.jar"), probe_jar=str(inputs / "CoreProbe.jar"),
-                           port_base=26700, mode="embedded")
+                           port_base=27700 if projector else 26700, mode="embedded")
     with tempfile.TemporaryDirectory() as work:
-        cluster = session_it.Cluster(args, work)
+        args.work = work
+        args.core_driver = "embedded"
+        cluster = follow_it.Cluster(args) if projector else session_it.Cluster(args, work)
         try:
             cluster.start()
             deadline = time.monotonic() + 60
@@ -48,4 +52,6 @@ def check(inputs):
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]).resolve())
+    inputs = Path(sys.argv[1]).resolve()
+    check(inputs)
+    check(inputs, projector=True)
