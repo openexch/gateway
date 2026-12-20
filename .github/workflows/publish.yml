@@ -5,7 +5,7 @@
 # each built and tested natively on an ubuntu-24.04 runner, and package.py refuses to stage an ELF file whose machine is
 # not its architecture's or that needs a glibc symbol version newer than 2.39 (Ubuntu 24.04's glibc).
 #
-# Separate from ci.yml on purpose: ci.yml proves the build and the tests on x86 for every PR; this workflow builds the
+# Separate from ci.yml on purpose: ci.yml verifies the full build and tests on main; this workflow builds the
 # shipped binaries on their own architecture and refuses to publish on a red test. The test gate lives inside the build
 # job: ctest runs before anything is staged or uploaded.
 name: publish
