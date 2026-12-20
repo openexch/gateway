@@ -79,7 +79,7 @@ CORE_PROFILE_ENV = {"CLUSTER_TIME_UNIT": "us", "ARCHIVE_FILE_SYNC_LEVEL": "0", "
 
 # Mirror Core KitTestSettings.MEMBER for the embedded three-member fixture.
 CORE_PROFILE_ENV.update(
-    CORE_AUTH_CREDENTIAL=MEMBER_KEY, TRANSPORT_DRIVER_MODE="embedded",
+    CORE_ROLE="member", CORE_AUTH_CREDENTIAL=MEMBER_KEY, TRANSPORT_DRIVER_MODE="embedded",
     TRANSPORT_IDLE_MODE="backoff", TRANSPORT_DRIVER_THREADING="shared",
     TRANSPORT_TERM_LENGTH="4m", TRANSPORT_LOG_TERM_LENGTH="16m", TRANSPORT_SNAPSHOT_TERM_LENGTH="8m",
     ENGINE_SHUTDOWN_TIMEOUT_MS="4000",
@@ -255,7 +255,7 @@ class Cluster:
                    CLUSTER_PORT_BASE=str(base), CLUSTER_PORT_STRIDE="100", BASE_DIR=d, CORE_AUTH_KEYS=CORE_KEYS,
                    AERON_DIR=self.driver_dir(i), CORE_NODE_PORT=str(node_port(base, i)), **CORE_PROFILE_ENV)
         with open(os.path.join(self.work, f"core{i}.log"), "a" if restart else "w") as log:
-            p = subprocess.Popen([NODE_JAVA] + JAVA_OPTS + ["-jar", self.args.core_jar, "member"],
+            p = subprocess.Popen([NODE_JAVA] + JAVA_OPTS + ["-jar", self.args.core_jar],
                                  env=env, stdout=log, stderr=subprocess.STDOUT)
         self.procs[i] = p
         self.pids[i] = p.pid
