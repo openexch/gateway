@@ -2,8 +2,11 @@
 
 This document describes the public API of the two gateway processes:
 
-- `oe-gateway` serves REST under `/api/v2` on `GATEWAY_HTTP_BIND`.
-- `oe-stream` serves the user stream over WebSocket at `/ws/v2` on `STREAM_WS_BIND`.
+- `oe-gateway` serves REST under `/api/v2` on the loopback-only `GATEWAY_HTTP_BIND` backend.
+- `oe-stream` serves the user stream over WebSocket at `/ws/v2` on the loopback-only `STREAM_WS_BIND` backend.
+
+Public clients must use HTTPS and WSS through a TLS terminator on the same host. Both backend listeners are plaintext,
+startup refuses wildcard or non-loopback binds, and the proxy-to-backend hop therefore remains inside the host.
 
 Both processes also serve `/health`, `/ready` and `/metrics` on their admin bind (`GATEWAY_ADMIN_BIND`,
 `STREAM_ADMIN_BIND`). These are operator endpoints and are never served on the public bind.
@@ -726,6 +729,11 @@ The subprotocol and the first frame carry a bearer token (demo, JWT or dev). An 
 A header credential that fails is answered over HTTP before the upgrade: 401 `UNAUTHORIZED`, 429 `RATE_LIMITED`,
 503 `AUTH_UNAVAILABLE` or `AUTH_BUSY`, with the error body of 1.1.
 
+An uncached demo token takes one `STREAM_TOKEN_LOOKUP_RATE` (60/min) and `STREAM_TOKEN_LOOKUP_BURST` (20) token for
+its source before the users store is asked. The source is the socket peer unless it is in `STREAM_TRUSTED_PROXIES`;
+then it is the right-most untrusted address in `STREAM_CLIENT_IP_HEADER` (`X-Forwarded-For`). Header, subprotocol and
+first-frame credentials share this budget, and IPv6 sources share it by `STREAM_SOURCE_IPV6_PREFIX` bits.
+
 ```http
 GET /ws/v2 HTTP/1.1
 Upgrade: websocket
@@ -735,8 +743,14 @@ Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
 Sec-WebSocket-Protocol: bearer, q3W0mB8x...
 ```
 
-At most `STREAM_MAX_CONNECTIONS` (2000) connections per instance; above that the socket is closed at accept. Of
-those, at most `STREAM_ANON_MAX_CONNECTIONS` (500) may be anonymous (5.8).
+At most `STREAM_MAX_CONNECTIONS` (2000) connections per instance; above that the socket is closed at accept. One TCP
+source may hold at most `STREAM_SOURCE_MAX_CONNECTIONS` (64) accepted sockets, including at most
+`STREAM_SOURCE_MAX_PENDING` (8) sockets that have not authenticated or opened anonymously. IPv6 addresses share these
+quotas by `STREAM_SOURCE_IPV6_PREFIX` (64) bits, and IPv4-mapped addresses share the IPv4 source's quota. One
+authenticated user may hold at most `STREAM_USER_MAX_CONNECTIONS` (8) sockets. Source and user caps must remain below
+the global cap, retaining capacity for other users' new and reconnecting clients. A source refusal closes at accept; a
+user refusal is HTTP 429 before upgrade or close 1013 `USER_CAPACITY` after first-frame authentication. Of the global
+connections, at most `STREAM_ANON_MAX_CONNECTIONS` (500) may be anonymous (5.8).
 
 ### 5.2 Client frames
 
@@ -853,7 +867,7 @@ connection is closed with code 4001 (`RESYNC`): nothing is dropped silently. Rec
 | 1003 | a binary frame (text frames only) |
 | 1008 | first-frame auth failed (`UNAUTHORIZED`), timed out (`AUTH_TIMEOUT`), or the first frame was neither `{"op":"auth","token":"..."}` nor the anonymous `{"op":"subscribe","channels":["engine"]}` |
 | 1009 | a client frame above `STREAM_WS_MAX_MESSAGE_BYTES` |
-| 1013 | first-frame auth could not be checked (`AUTH_UNAVAILABLE`), the stream could not open the connection (`OVERLOADED`), or the anonymous connections are at `STREAM_ANON_MAX_CONNECTIONS` (`ANON_CAPACITY`) |
+| 1013 | first-frame auth could not be checked (`AUTH_UNAVAILABLE`), the user is at `STREAM_USER_MAX_CONNECTIONS` (`USER_CAPACITY`), the stream could not open the connection (`OVERLOADED`), or anonymous connections are at `STREAM_ANON_MAX_CONNECTIONS` (`ANON_CAPACITY`) |
 | 4001 | `RESYNC`: the outbound bound was reached (5.6) |
 | 4003 | a client frame named a user |
 
@@ -908,6 +922,11 @@ counts as an auth failure; `/metrics` shows `stream_ws_anon_connections` and
 | `STREAM_USER_LINGER_MS` | 30000 | a reconnect inside it is served from the stream's cache |
 | `STREAM_QUERY_RATE`, `STREAM_QUERY_BURST` | 50/s, 10 | core reads per stream instance (snapshots, balances) |
 | `STREAM_MAX_CONNECTIONS` | 2000 | WebSocket connections per instance |
+| `STREAM_TOKEN_LOOKUP_RATE`, `STREAM_TOKEN_LOOKUP_BURST` | 60/min, 20 | uncached demo bearer tokens per source before a users-store lookup |
+| `STREAM_TRUSTED_PROXIES`, `STREAM_CLIENT_IP_HEADER` | unset, `X-Forwarded-For` | trusted source resolution for token lookup budgets |
+| `STREAM_SOURCE_MAX_CONNECTIONS`, `STREAM_SOURCE_MAX_PENDING` | 64, 8 | accepted and pre-auth connections per TCP source; each cap retains global capacity for other sources |
+| `STREAM_SOURCE_IPV6_PREFIX` | 64 | IPv6 source quota prefix; IPv4-mapped addresses use their IPv4 source |
+| `STREAM_USER_MAX_CONNECTIONS` | 8 | authenticated connections per user; 429 before upgrade or close 1013 after first-frame auth |
 | `STREAM_ANON_MAX_CONNECTIONS` | 500 | anonymous (engine status only) connections, inside `STREAM_MAX_CONNECTIONS` and below it; above, the first frame is closed 1013 |
 | `STREAM_ANON_WS_QUEUE_MESSAGES`, `STREAM_ANON_WS_QUEUE_BYTES` | 8, 65536 | an anonymous connection's outbound bound; 4001 close |
 

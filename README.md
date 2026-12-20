@@ -66,7 +66,8 @@ binaries (`<P>` is `GATEWAY` or `STREAM`):
 - `<P>_INSTANCE_ID`: a positive int64.
 - `<P>_ENVIRONMENT_ID` (optional, `MD_ENVIRONMENT_ID` too): the environment's id, a DNS label, named in
   `GET /ready/edge`.
-- `GATEWAY_HTTP_BIND` or `STREAM_WS_BIND`.
+- `GATEWAY_HTTP_BIND` or `STREAM_WS_BIND`: a loopback address only. These are plaintext backends for a same-host TLS
+  terminator; expose only HTTPS and WSS to clients.
 - `<P>_ADMIN_BIND`: IPv4, never the public bind.
 - `<P>_AUTH_MODES`.
 
@@ -149,7 +150,8 @@ stop bound hit); 75 temporary; 78 configuration (set `RestartPreventExitStatus=7
 
 ## Auth
 
-`oe-gateway` serves `/api/v2` on `GATEWAY_HTTP_BIND` (Boost.Beast, `GATEWAY_IO_THREADS` `gw-io` threads), with
+`oe-gateway` serves `/api/v2` on the loopback-only `GATEWAY_HTTP_BIND` backend (Boost.Beast,
+`GATEWAY_IO_THREADS` `gw-io` threads), with
 `POST /auth/register`, `POST /auth/login`, `POST /auth/logout` and `GET /auth/me`. `GATEWAY_AUTH_MODES` takes:
 
 - `api-key`: `X-API-Key`, keys from `GATEWAY_API_KEYS_FILE` as `key:userId`.
@@ -283,8 +285,13 @@ Or none, for the engine status only: a first frame `{"op":"subscribe","channels"
 anonymous connection that gets `engine` and `election` frames and nothing of any user, at most
 `STREAM_ANON_MAX_CONNECTIONS` (500, below `STREAM_MAX_CONNECTIONS`) per instance (docs/api.md 5.8).
 
+Connection admission also keeps one actor below the global pool: one TCP source holds at most
+`STREAM_SOURCE_MAX_CONNECTIONS` (64) accepted and `STREAM_SOURCE_MAX_PENDING` (8) pre-auth sockets (IPv6 shares a
+`STREAM_SOURCE_IPV6_PREFIX`, default /64), and one authenticated user holds at most `STREAM_USER_MAX_CONNECTIONS` (8).
+All are configurable; source and user totals must remain below `STREAM_MAX_CONNECTIONS`.
+
 A query string is refused with 400. Any `userId` in a client frame closes the connection with 4003. Other
-close codes: 1008 auth failure or timeout, 1013 users store unavailable, ring full or the anonymous cap, 1001 idle.
+close codes: 1008 auth failure or timeout, 1013 users store unavailable, ring full, user cap or the anonymous cap, 1001 idle.
 
 Client frames: `subscribe` `{channels: orders|fills|balances|engine, resume:{eventSeq}?}`, `unsubscribe`, `ping`,
 each with exactly these keys; another key or a key named twice is an `error` frame.

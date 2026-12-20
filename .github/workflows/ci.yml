@@ -1,11 +1,10 @@
-# Build and test on every push to main and every pull request. No secrets and no signing keys: every input is public
+# Run quick PR checks and the full suite on main, nightly, on dispatch and for full-ci PRs. No secrets and no signing keys: every input is public
 # and pinned by sha256 in dependencies.lock (cluster-tools by commit and source tarball, the money schema by core
 # commit, Boost, OpenSSL and libpq by source tarball), and scripts/fetch-cluster-tools.sh and scripts/build-deps.sh
 # refuse anything else before it is built.
 name: ci
 
 on:
-  workflow_call:
   push:
     branches: [main]
   schedule:
@@ -30,6 +29,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - name: Test release policy
+        run: bash .github/scripts/test-release-gate.sh
       - name: cluster_tools_ref is on cluster-tools main
         run: |
           set -euo pipefail
@@ -537,6 +538,10 @@ jobs:
         run: |
           set -euo pipefail
           sudo sysctl -w net.core.rmem_max=16777216 net.core.wmem_max=16777216
+
+      - name: Verify Core member startup and authenticated session
+        timeout-minutes: 3
+        run: python3 -I tests/it/check_core_session.py build/t1-inputs
 
       - name: T1 cases of shard ${{ matrix.shard }}
         # bounded below the job timeout, so that the reports and the work directories are still uploaded

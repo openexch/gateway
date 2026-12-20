@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <boost/asio/dispatch.hpp>
@@ -139,6 +140,81 @@ struct MdWsServer::Impl
 
     void accept();
 
+    enum class SourceAdmission
+    {
+        ACCEPTED,
+        CONNECTION_LIMIT,
+        PENDING_LIMIT,
+    };
+    struct SourceQuota
+    {
+        std::int64_t connections = 0;
+        std::int64_t pending = 0;
+    };
+
+    bool reserveConnection()
+    {
+        std::int64_t held = counters.connections.load(std::memory_order_relaxed);
+        while (held < settings.maxConnections)
+        {
+            if (counters.connections.compare_exchange_weak(held, held + 1, std::memory_order_acq_rel,
+                    std::memory_order_relaxed))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    SourceAdmission reserveSource(const std::string &source)
+    {
+        std::lock_guard<std::mutex> lock(quotaMutex);
+        SourceQuota &q = sourceQuotas[source];
+        if (q.connections >= settings.sourceMaxConnections)
+        {
+            return SourceAdmission::CONNECTION_LIMIT;
+        }
+        if (q.pending >= settings.sourceMaxPendingConnections)
+        {
+            return SourceAdmission::PENDING_LIMIT;
+        }
+        q.connections++;
+        q.pending++;
+        return SourceAdmission::ACCEPTED;
+    }
+
+    void establishSource(const std::string &source)
+    {
+        std::lock_guard<std::mutex> lock(quotaMutex);
+        const auto it = sourceQuotas.find(source);
+        if (it != sourceQuotas.end() && it->second.pending > 0)
+        {
+            it->second.pending--;
+        }
+    }
+
+    void releaseSource(const std::string &source, bool pending)
+    {
+        std::lock_guard<std::mutex> lock(quotaMutex);
+        const auto it = sourceQuotas.find(source);
+        if (it == sourceQuotas.end())
+        {
+            return;
+        }
+        if (pending && it->second.pending > 0)
+        {
+            it->second.pending--;
+        }
+        if (it->second.connections > 0)
+        {
+            it->second.connections--;
+        }
+        if (0 == it->second.connections)
+        {
+            sourceQuotas.erase(it);
+        }
+    }
+
     MdWsServer::EdgeAnswer edge; // GET /ready/edge, set before start
 
     // A write finished at `nowNs`: the source inputs before it are served.
@@ -162,11 +238,13 @@ struct MdWsServer::Impl
     SourceAddress sources;
     KeyedRateLimiter connectBuckets;
     KeyedRateLimiter messageBuckets;
-    net::io_context ioc;
-    tcp::acceptor acceptor;
-    std::uint16_t port = 0;
     MdWsCounters counters;
     std::atomic<std::uint64_t> nextConnId{ 1 };
+    std::mutex quotaMutex;
+    std::unordered_map<std::string, SourceQuota> sourceQuotas;
+    net::io_context ioc; // destroyed before the quota state used by session destructors
+    tcp::acceptor acceptor;
+    std::uint16_t port = 0;
     std::mutex mutex;
     std::condition_variable cv;
     int running = 0;
@@ -178,9 +256,15 @@ namespace {
 class WsSession : public std::enable_shared_from_this<WsSession>
 {
 public:
-    WsSession(tcp::socket socket, MdWsServer::Impl &impl) :
-        m_impl(impl), m_ws(std::move(socket)), m_timer(m_ws.get_executor())
+    WsSession(tcp::socket socket, MdWsServer::Impl &impl, std::string transportSource) :
+        m_impl(impl), m_ws(std::move(socket)), m_timer(m_ws.get_executor()), m_transportSource(std::move(transportSource))
     {
+    }
+
+    ~WsSession()
+    {
+        m_impl.releaseSource(m_transportSource, m_sourcePending);
+        m_impl.counters.connections.fetch_sub(1, std::memory_order_acq_rel);
     }
 
     void run()
@@ -205,6 +289,7 @@ private:
         {
             return;
         }
+        establishSource();
         const auto &req = m_parser->get();
         const std::string_view target(req.target().data(), req.target().size());
         if (m_impl.edge && !websocket::is_upgrade(req) && "/ready/edge" == target.substr(0, target.find('?')))
@@ -287,6 +372,15 @@ private:
         return false;
     }
 
+    void establishSource()
+    {
+        if (m_sourcePending)
+        {
+            m_impl.establishSource(m_transportSource);
+            m_sourcePending = false;
+        }
+    }
+
     // GET /api/candles and its preflight: CandleRoute answers (after a read on md-rest), the answer is written on this
     // connection's strand, and the connection closes.
     void serveRest(const http::request<http::empty_body> &req)
@@ -336,7 +430,6 @@ private:
         m_outlet = std::make_shared<WsOutlet>(m_impl.settings.queueBytes, m_impl.counters);
         m_outlet->attach(shared_from_this());
         m_open = true;
-        m_impl.counters.connections.fetch_add(1, std::memory_order_relaxed);
         MdCommand open;
         open.kind = MdCommand::Kind::OPEN;
         open.connId = m_connId;
@@ -482,7 +575,6 @@ private:
         m_open = false;
         m_timer.cancel();
         m_outlet->close(); // the queued frames are released; a write in progress is released by its handler
-        m_impl.counters.connections.fetch_sub(1, std::memory_order_relaxed);
         MdCommand gone;
         gone.kind = MdCommand::Kind::GONE;
         gone.connId = m_connId;
@@ -513,7 +605,9 @@ private:
     std::optional<http::request_parser<http::empty_body>> m_parser;
     std::shared_ptr<WsOutlet> m_outlet;
     std::uint64_t m_connId = 0;
+    std::string m_transportSource; // normalized socket peer; headers never influence pre-parse admission
     std::string m_source; // the budget key of this connection's source address
+    bool m_sourcePending = true;
     bool m_limited = false; // inside a run of client frames refused by MD_RATE_MESSAGE
     bool m_open = false;
     bool m_writing = false;
@@ -590,7 +684,7 @@ void MdWsServer::Impl::accept()
         }
         if (!ec)
         {
-            if (counters.connections.load(std::memory_order_relaxed) >= settings.maxConnections)
+            if (!reserveConnection())
             {
                 counters.refused.fetch_add(1, std::memory_order_relaxed);
                 beast::error_code ignored;
@@ -598,7 +692,29 @@ void MdWsServer::Impl::accept()
             }
             else
             {
-                std::make_shared<WsSession>(std::move(socket), *this)->run();
+                beast::error_code sourceEc;
+                const tcp::endpoint peer = socket.remote_endpoint(sourceEc);
+                const std::string source = sourceEc ? std::string() :
+                    budgetKey(normalized(peer.address()).to_string(), settings.sourceV6PrefixBits);
+                const SourceAdmission admitted = sourceEc ? SourceAdmission::CONNECTION_LIMIT : reserveSource(source);
+                if (SourceAdmission::ACCEPTED != admitted)
+                {
+                    counters.connections.fetch_sub(1, std::memory_order_acq_rel);
+                    if (SourceAdmission::PENDING_LIMIT == admitted)
+                    {
+                        counters.sourceRefusedPending.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    else
+                    {
+                        counters.sourceRefusedConnections.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    beast::error_code ignored;
+                    socket.close(ignored);
+                }
+                else
+                {
+                    std::make_shared<WsSession>(std::move(socket), *this, source)->run();
+                }
             }
         }
         accept();

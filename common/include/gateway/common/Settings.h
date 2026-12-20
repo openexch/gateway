@@ -35,7 +35,8 @@
 //                          64k..1g (optional k, m or g suffix, either case).
 //   CORE_AUTH_CREDENTIAL   required: keyId:GATEWAY:secretHex (a GATEWAY key; another class is refused).
 //   <P>_INSTANCE_ID        required: a positive int64; the registration identity and the embedded dir suffix.
-//   GATEWAY_HTTP_BIND / STREAM_WS_BIND, <P>_ADMIN_BIND   required host:port; the admin bind is an IPv4 address and
+//   GATEWAY_HTTP_BIND / STREAM_WS_BIND, <P>_ADMIN_BIND   required host:port; the plaintext public backend bind is a
+//                          loopback address for a same-host TLS terminator, and the admin bind is an IPv4 address and
 //                          never the public bind.
 //   <P>_IDLE               busy_spin | backoff | sleep, unset = backoff (cluster-tools IdleMode.h, one vocabulary for
 //                          the stack): the duty thread's idle policy and the embedded driver's agents. backoff = spin
@@ -225,6 +226,14 @@ struct StreamSettings
     std::int64_t heartbeatMs = 5000;
     std::int64_t wsQueueMessages = 256;
     std::int64_t wsQueueBytes = 1'048'576;
+    Rate tokenLookupRate;                 // per source: lookups of demo tokens the cache does not hold
+    std::int64_t tokenLookupBurst = 20;
+    std::vector<std::string> trustedProxies;
+    std::string clientIpHeader = "X-Forwarded-For";
+    std::int64_t sourceMaxConnections = 64; // accepted connections from one TCP source, below <P>_MAX_CONNECTIONS
+    std::int64_t sourceMaxPendingConnections = 8; // pre-auth connections from one source, below sourceMaxConnections
+    std::int64_t sourceV6PrefixBits = 64; // IPv6 sources share connection quotas and lookup budgets per this prefix
+    std::int64_t userMaxConnections = 8; // established connections for one authenticated user, below <P>_MAX_CONNECTIONS
     std::int64_t anonMaxConnections = 500;  // anonymous (engine status only) connections, below <P>_MAX_CONNECTIONS
     std::int64_t anonQueueMessages = 8;     // an anonymous connection's outbound bound
     std::int64_t anonQueueBytes = 65'536;

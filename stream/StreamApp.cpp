@@ -77,6 +77,7 @@ st::StreamCoreSettings coreSettings(const StreamSettings &s)
     c.heartbeatMs = s.heartbeatMs;
     c.wsQueueMessages = s.wsQueueMessages;
     c.wsQueueBytes = s.wsQueueBytes;
+    c.userMaxConnections = s.userMaxConnections;
     c.anonQueueMessages = s.anonQueueMessages;
     c.anonQueueBytes = s.anonQueueBytes;
     c.balanceStream = s.balanceStream;
@@ -249,8 +250,17 @@ public:
         ws.port = c.publicBind.port;
         ws.ioThreads = static_cast<int>(c.ioThreads);
         ws.maxConnections = c.maxConnections;
+        ws.tokenLookupRate = s.tokenLookupRate;
+        ws.tokenLookupBurst = s.tokenLookupBurst;
+        ws.trustedProxies = s.trustedProxies;
+        ws.clientIpHeader = s.clientIpHeader;
+        ws.sourceMaxConnections = s.sourceMaxConnections;
+        ws.sourceMaxPendingConnections = s.sourceMaxPendingConnections;
+        ws.sourceV6PrefixBits = static_cast<int>(s.sourceV6PrefixBits);
+        ws.userMaxConnections = s.userMaxConnections;
         ws.anonMaxConnections = s.anonMaxConnections;
         ws.authTimeoutMs = s.wsAuthTimeoutMs;
+        ws.demoRevalidateMs = c.tokenCacheTtlMs;
         ws.pingMs = s.wsPingMs;
         ws.idleMs = s.wsIdleMs;
         ws.maxMessageBytes = s.wsMaxMessageBytes;
@@ -327,6 +337,12 @@ public:
         line("gauge", "ws_connections", "WebSocket connections held.", std::to_string(w.connections.load()));
         line("counter", "ws_refused_total", "Connections closed at accept above STREAM_MAX_CONNECTIONS.",
             std::to_string(w.refused.load()));
+        out += "# HELP " + p + "ws_source_refused_total Connections refused by a per-source quota.\n# TYPE " + p +
+            "ws_source_refused_total counter\n" + p + "ws_source_refused_total{reason=\"connections\"} " +
+            std::to_string(w.sourceRefusedConnections.load()) + "\n" + p +
+            "ws_source_refused_total{reason=\"pending\"} " + std::to_string(w.sourceRefusedPending.load()) + "\n";
+        line("counter", "ws_user_refused_total", "Authenticated connections refused above STREAM_USER_MAX_CONNECTIONS.",
+            std::to_string(w.userRefusedCapacity.load() + m_stats.userRefusedCapacity.load()));
         line("counter", "ws_auth_failed_total", "Connections whose credential was refused or missing.",
             std::to_string(w.authFailed.load()));
         line("gauge", "ws_anon_connections", "Anonymous (signed-out, engine status only) WebSocket connections held.",

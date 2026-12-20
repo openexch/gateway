@@ -36,7 +36,7 @@ std::map<std::string, std::string> gatewayEnv()
         { "GATEWAY_CORE_RESPONSE_CHANNEL", "aeron:udp?endpoint=10.0.0.9:0|term-length=4m|mtu=8192" },
         { "CORE_AUTH_CREDENTIAL", "7:GATEWAY:" + SECRET_HEX },
         { "GATEWAY_INSTANCE_ID", "1" },
-        { "GATEWAY_HTTP_BIND", "0.0.0.0:8080" },
+        { "GATEWAY_HTTP_BIND", "127.0.0.1:8080" },
         { "GATEWAY_ADMIN_BIND", "127.0.0.1:9180" },
         { "GATEWAY_AUTH_MODES", "api-key" },
         { "GATEWAY_API_KEYS_FILE", "/etc/oe/api-keys" },
@@ -53,7 +53,7 @@ std::map<std::string, std::string> streamEnv()
         { "STREAM_CORE_RESPONSE_CHANNEL", "aeron:udp?endpoint=10.0.0.9:0|term-length=4m|mtu=8192" },
         { "CORE_AUTH_CREDENTIAL", "8:GATEWAY:" + SECRET_HEX },
         { "STREAM_INSTANCE_ID", "2" },
-        { "STREAM_WS_BIND", "0.0.0.0:8081" },
+        { "STREAM_WS_BIND", "127.0.0.1:8081" },
         { "STREAM_ADMIN_BIND", "127.0.0.1:9181" },
         { "STREAM_AUTH_MODES", "api-key" },
         { "GATEWAY_API_KEYS_FILE", "/etc/oe/api-keys" },
@@ -610,16 +610,34 @@ TEST(binds_admin_is_ipv4_and_never_the_public_listener)
         "GATEWAY_ADMIN_BIND", "same listener");
     onlyProblem(st(with(streamEnv(), { { "STREAM_ADMIN_BIND", "0.0.0.0:8081" }, { "STREAM_WS_BIND", "[::1]:8081" } })),
         "STREAM_ADMIN_BIND", "same listener");
-    // other ports, or two distinct non-wildcard hosts, are two listeners
+    // other ports are two listeners
     const auto apart = gw(with(gatewayEnv(), { { "GATEWAY_ADMIN_BIND", "0.0.0.0:9180" }, { "GATEWAY_HTTP_BIND", "127.0.0.1:8080" } }));
     CHECK_MSG(apart.ok(), joined(apart.errors));
-    const auto hosts = gw(with(gatewayEnv(), { { "GATEWAY_ADMIN_BIND", "127.0.0.1:8080" }, { "GATEWAY_HTTP_BIND", "10.0.0.5:8080" } }));
-    CHECK_MSG(hosts.ok(), joined(hosts.errors));
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_ADMIN_BIND", "admin.local:9180" } })), "GATEWAY_ADMIN_BIND", "IPv4");
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_ADMIN_BIND", "127.0.0.1:70000" } })), "GATEWAY_ADMIN_BIND", "0..65535");
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_HTTP_BIND", "8080" } })), "GATEWAY_HTTP_BIND", "host:port");
-    const auto v6 = gw(with(gatewayEnv(), { { "GATEWAY_HTTP_BIND", "[::]:8080" } }));
-    CHECK_MSG(v6.ok(), joined(v6.errors));
+}
+
+TEST(public_plaintext_backends_are_loopback_only)
+{
+    for (const std::string bind : { "0.0.0.0:8080", "10.0.0.5:8080", "[::]:8080", "[2001:db8::1]:8080" })
+    {
+        onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_HTTP_BIND", bind } })), "GATEWAY_HTTP_BIND", "loopback");
+    }
+    for (const std::string bind : { "0.0.0.0:8081", "10.0.0.5:8081", "[::]:8081", "[2001:db8::1]:8081" })
+    {
+        onlyProblem(st(with(streamEnv(), { { "STREAM_WS_BIND", bind } })), "STREAM_WS_BIND", "loopback");
+    }
+    for (const std::string bind : { "localhost:8080", "127.0.0.2:8080", "[::1]:8080" })
+    {
+        const auto r = gw(with(gatewayEnv(), { { "GATEWAY_HTTP_BIND", bind } }));
+        CHECK_MSG(r.ok(), joined(r.errors));
+    }
+    for (const std::string bind : { "localhost:8081", "127.0.0.2:8081", "[::1]:8081" })
+    {
+        const auto r = st(with(streamEnv(), { { "STREAM_WS_BIND", bind } }));
+        CHECK_MSG(r.ok(), joined(r.errors));
+    }
 }
 
 TEST(set_but_empty_is_a_problem_not_the_default)
@@ -768,8 +786,11 @@ TEST(every_setting_is_recorded_with_its_source)
              "STREAM_QUERY_BURST", "STREAM_USER_LINGER_MS", "STREAM_HEAD_PROBE_MS", "STREAM_READY_STALE_MS",
              "STREAM_HEARTBEAT_MS", "STREAM_WS_QUEUE_MESSAGES", "STREAM_WS_QUEUE_BYTES", "STREAM_WS_AUTH_TIMEOUT_MS",
              "STREAM_WS_PING_MS", "STREAM_WS_IDLE_MS", "STREAM_DUTY_WATCHDOG_MS", "STREAM_STOP_TIMEOUT_MS",
-             "STREAM_RECONNECT_DELAY_MS", "STREAM_REGISTER_RESEND_MS", "STREAM_ANON_MAX_CONNECTIONS",
-             "STREAM_ANON_WS_QUEUE_MESSAGES", "STREAM_ANON_WS_QUEUE_BYTES", "STREAM_ENVIRONMENT_ID" })
+             "STREAM_RECONNECT_DELAY_MS", "STREAM_REGISTER_RESEND_MS", "STREAM_SOURCE_MAX_CONNECTIONS",
+             "STREAM_SOURCE_MAX_PENDING", "STREAM_SOURCE_IPV6_PREFIX", "STREAM_USER_MAX_CONNECTIONS",
+             "STREAM_ANON_MAX_CONNECTIONS", "STREAM_ANON_WS_QUEUE_MESSAGES", "STREAM_ANON_WS_QUEUE_BYTES",
+             "STREAM_TOKEN_LOOKUP_RATE", "STREAM_TOKEN_LOOKUP_BURST", "STREAM_TRUSTED_PROXIES",
+             "STREAM_CLIENT_IP_HEADER", "STREAM_ENVIRONMENT_ID" })
     {
         CHECK_MSG(nullptr != recordOf(s, key), std::string(key) + " is not recorded");
     }
@@ -800,6 +821,50 @@ TEST(rate_and_list_helpers)
     CHECK(splitList("a,b").has_value() && 2 == splitList("a,b")->size());
     CHECK(!splitList("a,,b").has_value());
     CHECK(!splitList("").has_value());
+}
+
+// Source pending/accepted caps and a user cap each retain part of the global connection pool for other clients.
+TEST(stream_connection_fairness_settings)
+{
+    const auto d = st(streamEnv());
+    CHECK_MSG(d.ok(), joined(d.errors));
+    CHECK(64 == d.settings.sourceMaxConnections && 8 == d.settings.sourceMaxPendingConnections);
+    CHECK(64 == d.settings.sourceV6PrefixBits && 8 == d.settings.userMaxConnections);
+    const auto r = st(with(streamEnv(), { { "STREAM_SOURCE_MAX_CONNECTIONS", "32" },
+        { "STREAM_SOURCE_MAX_PENDING", "4" }, { "STREAM_SOURCE_IPV6_PREFIX", "56" },
+        { "STREAM_USER_MAX_CONNECTIONS", "6" } }));
+    CHECK_MSG(r.ok(), joined(r.errors));
+    CHECK(32 == r.settings.sourceMaxConnections && 4 == r.settings.sourceMaxPendingConnections);
+    CHECK(56 == r.settings.sourceV6PrefixBits && 6 == r.settings.userMaxConnections);
+    onlyProblem(st(with(streamEnv(), { { "STREAM_SOURCE_MAX_CONNECTIONS", "2000" } })),
+        "STREAM_SOURCE_MAX_CONNECTIONS", "must be below STREAM_MAX_CONNECTIONS");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_SOURCE_MAX_PENDING", "64" } })),
+        "STREAM_SOURCE_MAX_PENDING", "must be below STREAM_SOURCE_MAX_CONNECTIONS");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_SOURCE_IPV6_PREFIX", "129" } })), "STREAM_SOURCE_IPV6_PREFIX");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_USER_MAX_CONNECTIONS", "2000" } })),
+        "STREAM_USER_MAX_CONNECTIONS", "must be below STREAM_MAX_CONNECTIONS");
+}
+
+TEST(stream_token_lookup_settings)
+{
+    const auto d = st(streamEnv());
+    CHECK_MSG(d.ok(), joined(d.errors));
+    CHECK(60 == d.settings.tokenLookupRate.count && 60'000 == d.settings.tokenLookupRate.periodMs &&
+        20 == d.settings.tokenLookupBurst);
+    CHECK(d.settings.trustedProxies.empty() && "X-Forwarded-For" == d.settings.clientIpHeader);
+    const auto r = st(with(streamEnv(), { { "STREAM_TOKEN_LOOKUP_RATE", "2/s" },
+        { "STREAM_TOKEN_LOOKUP_BURST", "3" }, { "STREAM_TRUSTED_PROXIES", "127.0.0.1,2001:db8::/32" },
+        { "STREAM_CLIENT_IP_HEADER", "CF-Connecting-IP" } }));
+    CHECK_MSG(r.ok(), joined(r.errors));
+    CHECK(2 == r.settings.tokenLookupRate.count && 1000 == r.settings.tokenLookupRate.periodMs &&
+        3 == r.settings.tokenLookupBurst);
+    CHECK(2 == r.settings.trustedProxies.size() && "CF-Connecting-IP" == r.settings.clientIpHeader);
+    onlyProblem(st(with(streamEnv(), { { "STREAM_TOKEN_LOOKUP_RATE", "2" } })), "STREAM_TOKEN_LOOKUP_RATE");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_TOKEN_LOOKUP_BURST", "0" } })), "STREAM_TOKEN_LOOKUP_BURST");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_TRUSTED_PROXIES", "127.0.0.1/33" } })),
+        "STREAM_TRUSTED_PROXIES");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_CLIENT_IP_HEADER", "X Forwarded" } })),
+        "STREAM_CLIENT_IP_HEADER");
 }
 
 // The anonymous (engine status only) connections: a cap with a default, a share of STREAM_MAX_CONNECTIONS (at or above

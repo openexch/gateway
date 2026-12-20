@@ -45,8 +45,9 @@
 //   MD_DRIVER_TIMEOUT_MS 10000 (3000..60000), MD_EGRESS_STALE_MS 10000, MD_BOOK_STALE_MS 15000,
 //   MD_HISTORY_STALE_MS 5000, MD_SEND_STALL_MS 5000, MD_SOURCE_PROBE_MS 10000, MD_TRADE_FLUSH_MS 20,
 //   MD_TICKERS_INTERVAL_MS 1000, MD_PENDING_TRADES 65536, MD_COMMIT_BATCH 512, MD_COMMIT_INTERVAL_MS 50,
-//   MD_RECENT_TRADES 50 (at most MARKET_TAPE_KEEP_PER_MARKET, 1000), MD_CANDLE_HISTORY 200, MD_CANDLES_LIMIT_MAX 500, MD_WS_MAX_CONNECTIONS 4096,
-//   MD_WS_QUEUE_BYTES 524288, MD_WS_UNWRITABLE_CLOSE_MS 30000, MD_WS_IDLE_MS 60000, MD_WS_MAX_FRAME 65536;
+//   MD_RECENT_TRADES 50 (at most MARKET_TAPE_KEEP_PER_MARKET, 1000), MD_CANDLE_HISTORY 200, MD_CANDLES_LIMIT_MAX 500,
+//   MD_WS_MAX_CONNECTIONS 4096, MD_SOURCE_MAX_CONNECTIONS 64, MD_SOURCE_MAX_PENDING 8, MD_WS_QUEUE_BYTES 524288,
+//   MD_WS_UNWRITABLE_CLOSE_MS 30000, MD_WS_IDLE_MS 60000, MD_WS_MAX_FRAME 65536;
 //   the trade path's: MD_ARCHIVE_TIMEOUT_MS 3000 (an archive control call, a replay that never connects, an endpoint
 //   that never resolves; below MD_DUTY_WATCHDOG_MS: such a call blocks the duty thread), MD_SOURCE_BACKOFF_MS 1000 (a
 //   journal source that faulted is asked again after this), MD_GAP_RESCAN_MS 5000 (a GAP re-reads every source from its
@@ -103,6 +104,8 @@ struct MarketDataSettings
     std::int64_t candleHistory = 200;
     std::int64_t candlesLimitMax = 500;
     std::int64_t wsMaxConnections = 4096;
+    std::int64_t sourceMaxConnections = 64;        // accepted sockets from one TCP source, inside wsMaxConnections
+    std::int64_t sourceMaxPendingConnections = 8; // incomplete HTTP requests inside that source's accepted cap
     std::int64_t wsQueueBytes = 524'288;
     std::int64_t wsUnwritableCloseMs = 30'000;
     std::int64_t wsIdleMs = 60'000;

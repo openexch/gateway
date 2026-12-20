@@ -57,6 +57,8 @@
 //   head probe), STREAM_WS_MAX_MESSAGE_BYTES 65536 (a client frame above it closes the connection, 1009),
 //   STREAM_PG_QUEUE 64, STREAM_PG_STATEMENT_TIMEOUT_MS 2000, STREAM_PG_RETRY_MS 1000 (demo token lookups: the auth pool's
 //   queue, statement timeout and reconnect spacing; at most half the queue waits for unknown tokens),
+//   STREAM_TOKEN_LOOKUP_RATE 60/min + STREAM_TOKEN_LOOKUP_BURST 20 (per source address: store lookups of bearer tokens
+//   the cache does not hold), STREAM_TRUSTED_PROXIES none, STREAM_CLIENT_IP_HEADER X-Forwarded-For,
 //   STREAM_WS_SEND_BUFFER_BYTES unset (the kernel's send buffer of each WebSocket socket; unset leaves the OS default and
 //   its autotuning, which can hold megabytes per connection before a slow reader reaches the outbound queue's bound),
 //   STREAM_CORE_NODE_ENDPOINTS and STREAM_ME_NODE_ENDPOINTS unset (<memberId>@<host>:<port>,...: each core and matching
@@ -66,11 +68,15 @@
 //   STREAM_ENGINE_POLL_TIMEOUT_MS 500 (one request's deadline; a node that misses it is unreachable for that round),
 //   STREAM_ENGINE_FRAME_MIN_MS 1000 (the rate cap of the engine frame: a changed frame waits until the last one is this
 //   old), STREAM_ENGINE_MAX_BODY_BYTES 1048576 (a node's answer above it counts as no answer).
+//   STREAM_SOURCE_MAX_CONNECTIONS 64 (accepted connections from one TCP source), STREAM_SOURCE_MAX_PENDING 8
+//   (pre-auth connections inside that source's accepted cap), STREAM_SOURCE_IPV6_PREFIX 64 (IPv6 addresses share
+//   their source quota by prefix), STREAM_USER_MAX_CONNECTIONS 8 (established connections for one authenticated user),
 //   STREAM_ANON_MAX_CONNECTIONS 500 (signed-out connections that receive the engine status only; a share of
 //   STREAM_MAX_CONNECTIONS, so it must be below it), STREAM_ANON_WS_QUEUE_MESSAGES 8, STREAM_ANON_WS_QUEUE_BYTES 65536
 //   (the outbound bound of such a connection: 4001 at the bound).
 //   Pairs: STREAM_READY_STALE_MS above STREAM_HEAD_PROBE_MS, STREAM_WS_PING_MS below STREAM_WS_IDLE_MS,
-//   STREAM_ANON_MAX_CONNECTIONS below STREAM_MAX_CONNECTIONS.
+//   source and user connection caps below STREAM_MAX_CONNECTIONS, STREAM_SOURCE_MAX_PENDING below
+//   STREAM_SOURCE_MAX_CONNECTIONS, STREAM_ANON_MAX_CONNECTIONS below STREAM_MAX_CONNECTIONS.
 
 namespace openexchange { namespace gateway {
 
@@ -97,6 +103,21 @@ bool isIpv6(const std::string &host)
 {
     in6_addr a{};
     return 1 == ::inet_pton(AF_INET6, host.c_str(), &a);
+}
+
+bool isLoopback(const std::string &host)
+{
+    if ("localhost" == host)
+    {
+        return true;
+    }
+    in_addr a4{};
+    if (1 == ::inet_pton(AF_INET, host.c_str(), &a4))
+    {
+        return 127 == (ntohl(a4.s_addr) >> 24);
+    }
+    in6_addr a6{};
+    return 1 == ::inet_pton(AF_INET6, host.c_str(), &a6) && IN6_IS_ADDR_LOOPBACK(&a6);
 }
 
 // host:port (IPv6 as [addr]:port); port 0..65535 (0 = ephemeral, logged at bind).
@@ -444,6 +465,12 @@ void parseCommon(SettingsReader &r, Role role, const rt::DirProbe &probe, Common
         if (const auto b = parseBind(publicText, false, why))
         {
             c.publicBind = *b;
+            if (!isLoopback(b->host))
+            {
+                r.problem(publicKey + " must bind a loopback address behind a same-host TLS terminator, got '" +
+                    publicText + "'");
+                bindsOk = false;
+            }
         }
         else
         {
@@ -1219,6 +1246,14 @@ ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt
     s.heartbeatMs = r.positive("STREAM_HEARTBEAT_MS", s.heartbeatMs);
     s.wsQueueMessages = r.positive("STREAM_WS_QUEUE_MESSAGES", s.wsQueueMessages);
     s.wsQueueBytes = r.positive("STREAM_WS_QUEUE_BYTES", s.wsQueueBytes);
+    s.tokenLookupRate = r.rate("STREAM_TOKEN_LOOKUP_RATE", "60/min");
+    s.tokenLookupBurst = r.positive("STREAM_TOKEN_LOOKUP_BURST", s.tokenLookupBurst);
+    parseTrustedProxies(r, "STREAM_TRUSTED_PROXIES", s.trustedProxies);
+    parseClientIpHeader(r, "STREAM_CLIENT_IP_HEADER", s.clientIpHeader);
+    s.sourceMaxConnections = r.positive("STREAM_SOURCE_MAX_CONNECTIONS", s.sourceMaxConnections);
+    s.sourceMaxPendingConnections = r.positive("STREAM_SOURCE_MAX_PENDING", s.sourceMaxPendingConnections);
+    s.sourceV6PrefixBits = r.positive("STREAM_SOURCE_IPV6_PREFIX", s.sourceV6PrefixBits);
+    s.userMaxConnections = r.positive("STREAM_USER_MAX_CONNECTIONS", s.userMaxConnections);
     s.anonMaxConnections = r.positive("STREAM_ANON_MAX_CONNECTIONS", s.anonMaxConnections);
     s.anonQueueMessages = r.positive("STREAM_ANON_WS_QUEUE_MESSAGES", s.anonQueueMessages);
     s.anonQueueBytes = r.positive("STREAM_ANON_WS_QUEUE_BYTES", s.anonQueueBytes);
@@ -1237,6 +1272,26 @@ ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt
         // process would flap not ready between two probes
         r.problem("STREAM_READY_STALE_MS (" + std::to_string(s.readyStaleMs) + ") must be above "
             "STREAM_HEAD_PROBE_MS (" + std::to_string(s.headProbeMs) + ")");
+    }
+    if (s.sourceMaxConnections >= s.common.maxConnections)
+    {
+        r.problem("STREAM_SOURCE_MAX_CONNECTIONS (" + std::to_string(s.sourceMaxConnections) + ") must be below "
+            "STREAM_MAX_CONNECTIONS (" + std::to_string(s.common.maxConnections) + ")");
+    }
+    if (s.sourceMaxPendingConnections >= s.sourceMaxConnections)
+    {
+        r.problem("STREAM_SOURCE_MAX_PENDING (" + std::to_string(s.sourceMaxPendingConnections) + ") must be below "
+            "STREAM_SOURCE_MAX_CONNECTIONS (" + std::to_string(s.sourceMaxConnections) + ")");
+    }
+    if (s.sourceV6PrefixBits > 128)
+    {
+        r.problem("STREAM_SOURCE_IPV6_PREFIX is a prefix length of an IPv6 address (1 to 128), got " +
+            std::to_string(s.sourceV6PrefixBits));
+    }
+    if (s.userMaxConnections >= s.common.maxConnections)
+    {
+        r.problem("STREAM_USER_MAX_CONNECTIONS (" + std::to_string(s.userMaxConnections) + ") must be below "
+            "STREAM_MAX_CONNECTIONS (" + std::to_string(s.common.maxConnections) + ")");
     }
     if (s.anonMaxConnections >= s.common.maxConnections)
     {

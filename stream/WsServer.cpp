@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include <boost/asio/dispatch.hpp>
@@ -38,6 +39,11 @@ std::int64_t monoNs()
 {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
         .count();
+}
+
+double epochSeconds()
+{
+    return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
 std::size_t closeSlot(std::uint16_t code)
@@ -185,22 +191,115 @@ private:
 struct WsServer::Impl
 {
     Impl(WsServerSettings s, Authenticator &a, CommandRing &c) :
-        settings(std::move(s)), auth(a), commands(c), acceptor(net::make_strand(ioc)),
+        settings(std::move(s)), auth(a), commands(c), sources(settings.trustedProxies),
+        lookupBuckets(settings.tokenLookupRate, settings.tokenLookupBurst), acceptor(net::make_strand(ioc)),
         waker(static_cast<std::size_t>(settings.maxConnections) + 16)
     {
     }
 
     void accept();
 
+    enum class SourceAdmission
+    {
+        ACCEPTED,
+        CONNECTION_LIMIT,
+        PENDING_LIMIT,
+    };
+    struct SourceQuota
+    {
+        std::int64_t connections = 0;
+        std::int64_t pending = 0;
+    };
+
+    SourceAdmission reserveSource(const std::string &source)
+    {
+        std::lock_guard<std::mutex> lock(quotaMutex);
+        SourceQuota &q = sourceQuotas[source];
+        if (q.connections >= settings.sourceMaxConnections)
+        {
+            return SourceAdmission::CONNECTION_LIMIT;
+        }
+        if (q.pending >= settings.sourceMaxPendingConnections)
+        {
+            return SourceAdmission::PENDING_LIMIT;
+        }
+        q.connections++;
+        q.pending++;
+        return SourceAdmission::ACCEPTED;
+    }
+
+    void establishSource(const std::string &source)
+    {
+        std::lock_guard<std::mutex> lock(quotaMutex);
+        const auto it = sourceQuotas.find(source);
+        if (it != sourceQuotas.end() && it->second.pending > 0)
+        {
+            it->second.pending--;
+        }
+    }
+
+    void releaseSource(const std::string &source, bool pending)
+    {
+        std::lock_guard<std::mutex> lock(quotaMutex);
+        const auto it = sourceQuotas.find(source);
+        if (it == sourceQuotas.end())
+        {
+            return;
+        }
+        if (pending && it->second.pending > 0)
+        {
+            it->second.pending--;
+        }
+        if (it->second.connections > 0)
+        {
+            it->second.connections--;
+        }
+        if (0 == it->second.connections)
+        {
+            sourceQuotas.erase(it);
+        }
+    }
+
+    bool reserveUser(std::int64_t userId)
+    {
+        std::lock_guard<std::mutex> lock(quotaMutex);
+        std::int64_t &held = userConnections[userId];
+        if (held >= settings.userMaxConnections)
+        {
+            return false;
+        }
+        held++;
+        return true;
+    }
+
+    void releaseUser(std::int64_t userId)
+    {
+        std::lock_guard<std::mutex> lock(quotaMutex);
+        const auto it = userConnections.find(userId);
+        if (it == userConnections.end())
+        {
+            return;
+        }
+        if (--it->second <= 0)
+        {
+            userConnections.erase(it);
+        }
+    }
+
     WsServerSettings settings;
     WsServer::EdgeAnswer edge; // GET /ready/edge, set before start
     Authenticator &auth;
     CommandRing &commands;
+    SourceAddress sources;
+    KeyedRateLimiter lookupBuckets;
     net::io_context ioc;
     tcp::acceptor acceptor;
     Waker waker;
     WsCounters counters;
     std::atomic<std::uint64_t> nextConnId{ 1 };
+    std::mutex quotaMutex;
+    std::unordered_map<std::string, SourceQuota> sourceQuotas;
+    std::unordered_map<std::int64_t, std::int64_t> userConnections;
     std::uint16_t port = 0;
     std::vector<std::thread> threads;
     std::mutex mutex;
@@ -236,13 +335,19 @@ bool Waker::stop(std::int64_t boundMs)
 class WsConn : public std::enable_shared_from_this<WsConn>
 {
 public:
-    WsConn(tcp::socket socket, WsServer::Impl &impl) :
-        m_ws(std::move(socket)), m_impl(impl), m_timer(m_ws.get_executor()), m_id(impl.nextConnId.fetch_add(1))
+    WsConn(tcp::socket socket, WsServer::Impl &impl, net::ip::address peer, std::string source) :
+        m_ws(std::move(socket)), m_impl(impl), m_timer(m_ws.get_executor()), m_id(impl.nextConnId.fetch_add(1)),
+        m_peer(std::move(peer)), m_source(std::move(source))
     {
     }
 
     ~WsConn()
     {
+        if (m_userReserved)
+        {
+            m_impl.releaseUser(m_userId);
+        }
+        m_impl.releaseSource(m_source, m_sourcePending);
         m_impl.counters.connections.fetch_sub(1, std::memory_order_relaxed);
         if (m_anonymous)
         {
@@ -324,6 +429,16 @@ private:
             httpError(426, api::code::VALIDATION, "a WebSocket upgrade is required", std::nullopt);
             return;
         }
+        std::vector<std::string_view> forwarded;
+        if (m_impl.sources.enabled())
+        {
+            for (auto range = m_request.equal_range(m_impl.settings.clientIpHeader); range.first != range.second;
+                 ++range.first)
+            {
+                forwarded.emplace_back(range.first->value().data(), range.first->value().size());
+            }
+        }
+        m_lookupSource = budgetKey(m_impl.sources.resolve(m_peer, forwarded), m_impl.settings.sourceV6PrefixBits);
         // the credential paths: subprotocol, header, or none (the first frame)
         int given = 0;
         if (auto it = m_request.find(http::field::sec_websocket_protocol); it != m_request.end())
@@ -391,7 +506,12 @@ private:
                             return;
                     }
                 }
-                self->m_userId = result.principal.userId;
+                if (!self->admitPrincipal(std::move(result.principal)))
+                {
+                    self->httpError(429, api::code::RATE_LIMITED, "too many connections",
+                        "this user has reached STREAM_USER_MAX_CONNECTIONS");
+                    return;
+                }
                 self->acceptUpgrade();
             });
         });
@@ -408,6 +528,9 @@ private:
         {
             h.apiKey = std::string_view(m_apiKey);
         }
+        h.lookupBudget = [this] {
+            return m_impl.lookupBuckets.take(m_lookupSource, m_impl.auth.nowMs());
+        };
         m_impl.auth.resolve(h, std::move(done));
     }
 
@@ -499,6 +622,33 @@ private:
     }
 
     // ---------------------------------------------------------------- after the upgrade
+
+    bool admitPrincipal(Principal principal)
+    {
+        if (!m_impl.reserveUser(principal.userId))
+        {
+            m_impl.counters.userRefusedCapacity.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        m_userId = principal.userId;
+        m_principal = std::move(principal);
+        if (PrincipalMode::DEMO == m_principal->mode)
+        {
+            m_demoRevalidateAtNs = monoNs() + m_impl.settings.demoRevalidateMs * 1'000'000LL;
+        }
+        m_userReserved = true;
+        establishSource();
+        return true;
+    }
+
+    void establishSource()
+    {
+        if (m_sourcePending)
+        {
+            m_impl.establishSource(m_source);
+            m_sourcePending = false;
+        }
+    }
 
     void open()
     {
@@ -760,6 +910,7 @@ private:
             return;
         }
         m_anonymous = true; // counted until the connection is destroyed
+        establishSource();
         m_authDeadlineNs = -1;
         m_anonOps.emplace(m_impl.settings.anonOpsPerSecond, 1000, m_impl.settings.anonOpsBurst);
         open();
@@ -805,7 +956,11 @@ private:
                     self->closeWith(later ? 1013 : 1008, later ? "AUTH_UNAVAILABLE" : "UNAUTHORIZED");
                     return;
                 }
-                self->m_userId = result.principal.userId;
+                if (!self->admitPrincipal(std::move(result.principal)))
+                {
+                    self->closeWith(1013, "USER_CAPACITY");
+                    return;
+                }
                 self->m_authDeadlineNs = -1;
                 self->open();
             });
@@ -847,9 +1002,80 @@ private:
 
     // ---------------------------------------------------------------- writes, in handover order
 
+    bool sameAuthority(const Principal &principal) const
+    {
+        return m_principal && principal.userId == m_principal->userId && principal.mode == m_principal->mode &&
+            (PrincipalMode::DEMO != principal.mode || principal.tokenHash == m_principal->tokenHash);
+    }
+
+    void beginDemoRevalidation()
+    {
+        if (m_revalidationPending || !m_principal || PrincipalMode::DEMO != m_principal->mode)
+        {
+            return;
+        }
+        m_revalidationPending = true;
+        m_impl.auth.revalidateDemo(*m_principal, [self = shared_from_this()](AuthResult result) {
+            net::post(self->m_ws.get_executor(), [self, result = std::move(result)]() mutable {
+                self->m_revalidationPending = false;
+                if (self->m_finished || self->m_closing)
+                {
+                    return;
+                }
+                if (AuthOutcome::OK != result.outcome || !self->sameAuthority(result.principal))
+                {
+                    self->m_impl.counters.authFailed.fetch_add(1, std::memory_order_relaxed);
+                    const bool later = AuthOutcome::UNAVAILABLE == result.outcome || AuthOutcome::BUSY == result.outcome;
+                    self->closeWith(later ? 1013 : 1008, later ? "AUTH_UNAVAILABLE" : "AUTH_REVOKED");
+                    return;
+                }
+                self->m_principal = std::move(result.principal);
+                self->m_demoRevalidateAtNs = monoNs() + self->m_impl.settings.demoRevalidateMs * 1'000'000LL;
+                if (!self->m_writing)
+                {
+                    self->writeNext();
+                }
+            });
+        });
+    }
+
+    bool authorityCurrent(std::int64_t nowNs)
+    {
+        if (!m_principal)
+        {
+            return true;
+        }
+        if (PrincipalMode::JWT == m_principal->mode)
+        {
+            if (!m_principal->expiresAtSeconds || epochSeconds() >= *m_principal->expiresAtSeconds)
+            {
+                closeWith(1008, "AUTH_EXPIRED");
+                return false;
+            }
+        }
+        else if (PrincipalMode::DEMO == m_principal->mode)
+        {
+            if (m_revalidationPending)
+            {
+                return false;
+            }
+            if (m_demoRevalidateAtNs >= 0 && nowNs >= m_demoRevalidateAtNs)
+            {
+                beginDemoRevalidation();
+                return false;
+            }
+        }
+        return true;
+    }
+
     void writeNext()
     {
         if (m_closing)
+        {
+            return;
+        }
+        m_writing = false;
+        if (!m_closeAfterWrite && !authorityCurrent(monoNs()))
         {
             return;
         }
@@ -893,10 +1119,40 @@ private:
 
     void armTimer()
     {
-        // the timer's step: fine enough for the shortest of the three bounds it checks (a step, not a bound)
+        // Wake exactly at an authority deadline when it is nearer than the ordinary liveness step.
         const std::int64_t stepMs = std::max<std::int64_t>(1, std::min({ m_impl.settings.pingMs,
             m_impl.settings.authTimeoutMs, m_impl.settings.idleMs, std::int64_t{ 2000 } }) / 2);
-        m_timer.expires_after(std::chrono::milliseconds(stepMs));
+        net::steady_timer::duration delay = std::chrono::duration_cast<net::steady_timer::duration>(
+            std::chrono::milliseconds(stepMs));
+        if (!m_closing && !m_closeAfterWrite && m_principal)
+        {
+            if (PrincipalMode::JWT == m_principal->mode && m_principal->expiresAtSeconds)
+            {
+                const double left = *m_principal->expiresAtSeconds - epochSeconds();
+                if (left <= 0.0)
+                {
+                    delay = net::steady_timer::duration::zero();
+                }
+                else if (left * 1000.0 < static_cast<double>(stepMs))
+                {
+                    delay = std::chrono::duration_cast<net::steady_timer::duration>(std::chrono::duration<double>(left));
+                }
+            }
+            else if (PrincipalMode::DEMO == m_principal->mode && !m_revalidationPending &&
+                m_demoRevalidateAtNs >= 0)
+            {
+                const std::int64_t left = m_demoRevalidateAtNs - monoNs();
+                if (left <= 0)
+                {
+                    delay = net::steady_timer::duration::zero();
+                }
+                else if (left < stepMs * 1'000'000LL)
+                {
+                    delay = std::chrono::duration_cast<net::steady_timer::duration>(std::chrono::nanoseconds(left));
+                }
+            }
+        }
+        m_timer.expires_after(delay);
         m_timer.async_wait([self = shared_from_this()](beast::error_code ec) {
             if (!ec)
             {
@@ -927,6 +1183,11 @@ private:
         {
             m_impl.counters.authFailed.fetch_add(1, std::memory_order_relaxed);
             closeWith(1008, "AUTH_TIMEOUT");
+            armTimer();
+            return;
+        }
+        if (!authorityCurrent(now))
+        {
             armTimer();
             return;
         }
@@ -1034,15 +1295,23 @@ private:
     std::shared_ptr<WsOutlet> m_outlet;
     std::string m_authorization;
     std::string m_apiKey;
+    net::ip::address m_peer;
+    std::string m_source;
+    std::string m_lookupSource;
     bool m_subprotocol = false;
     std::int64_t m_userId = 0;
+    std::optional<Principal> m_principal;
     std::int64_t m_frameUserId = 0;
     bool m_anonymous = false; // counted in anonConnections
+    bool m_sourcePending = true;
+    bool m_userReserved = false;
     std::optional<TokenBucketMs> m_anonOps; // subscribe and unsubscribe ops of an anonymous connection
     bool m_upgraded = false;
     bool m_opened = false;
     bool m_authPending = false;
     std::int64_t m_authDeadlineNs = -1;
+    std::int64_t m_demoRevalidateAtNs = -1;
+    bool m_revalidationPending = false;
     bool m_writing = false;
     bool m_pinging = false;
     bool m_closing = false;
@@ -1106,14 +1375,35 @@ void WsServer::Impl::accept()
         }
         else
         {
-            counters.connections.fetch_add(1, std::memory_order_relaxed);
-            if (settings.sendBufferBytes > 0)
+            beast::error_code sourceEc;
+            const tcp::endpoint peer = socket.remote_endpoint(sourceEc);
+            const std::string source = sourceEc ? std::string() :
+                budgetKey(normalized(peer.address()).to_string(), settings.sourceV6PrefixBits);
+            const SourceAdmission admitted = sourceEc ? SourceAdmission::CONNECTION_LIMIT : reserveSource(source);
+            if (SourceAdmission::ACCEPTED != admitted)
             {
+                if (SourceAdmission::PENDING_LIMIT == admitted)
+                {
+                    counters.sourceRefusedPending.fetch_add(1, std::memory_order_relaxed);
+                }
+                else
+                {
+                    counters.sourceRefusedConnections.fetch_add(1, std::memory_order_relaxed);
+                }
                 beast::error_code ignored;
-                socket.set_option(net::socket_base::send_buffer_size(static_cast<int>(
-                    std::min<std::int64_t>(settings.sendBufferBytes, INT32_MAX))), ignored);
+                socket.close(ignored);
             }
-            std::make_shared<WsConn>(std::move(socket), *this)->start();
+            else
+            {
+                counters.connections.fetch_add(1, std::memory_order_relaxed);
+                if (settings.sendBufferBytes > 0)
+                {
+                    beast::error_code ignored;
+                    socket.set_option(net::socket_base::send_buffer_size(static_cast<int>(
+                        std::min<std::int64_t>(settings.sendBufferBytes, INT32_MAX))), ignored);
+                }
+                std::make_shared<WsConn>(std::move(socket), *this, peer.address(), source)->start();
+            }
         }
         accept();
     });
@@ -1152,6 +1442,12 @@ bool WsServer::bind(std::string &error)
     if (ec)
     {
         error = "'" + m_impl->settings.host + "' is not an IP address";
+        return false;
+    }
+    if (!address.is_loopback())
+    {
+        error = "refusing plaintext WebSocket on non-loopback address '" + m_impl->settings.host +
+            "': use a loopback backend behind a same-host TLS terminator";
         return false;
     }
     const tcp::endpoint endpoint(address, m_impl->settings.port);

@@ -1,6 +1,7 @@
 // T0 rows of oe-stream's WebSocket edge, the binding: the three credential paths, never a query parameter, one
-// credential per connection, the first-frame timeout, a userId in a client frame closes 4003, and no frame of another
-// user reaches a connection; the anonymous engine-only connection: its handshake, its refusals, its cap and counters. The real WsServer on a loopback port, dev principals, and a duty thread driving StreamCore
+// credential per connection, the first-frame timeout, established-credential lifetime, a userId in a client frame
+// closes 4003, and no frame of another user reaches a connection; the anonymous engine-only connection: its handshake,
+// its refusals, its cap and counters. The real WsServer runs on a loopback port, with a duty thread driving StreamCore
 // over the model core of StreamRig.h.
 
 #include <sys/socket.h>
@@ -20,8 +21,12 @@
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
 
+#include "MemoryStore.h"
 #include "StreamRig.h"
 #include "WsServer.h"
+#include "gateway/common/Crypto.h"
+#include "gateway/common/Jwt.h"
+#include "gateway/common/WorkPool.h"
 
 using namespace gwtest::stream_rig;
 namespace beast = boost::beast;
@@ -32,6 +37,10 @@ using tcp = net::ip::tcp;
 using openexchange::gateway::AuthMaterial;
 using openexchange::gateway::Authenticator;
 using openexchange::gateway::AuthenticatorSettings;
+using openexchange::gateway::Rate;
+using openexchange::gateway::WorkPool;
+using openexchange::gateway::newDemoToken;
+using gwtest::MemoryStore;
 namespace auth_mode = openexchange::gateway::auth_mode;
 
 namespace {
@@ -40,8 +49,10 @@ namespace {
 class Edge
 {
 public:
-    explicit Edge(std::int64_t anonMaxConnections = 500) :
-        auth(authSettings(), AuthMaterial{}, nullptr, nullptr), ring(1024), core(settings(), fake, [this] { return config; })
+    explicit Edge(std::int64_t anonMaxConnections = 500, std::int64_t sourceMaxConnections = 64,
+        std::int64_t sourceMaxPendingConnections = 8, std::int64_t userMaxConnections = 8) :
+        auth(authSettings(), AuthMaterial{}, nullptr, nullptr), ring(1024),
+        core(coreSettings(userMaxConnections), fake, [this] { return config; })
     {
         config = std::make_shared<gs::CoreConfig>();
         st::WsServerSettings s;
@@ -51,6 +62,9 @@ public:
         s.pingMs = 60'000; // no ping during a case: a quiet connection's read times out
         s.idleMs = 5000;
         s.maxMessageBytes = 4096;
+        s.sourceMaxConnections = sourceMaxConnections;
+        s.sourceMaxPendingConnections = sourceMaxPendingConnections;
+        s.userMaxConnections = userMaxConnections;
         s.anonMaxConnections = anonMaxConnections;
         server = std::make_unique<st::WsServer>(s, auth, ring);
         std::string error;
@@ -74,6 +88,12 @@ public:
         AuthenticatorSettings a;
         a.modes = auth_mode::DEV;
         return a;
+    }
+    static st::StreamCoreSettings coreSettings(std::int64_t userMaxConnections)
+    {
+        st::StreamCoreSettings s = settings();
+        s.userMaxConnections = userMaxConnections;
+        return s;
     }
     static std::int64_t nowNs()
     {
@@ -244,6 +264,140 @@ public:
     std::vector<json::object> frames;
 };
 
+// A demo-auth edge with a one-token source budget. It has no duty thread because every token used below is unknown and
+// authentication ends before OPEN; the users-store call count is the boundary under test.
+class DemoAuthEdge
+{
+public:
+    DemoAuthEdge() :
+        pool("t-st-pg", 1, 8), auth(authSettings(), AuthMaterial{}, &store, &pool, [this] { return clock.load(); }),
+        ring(8)
+    {
+        st::WsServerSettings s;
+        s.host = "127.0.0.1";
+        s.port = 0;
+        s.authTimeoutMs = 400;
+        s.tokenLookupRate = Rate{ 1, 60'000, "1/min" };
+        s.tokenLookupBurst = 1;
+        s.trustedProxies = { "127.0.0.1" };
+        pool.start();
+        server = std::make_unique<st::WsServer>(s, auth, ring);
+        std::string error;
+        if (!server->bind(error))
+        {
+            throw std::runtime_error(error);
+        }
+        server->start();
+    }
+
+    ~DemoAuthEdge()
+    {
+        server->stop(2000);
+        pool.stop(2000);
+    }
+
+    static AuthenticatorSettings authSettings()
+    {
+        AuthenticatorSettings s;
+        s.modes = auth_mode::DEMO;
+        s.unknownLookupInflight = 4;
+        return s;
+    }
+
+    std::uint16_t port() const { return server->boundPort(); }
+
+    gwtest::MemoryStore store;
+    WorkPool pool;
+    std::atomic<std::int64_t> clock{ 1'000'000 };
+    Authenticator auth;
+    st::CommandRing ring;
+    std::unique_ptr<st::WsServer> server;
+};
+
+bool waitFor(const std::function<bool()> &done, int ms = 2000);
+
+TEST(ws_listener_refuses_non_loopback_plaintext)
+{
+    Authenticator auth(Edge::authSettings(), AuthMaterial{}, nullptr, nullptr);
+    st::CommandRing ring(8);
+    st::WsServerSettings settings;
+    settings.host = "0.0.0.0";
+    st::WsServer server(settings, auth, ring);
+    std::string error;
+    CHECK_MSG(!server.bind(error) && std::string::npos != error.find("loopback"), error);
+}
+
+TEST(ws_established_jwt_closes_at_expiry)
+{
+    const std::string secret = "test-only-stream-secret-0123456789";
+    AuthMaterial material;
+    material.jwtSecret = secret;
+    AuthenticatorSettings authSettings;
+    authSettings.modes = auth_mode::JWT;
+    Authenticator auth(authSettings, std::move(material), nullptr, nullptr);
+    st::CommandRing ring(8);
+    st::WsServerSettings settings;
+    settings.host = "127.0.0.1";
+    settings.port = 0;
+    settings.authTimeoutMs = 400;
+    settings.pingMs = 60'000;
+    settings.idleMs = 10'000;
+    st::WsServer server(settings, auth, ring);
+    std::string error;
+    CHECK_MSG(server.bind(error), error);
+    server.start();
+
+    const std::int64_t expires = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count() + 3;
+    const std::string token = openexchange::gateway::jwt::signHs256(R"({"alg":"HS256","typ":"JWT"})",
+        R"({"sub":"601","exp":)" + std::to_string(expires) + "}", secret);
+    WsClient client;
+    CHECK_MSG(client.connect(server.boundPort(), { { "Authorization", "Bearer " + token } }),
+        "a currently valid JWT was refused");
+    timeval tv{ 5, 0 };
+    setsockopt(client.ws.next_layer().native_handle(), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    CHECK(!client.next().has_value());
+    CHECK_MSG(1008 == client.closeCode, "the established JWT connection survived exp");
+    server.stop(2000);
+}
+
+TEST(ws_established_demo_closes_after_revocation)
+{
+    MemoryStore store;
+    WorkPool pool("t-st-pg", 1, 8);
+    pool.start();
+    const std::string token = openexchange::gateway::newDemoToken();
+    const std::string hash(openexchange::gateway::crypto::view(openexchange::gateway::crypto::sha256(token)));
+    store.users[602] = openexchange::gateway::StoredUser{ 602, "stream-user", "pbkdf2$x", hash };
+    AuthenticatorSettings authSettings;
+    authSettings.modes = auth_mode::DEMO;
+    Authenticator auth(authSettings, AuthMaterial{}, &store, &pool);
+    st::CommandRing ring(8);
+    st::WsServerSettings settings;
+    settings.host = "127.0.0.1";
+    settings.port = 0;
+    settings.authTimeoutMs = 400;
+    settings.demoRevalidateMs = 100;
+    settings.pingMs = 60'000;
+    settings.idleMs = 5000;
+    st::WsServer server(settings, auth, ring);
+    std::string error;
+    CHECK_MSG(server.bind(error), error);
+    server.start();
+
+    WsClient client;
+    CHECK_MSG(client.connect(server.boundPort(), { { "Authorization", "Bearer " + token } }),
+        "a current demo token was refused");
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        store.users[602].tokenHash.reset();
+    }
+    CHECK(!client.next().has_value());
+    CHECK_MSG(1008 == client.closeCode, "the established demo connection survived token revocation");
+    server.stop(2000);
+    pool.stop(2000);
+}
+
 }
 
 TEST(ws_first_frame_auth)
@@ -255,6 +409,104 @@ TEST(ws_first_frame_auth)
     c.send(R"({"op":"subscribe","channels":["orders"]})");
     CHECK_MSG(c.until("subscribed").has_value(), "first-frame auth: the subscribe is answered");
     CHECK_MSG(c.until("snapshot").has_value(), "first-frame auth: the snapshot follows");
+}
+
+// Header, subprotocol and first-frame demo tokens share the trusted-client source budget. Spending one source's token
+// prevents another unknown token from reaching the store, while a different forwarded source retains its own budget.
+TEST(ws_unknown_token_lookups_have_a_source_budget)
+{
+    DemoAuthEdge edge;
+    const std::string source = "198.51.100.10";
+    unsigned status = 0;
+    std::string subprotocol;
+    WsClient header;
+    CHECK(!header.connect(edge.port(), "/ws/v2",
+        { { "Authorization", "Bearer " + newDemoToken() }, { "X-Forwarded-For", source } }, status, subprotocol));
+    CHECK(401 == status && 1 == edge.store.calls.load());
+
+    WsClient frame;
+    CHECK(frame.connect(edge.port(), { { "X-Forwarded-For", source } }));
+    frame.send(R"({"op":"auth","token":")" + newDemoToken() + R"("})");
+    while (frame.next().has_value())
+    {
+    }
+    CHECK(1008 == frame.closeCode && 1 == edge.store.calls.load());
+
+    WsClient subprotocolClient;
+    status = 0;
+    CHECK(!subprotocolClient.connect(edge.port(), "/ws/v2",
+        { { "Sec-WebSocket-Protocol", "bearer, " + newDemoToken() },
+            { "X-Forwarded-For", "203.0.113.20" } },
+        status, subprotocol));
+    CHECK(401 == status && 2 == edge.store.calls.load());
+}
+
+// Pending and total accepted sockets from one normalized TCP source have separate caps. Authentication releases only
+// the pending share, and a closed established connection releases the accepted share for an ordinary reconnect.
+TEST(ws_source_connection_caps)
+{
+    {
+        Edge edge(500, 4, 2);
+        WsClient first;
+        WsClient second;
+        CHECK(first.connect(edge.port()));
+        CHECK(second.connect(edge.port()));
+        WsClient over;
+        CHECK_MSG(!over.connect(edge.port()), "a third pending connection from one source was accepted");
+        CHECK(1 == edge.server->counters().sourceRefusedPending.load());
+        first.send(R"({"op":"auth","token":"dev:480"})");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        WsClient afterAuth;
+        CHECK_MSG(afterAuth.connect(edge.port()), "authentication did not release the source's pending share");
+    }
+    {
+        Edge edge(500, 2, 1);
+        WsClient first;
+        WsClient second;
+        CHECK(first.connect(edge.port(), { { "Authorization", "Bearer dev:481" } }));
+        CHECK(second.connect(edge.port(), { { "Authorization", "Bearer dev:482" } }));
+        WsClient over;
+        CHECK_MSG(!over.connect(edge.port()), "one source exceeded its accepted connection cap");
+        CHECK(1 == edge.server->counters().sourceRefusedConnections.load());
+        first.ws.close(websocket::close_code::normal);
+        CHECK(waitFor([&] { return 1 == edge.server->counters().connections.load(); }));
+        WsClient reconnect;
+        CHECK_MSG(reconnect.connect(edge.port(), { { "Authorization", "Bearer dev:483" } }),
+            "a closed source slot was not reusable by a legitimate reconnect");
+    }
+}
+
+// A principal cannot retain the global pool through many responsive sessions; another principal still connects, and a
+// released slot can be reused by the capped principal.
+TEST(ws_user_connection_cap)
+{
+    Edge edge(500, 64, 8, 2);
+    WsClient first;
+    WsClient second;
+    CHECK(first.connect(edge.port(), { { "Authorization", "Bearer dev:490" } }));
+    CHECK(second.connect(edge.port(), { { "Authorization", "Bearer dev:490" } }));
+    WsClient over;
+    unsigned status = 0;
+    std::string subprotocol;
+    CHECK_MSG(!over.connect(edge.port(), "/ws/v2", { { "Authorization", "Bearer dev:490" } }, status, subprotocol) &&
+            429 == status,
+        "a user above its connection cap was not refused with HTTP 429");
+    WsClient firstFrameOver;
+    CHECK(firstFrameOver.connect(edge.port()));
+    firstFrameOver.send(R"({"op":"auth","token":"dev:490"})");
+    while (firstFrameOver.next().has_value())
+    {
+    }
+    CHECK_MSG(1013 == firstFrameOver.closeCode, "first-frame auth above the user cap did not close 1013");
+    CHECK(2 == edge.server->counters().userRefusedCapacity.load());
+    WsClient other;
+    CHECK_MSG(other.connect(edge.port(), { { "Authorization", "Bearer dev:491" } }),
+        "one capped user prevented another user from connecting");
+    first.ws.close(websocket::close_code::normal);
+    CHECK(waitFor([&] { return 2 == edge.server->counters().connections.load(); }));
+    WsClient reconnect;
+    CHECK_MSG(reconnect.connect(edge.port(), { { "Authorization", "Bearer dev:490" } }),
+        "a user could not reconnect after releasing a connection");
 }
 
 TEST(ws_subprotocol_and_header_credentials)
@@ -465,7 +717,7 @@ std::optional<json::object> nextObject(WsClient &c)
     return json::parse(*f).as_object();
 }
 
-bool waitFor(const std::function<bool()> &done, int ms = 2000)
+bool waitFor(const std::function<bool()> &done, int ms)
 {
     const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     while (std::chrono::steady_clock::now() < end)

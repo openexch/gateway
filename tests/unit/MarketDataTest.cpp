@@ -386,8 +386,9 @@ TEST(md_settings_defaults)
     CHECK(s.tradeFlushMs == 20 && s.tickersIntervalMs == 1000);
     CHECK(s.pendingTrades == 65'536 && s.commitBatch == 512 && s.commitIntervalMs == 50);
     CHECK(s.recentTrades == 50 && s.candleHistory == 200 && s.candlesLimitMax == 500);
-    CHECK(s.wsMaxConnections == 4096 && s.wsQueueBytes == 524'288 && s.wsUnwritableCloseMs == 30'000 &&
-        s.wsIdleMs == 60'000 && s.wsMaxFrame == 65'536);
+    CHECK(s.wsMaxConnections == 4096 && s.sourceMaxConnections == 64 && s.sourceMaxPendingConnections == 8 &&
+        s.wsQueueBytes == 524'288 && s.wsUnwritableCloseMs == 30'000 && s.wsIdleMs == 60'000 &&
+        s.wsMaxFrame == 65'536);
     CHECK(s.corsOrigins.empty());
     // the public port's budgets: the gateway's defaults (GATEWAY_LOGIN_RATE and GATEWAY_PRINCIPAL_RATE pairs)
     CHECK(s.connectRate.count == 10 && s.connectRate.periodMs == 1000 && s.connectBurst == 20);
@@ -549,6 +550,10 @@ TEST(md_settings_invalid_forms)
         { { "MD_RATE_CONNECT", "10" }, "invalid setting: MD_RATE_CONNECT" },
         { { "MD_RATE_MESSAGE", "0/s" }, "invalid setting: MD_RATE_MESSAGE" },
         { { "MD_RATE_MESSAGE_BURST", "0" }, "invalid setting: MD_RATE_MESSAGE_BURST" },
+        { { "MD_SOURCE_MAX_CONNECTIONS", "4096" },
+            "invalid setting: MD_SOURCE_MAX_CONNECTIONS: (4096) must be below MD_WS_MAX_CONNECTIONS (4096)" },
+        { { "MD_SOURCE_MAX_PENDING", "64" },
+            "invalid setting: MD_SOURCE_MAX_PENDING: (64) must be below MD_SOURCE_MAX_CONNECTIONS (64)" },
         { { "MD_TRUSTED_PROXIES", "10.0.0.0/33" }, "invalid setting: MD_TRUSTED_PROXIES" },
         { { "MD_TRUSTED_PROXIES", "10.0.0.1,,10.0.0.2" }, "invalid setting: MD_TRUSTED_PROXIES" },
         { { "MD_CLIENT_IP_HEADER", "X Forwarded" }, "invalid setting: MD_CLIENT_IP_HEADER" },
@@ -564,11 +569,14 @@ TEST(md_settings_invalid_forms)
     auto env = mdEnv();
     env["MD_CORS_ORIGINS"] = "https://openexchange.dev,http://localhost:5173";
     env["MD_RATE_CONNECT"] = "30/min";
+    env["MD_SOURCE_MAX_CONNECTIONS"] = "32";
+    env["MD_SOURCE_MAX_PENDING"] = "4";
     env["MD_TRUSTED_PROXIES"] = "10.0.0.0/8,2001:db8::/32";
     env["MD_CLIENT_IP_HEADER"] = "CF-Connecting-IP";
     const auto ok = md(env);
     CHECK_MSG(ok.ok() && 2 == ok.settings.corsOrigins.size(), joined(ok.errors));
     CHECK(30 == ok.settings.connectRate.count && 60'000 == ok.settings.connectRate.periodMs &&
+        32 == ok.settings.sourceMaxConnections && 4 == ok.settings.sourceMaxPendingConnections &&
         2 == ok.settings.trustedProxies.size() && "CF-Connecting-IP" == ok.settings.clientIpHeader);
 }
 

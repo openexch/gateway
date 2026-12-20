@@ -119,19 +119,6 @@ def full_of(ws):
     return f is not None and all(n["role"] in ("leader", "follower") for n in f["core"]["nodes"])
 
 
-def restart_member(args, cluster, i):
-    base = args.port_base
-    d = os.path.join(args.work, f"core{i}")
-    env = dict(os.environ, CLUSTER_NODE=str(i), CLUSTER_ADDRESSES="localhost,localhost,localhost",
-               CLUSTER_PORT_BASE=str(base), CLUSTER_PORT_STRIDE="100", BASE_DIR=d, CORE_AUTH_KEYS=session_it.CORE_KEYS,
-               CORE_NODE_PORT=str(session_it.node_port(base, i)), **session_it.CORE_PROFILE_ENV)
-    log = open(os.path.join(args.work, f"core{i}.log"), "a")
-    p = subprocess.Popen(["java"] + session_it.JAVA_OPTS + [f"-Daeron.dir={cluster.shm}/core{i}", "-jar", args.core_jar],
-                         env=env, stdout=log, stderr=subprocess.STDOUT)
-    cluster.procs[i] = p
-    cluster.pids[i] = p.pid
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin-dir", required=True)
@@ -325,7 +312,7 @@ def run(args, cluster, procs):
             flips.append(r.get("role"))
         time.sleep(0.1)
     check(not flips, f"follower: node {follower} stays unreachable while dead (saw {flips[:3]})")
-    restart_member(args, cluster, follower)
+    cluster.start_member(follower, restart=True)
     ok = wait_until(lambda: (row(latest(ws), follower) or {}).get("role") == "follower" and
                     (row(latest(ws), follower) or {}).get("recovery") == "ready", 120)
     check(ok, f"follower: node {follower} back as a ready follower after its restart",

@@ -39,6 +39,8 @@ find_package(Threads REQUIRED)
 include(GatewayDeps)
 set(GW_DEPS_PREFIX "" CACHE PATH "the prefix scripts/build-deps.sh installed Boost, OpenSSL and libpq to")
 gw_check_deps("${CMAKE_CURRENT_SOURCE_DIR}/dependencies.lock" "${GW_DEPS_PREFIX}")
+# Use the same pinned libcrypto for both the gateway and cluster session proofs.
+add_library(OpenSSL::Crypto ALIAS gw::crypto)
 find_package(cluster_tools CONFIG REQUIRED COMPONENTS client_core runtime client client_aeron runtime_aeron sbe_codecs
     runtime_embedded_driver archive_core archive_aeron aeron_archive_client forwarder_domain forwarder_codec journal_codec)
 gw_check_cluster_tools_package()

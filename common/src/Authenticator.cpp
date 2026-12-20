@@ -253,7 +253,9 @@ void Authenticator::resolve(const CredentialHeaders &h, Done done)
             done(unauthorized(std::string("jwt refused: ") + jwt::nameOf(r.verdict)));
             return;
         }
-        done(ok(r.userId, PrincipalMode::JWT));
+        AuthResult result = ok(r.userId, PrincipalMode::JWT);
+        result.principal.expiresAtSeconds = r.expiresAtSeconds;
+        done(std::move(result));
         return;
     }
     if (0 == (m_settings.modes & auth_mode::DEMO) || nullptr == m_store || nullptr == m_pool)
@@ -372,6 +374,57 @@ void Authenticator::resolveDemo(const std::string &token, const std::function<Ta
         m_unknownInflight.fetch_sub(1, std::memory_order_acq_rel);
     }
     if (!taken && !serveStale(cached, hash, *shared))
+    {
+        AuthResult r;
+        r.outcome = AuthOutcome::BUSY;
+        r.detail = "the users store queue is full";
+        (*shared)(std::move(r));
+    }
+}
+
+void Authenticator::revalidateDemo(Principal principal, Done done)
+{
+    if (PrincipalMode::DEMO != principal.mode || principal.userId <= 0 || principal.tokenHash.empty())
+    {
+        done(unauthorized("invalid established demo principal"));
+        return;
+    }
+    if (nullptr == m_store || nullptr == m_pool)
+    {
+        AuthResult r;
+        r.outcome = AuthOutcome::UNAVAILABLE;
+        r.detail = "the users store cannot revalidate the token";
+        done(std::move(r));
+        return;
+    }
+    const std::uint64_t generation = m_cache.generation();
+    auto shared = std::make_shared<Done>(std::move(done));
+    const bool taken = m_pool->trySubmit([this, principal = std::move(principal), shared, generation](int worker) {
+        m_lookups.fetch_add(1, std::memory_order_relaxed);
+        StoredUser user;
+        const StoreStatus st = m_store->findByToken(worker, principal.tokenHash, user);
+        if (StoreStatus::OK == st && user.userId == principal.userId)
+        {
+            m_cache.putIfUnchanged(principal.tokenHash,
+                TokenCache::Entry{ user.userId, user.username, m_monotonicMs() }, m_settings.tokenStaleMs, generation);
+            AuthResult r = ok(user.userId, PrincipalMode::DEMO);
+            r.principal.username = user.username;
+            r.principal.tokenHash = principal.tokenHash;
+            (*shared)(std::move(r));
+            return;
+        }
+        if (StoreStatus::OK == st || StoreStatus::NOT_FOUND == st)
+        {
+            m_cache.erase(principal.tokenHash);
+            (*shared)(unauthorized("demo token was revoked or rotated"));
+            return;
+        }
+        AuthResult r;
+        r.outcome = AuthOutcome::UNAVAILABLE;
+        r.detail = "the users store cannot revalidate the token";
+        (*shared)(std::move(r));
+    });
+    if (!taken)
     {
         AuthResult r;
         r.outcome = AuthOutcome::BUSY;

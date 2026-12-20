@@ -1,8 +1,8 @@
 {
-  "core_jar_ref": "7aeb5184135ba05cf2d709e7b4ec0e34cbb02699",
-  "core_jar_sha256": "0d86927ea18d6908b559ca981d6efc93c02a019e7ff3c7505d6c8af700ef7a32",
+  "core_jar_ref": "ebf11495549f2e6e0f6648fa3397e5188c9bae8a",
+  "core_jar_sha256": "af4ce17284faaad134ce4e2d0f49453fe03e3f90da00fd8a073b838a206a4c7f",
   "probe_repo": "openexch/tools",
-  "probe_ref": "4a54b2f22f292e0816c254f2706ecf2f42e1dcdf",
+  "probe_ref": "939cc1e23caad90310569b372870af43088d7246",
   "probe_path": "runtime-e2e/java/CoreProbe.java",
-  "probe_source_sha256": "4f62074a839c11d55910ed3325321068cd5208a1129168f76c8fe37c34a4b1f6"
+  "probe_source_sha256": "de90286698083430367463b370e3e04bf0b3d92e1e29c9e9d7255089fe2e9130"
 }

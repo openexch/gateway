@@ -229,6 +229,15 @@ void recordHashThread()
     g_hashThreads.insert(name);
 }
 
+TEST(http_listener_refuses_non_loopback_plaintext)
+{
+    HttpServerSettings settings;
+    settings.host = "0.0.0.0";
+    HttpServer server(settings, [](std::shared_ptr<HttpExchange>) {});
+    std::string error;
+    CHECK_MSG(!server.bind(error) && std::string::npos != error.find("loopback"), error);
+}
+
 }
 
 TEST(api_register_login_me_logout)

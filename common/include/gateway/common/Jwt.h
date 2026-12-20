@@ -36,6 +36,7 @@ struct Result
 {
     Verdict verdict = Verdict::MALFORMED;
     std::int64_t userId = 0;
+    double expiresAtSeconds = 0.0; // NumericDate from exp; meaningful only for OK
 };
 
 Result verifyHs256(std::string_view token, std::string_view secret, std::int64_t nowSeconds);

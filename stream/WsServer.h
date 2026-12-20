@@ -17,9 +17,10 @@
 
 #include "StreamCore.h"
 
-// WsServer - oe-stream's public listener: WebSocket on Boost.Beast over one Asio reactor run by STREAM_IO_THREADS
-// threads (st-io-<n>). The I/O threads accept, authenticate, parse client frames and write; they never touch the
-// cluster session or any window or cache state (the duty thread's), and the duty thread never touches a socket.
+// WsServer - oe-stream's WebSocket backend on Boost.Beast over one Asio reactor run by STREAM_IO_THREADS threads
+// (st-io-<n>). It is plaintext and therefore binds loopback only, behind a same-host TLS terminator. The I/O threads
+// accept, authenticate, parse client frames and write; they never touch the cluster session or any window or cache
+// state (the duty thread's), and the duty thread never touches a socket.
 //
 // Path /ws/v2, nothing else; a query string is refused (400): a credential never comes from a URL. One credential, by
 // one of three paths:
@@ -29,6 +30,17 @@
 // Two credentials at once are 401; a header credential that fails is answered over HTTP (401, 429, 503) before any
 // upgrade; a first-frame credential that fails closes 1008 (1013 when the users store cannot answer). The principal
 // decides the user: a "userId" key anywhere in any client frame closes the connection 4003.
+//
+// A demo bearer token the cache does not hold takes one STREAM_TOKEN_LOOKUP_RATE + _BURST token for its source before
+// the users store is asked. The source is the socket peer, or the right-most untrusted STREAM_CLIENT_IP_HEADER address
+// when the peer is in STREAM_TRUSTED_PROXIES; IPv6 sources share STREAM_SOURCE_IPV6_PREFIX. Header, subprotocol and
+// first-frame credentials all use the same budget. JWT, API-key, dev and cached demo credentials do not spend it.
+//
+// Admission is bounded inside STREAM_MAX_CONNECTIONS: at most STREAM_SOURCE_MAX_CONNECTIONS accepted sockets and
+// STREAM_SOURCE_MAX_PENDING pre-auth sockets from one TCP source (IPv6 addresses share STREAM_SOURCE_IPV6_PREFIX), and
+// at most STREAM_USER_MAX_CONNECTIONS authenticated sockets for one user. Each actor cap is below the global cap, so
+// one source or account cannot take the reconnect capacity left for other clients. A source refusal closes at accept;
+// a user refusal is HTTP 429 before upgrade or close 1013 after first-frame authentication.
 //
 // Anonymous (a signed-out viewer of the engine status): a connection with no header credential whose first frame is
 // exactly {"op":"subscribe","channels":["engine"]} (no resume) opens with no user instead of closing 1008. It receives
@@ -51,9 +63,12 @@
 // connection through the st-wake thread (an atomic notify, no lock and no syscall that can block on the duty thread);
 // st-wake posts the write to the strand.
 //
-// Liveness: a ping every STREAM_WS_PING_MS while the connection is not writing; a connection that sent nothing (no frame,
-// no pong) for STREAM_WS_IDLE_MS is closed 1001. A close the duty thread asks for (4001 at the queue bound) is sent after
-// the write in progress; a peer that does not let that write finish within STREAM_WS_IDLE_MS loses its socket.
+// Authority and liveness: a JWT connection closes at exp, and a demo connection pauses delivery while its token is
+// rechecked against the users store every GATEWAY_TOKEN_CACHE_TTL_MS. Revocation, rotation, or a store failure closes
+// the connection. A ping is sent every STREAM_WS_PING_MS while the connection is not writing; a connection that sent
+// nothing (no frame, no pong) for STREAM_WS_IDLE_MS is closed 1001. A close the duty thread asks for (4001 at the queue
+// bound) is sent after the write in progress; a peer that does not let that write finish within STREAM_WS_IDLE_MS loses
+// its socket.
 
 namespace openexchange { namespace gateway { namespace stream {
 
@@ -87,12 +102,21 @@ struct WsServerSettings
     std::uint16_t port = 0;
     int ioThreads = 2;
     std::int64_t maxConnections = 2000;
+    Rate tokenLookupRate{ 60, 60'000, "60/min" };
+    std::int64_t tokenLookupBurst = 20;
+    std::vector<std::string> trustedProxies;
+    std::string clientIpHeader = "X-Forwarded-For";
+    std::int64_t sourceMaxConnections = 64;
+    std::int64_t sourceMaxPendingConnections = 8;
+    int sourceV6PrefixBits = 64;
+    std::int64_t userMaxConnections = 8;
     std::int64_t anonMaxConnections = 500; // anonymous connections, inside maxConnections
     // subscribe and unsubscribe ops one anonymous connection may put on the command ring (a protocol bound: a viewer
     // subscribes once; pings are answered on the I/O side)
     std::int64_t anonOpsPerSecond = 1;
     std::int64_t anonOpsBurst = 4;
     std::int64_t authTimeoutMs = 5000;
+    std::int64_t demoRevalidateMs = 5000; // normally GATEWAY_TOKEN_CACHE_TTL_MS
     std::int64_t pingMs = 15'000;
     std::int64_t idleMs = 60'000;
     std::int64_t maxMessageBytes = 65'536;
@@ -109,6 +133,9 @@ struct WsCounters
 {
     std::atomic<std::int64_t> connections{ 0 };
     std::atomic<std::uint64_t> refused{ 0 };        // closed at accept above STREAM_MAX_CONNECTIONS
+    std::atomic<std::uint64_t> sourceRefusedConnections{ 0 }; // above one source's accepted connection cap
+    std::atomic<std::uint64_t> sourceRefusedPending{ 0 }; // above one source's pre-auth connection cap
+    std::atomic<std::uint64_t> userRefusedCapacity{ 0 }; // above one authenticated user's connection cap
     std::atomic<std::uint64_t> httpRefused{ 0 };    // answered over HTTP without an upgrade
     std::atomic<std::uint64_t> authFailed{ 0 };
     std::atomic<std::int64_t> anonConnections{ 0 };       // anonymous connections held (stream_ws_anon_connections)

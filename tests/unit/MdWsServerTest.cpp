@@ -225,6 +225,39 @@ public:
     std::string retryAfter;
 };
 
+// A TCP client that can stop midway through its HTTP header, before request-source attribution is available.
+class PartialClient
+{
+public:
+    bool connect(std::uint16_t port, std::string_view bytes = "GET /ws HTTP/1.1\r\n")
+    {
+        beast::error_code ec;
+        socket.connect(tcp::endpoint(net::ip::make_address("127.0.0.1"), port), ec);
+        if (ec)
+        {
+            return false;
+        }
+        socket.write_some(net::buffer(bytes.data(), bytes.size()), ec);
+        return true; // admission refusal may race the partial write; the TCP connection itself still succeeded
+    }
+
+    bool peerClosed()
+    {
+        char byte = 0;
+        return 0 == ::recv(socket.native_handle(), &byte, sizeof(byte), MSG_PEEK | MSG_DONTWAIT);
+    }
+
+    void close()
+    {
+        beast::error_code ignored;
+        socket.close(ignored);
+    }
+
+private:
+    net::io_context ioc;
+    tcp::socket socket{ ioc };
+};
+
 // One plain HTTP request; the status (0 when nothing came back).
 unsigned httpStatus(std::uint16_t port, const std::string &target, const std::string &forwardedFor = "")
 {
@@ -266,6 +299,78 @@ MdWsSettings settings()
 }
 
 // ---------------------------------------------------------------- slow and silent clients
+
+// Incomplete HTTP requests reserve the global connection pool and a TCP-source pending slot before parsing. Refused
+// sockets allocate no session, and closing an incomplete request releases both slots for an ordinary WebSocket.
+TEST(md_ws_prehandshake_admission)
+{
+    {
+        MdWsSettings s = settings();
+        s.maxConnections = 2;
+        s.sourceMaxConnections = 3;
+        s.sourceMaxPendingConnections = 3;
+        Front front(s);
+        PartialClient first;
+        PartialClient second;
+        PartialClient over;
+        CHECK(first.connect(front.port()));
+        CHECK(second.connect(front.port(), "G"));
+        CHECK(front.waitFor([&] { return 2 == front.server.counters().connections.load(); }, 3000));
+        CHECK(over.connect(front.port()));
+        CHECK(front.waitFor([&] { return over.peerClosed(); }, 3000));
+        CHECK(1 == front.server.counters().refused.load() && 2 == front.server.counters().connections.load());
+        first.close();
+        CHECK(front.waitFor([&] { return 1 == front.server.counters().connections.load(); }, 3000));
+        Client legitimate;
+        CHECK_MSG(legitimate.connect(front.port()), "a released pre-handshake slot was not reusable by a WebSocket");
+    }
+    {
+        MdWsSettings s = settings();
+        s.maxConnections = 4;
+        s.sourceMaxConnections = 3;
+        s.sourceMaxPendingConnections = 1;
+        Front front(s);
+        PartialClient first;
+        PartialClient overPending;
+        CHECK(first.connect(front.port()));
+        CHECK(front.waitFor([&] { return 1 == front.server.counters().connections.load(); }, 3000));
+        CHECK(overPending.connect(front.port()));
+        CHECK(front.waitFor([&] { return overPending.peerClosed(); }, 3000));
+        CHECK(1 == front.server.counters().sourceRefusedPending.load());
+        first.close();
+        CHECK(front.waitFor([&] { return 0 == front.server.counters().connections.load(); }, 3000));
+        Client established;
+        CHECK(established.connect(front.port()));
+        PartialClient pending;
+        CHECK(pending.connect(front.port()));
+        CHECK(front.waitFor([&] { return 2 == front.server.counters().connections.load(); }, 3000));
+        PartialClient overAgain;
+        CHECK(overAgain.connect(front.port()));
+        CHECK(front.waitFor([&] { return overAgain.peerClosed(); }, 3000));
+        CHECK(2 == front.server.counters().sourceRefusedPending.load());
+    }
+    {
+        MdWsSettings s = settings();
+        s.maxConnections = 4;
+        s.sourceMaxConnections = 2;
+        s.sourceMaxPendingConnections = 1;
+        Front front(s);
+        Client first;
+        Client second;
+        CHECK(first.connect(front.port()));
+        CHECK(second.connect(front.port()));
+        PartialClient overSource;
+        CHECK(overSource.connect(front.port()));
+        CHECK(front.waitFor([&] { return overSource.peerClosed(); }, 3000));
+        CHECK(1 == front.server.counters().sourceRefusedConnections.load());
+        CHECK(2 == front.server.counters().connections.load()); // upgrades retain their original accept slots
+        beast::error_code ignored;
+        first.ws.next_layer().close(ignored);
+        CHECK(front.waitFor([&] { return 1 == front.server.counters().connections.load(); }, 3000));
+        Client reconnect;
+        CHECK_MSG(reconnect.connect(front.port()), "a released source slot was not reusable by a WebSocket");
+    }
+}
 
 TEST(md_ws_slow_client)
 {
