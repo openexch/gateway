@@ -44,8 +44,9 @@ import time
 SECRET_ADMIN = "11" * 32
 SECRET_GATEWAY = "55" * 32
 SECRET_BRIDGE = "77" * 32
+MEMBER_KEY = "9:REPLICA:" + "99" * 32
 CORE_KEYS = (f"1:ADMIN:{SECRET_ADMIN}::users=*;5:GATEWAY:{SECRET_GATEWAY}::users=*;"
-             f"7:BRIDGE:{SECRET_BRIDGE}::users=*")
+             f"7:BRIDGE:{SECRET_BRIDGE}::users=*;{MEMBER_KEY}::users=*")
 GATEWAY_KEY = f"5:GATEWAY:{SECRET_GATEWAY}"
 ADMIN_KEY = f"1:ADMIN:{SECRET_ADMIN}"
 BRIDGE_KEY = f"7:BRIDGE:{SECRET_BRIDGE}"
@@ -75,6 +76,42 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "
 GENESIS_BEHAVIOR = 4
 CORE_PROFILE_ENV = {"CLUSTER_TIME_UNIT": "us", "ARCHIVE_FILE_SYNC_LEVEL": "0", "ARCHIVE_HOST_RESTART_VERIFY": "recent",
                     "ARCHIVE_HOST_RESTART_MIN_SEGMENTS": "2", "ARCHIVE_EVIDENCE_MAX_BYTES": "268435456"}
+
+# Mirror Core KitTestSettings.MEMBER for the embedded three-member fixture.
+CORE_PROFILE_ENV.update(
+    CORE_ROLE="member", CORE_AUTH_CREDENTIAL=MEMBER_KEY, TRANSPORT_DRIVER_MODE="embedded",
+    TRANSPORT_IDLE_MODE="backoff", TRANSPORT_DRIVER_THREADING="shared",
+    TRANSPORT_TERM_LENGTH="4m", TRANSPORT_LOG_TERM_LENGTH="16m", TRANSPORT_SNAPSHOT_TERM_LENGTH="8m",
+    ENGINE_SHUTDOWN_TIMEOUT_MS="4000",
+    ENGINE_FATAL_EXIT_GRACE_MS="5000",
+    TRANSPORT_EXTERNAL_DRIVER_TIMEOUT_MS="30000",
+    TRANSPORT_DRIVER_CLIENT_LIVENESS_MS="5000",
+    TRANSPORT_DRIVER_PUBLICATION_UNBLOCK_MS="10000",
+    ENGINE_QUORUM_WAIT_MS="120000",
+    ENGINE_REJOIN_WAIT_MS="60000",
+    ENGINE_REJOIN_PEER_WINDOW_MS="10000",
+    ENGINE_LEADER_ELECT_WAIT_MS="300000",
+    ENGINE_REJOIN_PROBE_TERM_LENGTH="65536",
+    ENGINE_REJOIN_PROBE_STREAM_ID="4306",
+    ENGINE_CATCHUP_REFUSALS="3",
+    ENGINE_CATCHUP_REFUSAL_WAIT_MS="30000",
+    RETENTION_FLOOR="apply",
+    RETENTION_MEMBER_WAIT_MS="1800000",
+    RETENTION_MEMBER_WAIT_BYTES="2147483648",
+    RETENTION_RECHECK_MAX_MS="60000",
+    RETENTION_PROBE_TIMEOUT_MS="5000",
+    RETENTION_OFFBOX="off",
+    RETENTION_OFFBOX_ALARM_BYTES="2147483648",
+    RETENTION_OFFBOX_STALE_MS="3600000",
+    JOURNAL_RETENTION_MONEY="off",
+    JOURNAL_RETENTION_ORDER="off",
+    JOURNAL_RETENTION_REQUIRED_READERS_MONEY="money-projector",
+    JOURNAL_RETENTION_REQUIRED_READERS_ORDER="oe-projector",
+    JOURNAL_RETENTION_POLL_MS="60000",
+    JOURNAL_RETENTION_PASS_TIMEOUT_MS="10000",
+    JOURNAL_RETENTION_ALARM_BYTES="2147483648",
+    JOURNAL_RETENTION_STALE_MS="3600000",
+)
 
 FAILED = []
 
@@ -202,7 +239,7 @@ class Cluster:
                        CLUSTER_PORT_BASE=str(base), CLUSTER_PORT_STRIDE="100", BASE_DIR=d, CORE_AUTH_KEYS=CORE_KEYS,
                        CORE_NODE_PORT=str(node_port(base, i)), **CORE_PROFILE_ENV)
             log = open(os.path.join(self.work, f"core{i}.log"), "w")
-            p = subprocess.Popen([NODE_JAVA] + JAVA_OPTS + [f"-Daeron.dir={self.shm}/core{i}", "-jar", self.args.core_jar],
+            p = subprocess.Popen([NODE_JAVA] + JAVA_OPTS + [f"-Daeron.driver.dir={self.shm}/aeron-core-{i}-driver", "-jar", self.args.core_jar],
                                  env=env, stdout=log, stderr=subprocess.STDOUT)
             self.procs[i] = p
             self.pids[i] = p.pid

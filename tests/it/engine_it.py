@@ -126,7 +126,7 @@ def restart_member(args, cluster, i):
                CLUSTER_PORT_BASE=str(base), CLUSTER_PORT_STRIDE="100", BASE_DIR=d, CORE_AUTH_KEYS=session_it.CORE_KEYS,
                CORE_NODE_PORT=str(session_it.node_port(base, i)), **session_it.CORE_PROFILE_ENV)
     log = open(os.path.join(args.work, f"core{i}.log"), "a")
-    p = subprocess.Popen([session_it.NODE_JAVA] + session_it.JAVA_OPTS + [f"-Daeron.dir={cluster.shm}/core{i}", "-jar", args.core_jar],
+    p = subprocess.Popen([session_it.NODE_JAVA] + session_it.JAVA_OPTS + [f"-Daeron.driver.dir={cluster.shm}/aeron-core-{i}-driver", "-jar", args.core_jar],
                          env=env, stdout=log, stderr=subprocess.STDOUT)
     cluster.procs[i] = p
     cluster.pids[i] = p.pid
