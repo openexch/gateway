@@ -361,6 +361,7 @@ class Md:
             "MD_LOCAL_HOST": "127.0.0.1",
             "MD_PUBLIC_BIND": f"127.0.0.1:{self.public}",
             "MD_ADMIN_BIND": f"127.0.0.1:{self.admin}",
+            "MD_TRUSTED_PROXIES": "127.0.0.1",
             "MD_PG_URL": pg.url,
             "MD_PG_USER": "oe_marketdata_writer",
             "MD_PG_PASSWORD_FILE": pg.password_file,

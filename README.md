@@ -74,6 +74,13 @@ binaries (`<P>` is `GATEWAY` or `STREAM`):
   terminator; expose only HTTPS and WSS to clients.
 - `<P>_ADMIN_BIND`: IPv4, never the public bind.
 - `<P>_AUTH_MODES`.
+- `GATEWAY_TRUSTED_PROXIES`, `STREAM_TRUSTED_PROXIES`, `MD_TRUSTED_PROXIES`: the addresses (IP or CIDR list) of the
+  proxies in front of the process, usually the same-host TLS terminator (`127.0.0.1`). Every per-source quota and
+  budget is keyed on the client the proxy names, so the terminator must set `X-Forwarded-For` (or the header named by
+  `<P>_CLIENT_IP_HEADER`) to the client's address on every request and WebSocket upgrade; the right-most address that
+  is not a trusted proxy is the client. There is no default: unset refuses the start. `none` says the TCP peer is the
+  client; it is refused for `oe-gateway` and `oe-stream` (their public listener is loopback only, so their peer is
+  always a proxy) and for `oe-marketdata` when `MD_PUBLIC_BIND` is a loopback address.
 
 Set `MD_EXPECTED_MARKETS` to the comma-separated IDs served by the ME, for example `1,2,3,4,5,6`.
 Each ID must be unique and in 1..64. Every listed book must be fresh for book readiness. Other IDs
@@ -289,10 +296,15 @@ Or none, for the engine status only: a first frame `{"op":"subscribe","channels"
 anonymous connection that gets `engine` and `election` frames and nothing of any user, at most
 `STREAM_ANON_MAX_CONNECTIONS` (500, below `STREAM_MAX_CONNECTIONS`) per instance (docs/api.md 5.8).
 
-Connection admission also keeps one actor below the global pool: one TCP source holds at most
-`STREAM_SOURCE_MAX_CONNECTIONS` (64) accepted and `STREAM_SOURCE_MAX_PENDING` (8) pre-auth sockets (IPv6 shares a
-`STREAM_SOURCE_IPV6_PREFIX`, default /64), and one authenticated user holds at most `STREAM_USER_MAX_CONNECTIONS` (8).
-All are configurable; source and user totals must remain below `STREAM_MAX_CONNECTIONS`.
+Connection admission also keeps one actor below the global pool. Before its request head a socket has no known client,
+so only instance-wide bounds apply: `STREAM_MAX_CONNECTIONS`, and at most `STREAM_MAX_PENDING_HEADERS` (256) sockets
+that have not delivered their head within `STREAM_WS_AUTH_TIMEOUT_MS`. From the head on, one client source (the
+`STREAM_TRUSTED_PROXIES` rule above) holds at most `STREAM_SOURCE_MAX_CONNECTIONS` (64) connections, of which at most
+`STREAM_SOURCE_MAX_PENDING` (8) are not authenticated yet (IPv6 shares a `STREAM_SOURCE_IPV6_PREFIX`, default /64);
+above either the upgrade is answered 429. One authenticated user holds at most `STREAM_USER_MAX_CONNECTIONS` (8). All
+are configurable; the pending-head, source and user totals must remain below `STREAM_MAX_CONNECTIONS`. `oe-marketdata`
+applies the same admission with `MD_MAX_PENDING_HEADERS` (256), `MD_SOURCE_MAX_CONNECTIONS` (64) and
+`MD_SOURCE_MAX_PENDING` (8, requests of one source still being answered).
 
 A query string is refused with 400. Any `userId` in a client frame closes the connection with 4003. Other
 close codes: 1008 auth failure or timeout, 1013 users store unavailable, ring full, user cap or the anonymous cap, 1001 idle.

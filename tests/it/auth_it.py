@@ -126,6 +126,7 @@ def main():
             "GATEWAY_INSTANCE_ID": "71",
             "GATEWAY_HTTP_BIND": f"127.0.0.1:{public}",
             "GATEWAY_ADMIN_BIND": f"127.0.0.1:{admin}",
+            "GATEWAY_TRUSTED_PROXIES": "127.0.0.1",
             "GATEWAY_AUTH_MODES": "demo,api-key",
             "GATEWAY_API_KEYS_FILE": keys,
             "GATEWAY_PG_URL": f"postgresql://gw:{password}@127.0.0.1:{pg_port}/gw",

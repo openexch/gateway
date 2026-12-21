@@ -42,6 +42,7 @@ std::map<std::string, std::string> gatewayEnv()
         { "GATEWAY_INSTANCE_ID", "1" },
         { "GATEWAY_HTTP_BIND", "127.0.0.1:8080" },
         { "GATEWAY_ADMIN_BIND", "127.0.0.1:9180" },
+        { "GATEWAY_TRUSTED_PROXIES", "127.0.0.1" },
         { "GATEWAY_AUTH_MODES", "api-key" },
         { "GATEWAY_API_KEYS_FILE", "/etc/oe/api-keys" },
     };
@@ -59,6 +60,7 @@ std::map<std::string, std::string> streamEnv()
         { "STREAM_INSTANCE_ID", "2" },
         { "STREAM_WS_BIND", "127.0.0.1:8081" },
         { "STREAM_ADMIN_BIND", "127.0.0.1:9181" },
+        { "STREAM_TRUSTED_PROXIES", "127.0.0.1" },
         { "STREAM_AUTH_MODES", "api-key" },
         { "GATEWAY_API_KEYS_FILE", "/etc/oe/api-keys" },
     };
@@ -164,7 +166,7 @@ TEST(gateway_empty_environment_lists_every_required_key_in_one_pass)
     const auto r = gw({});
     const std::vector<std::string> required = { "GATEWAY_DRIVER_MODE", "GATEWAY_CORE_INGRESS",
         "GATEWAY_CORE_INGRESS_CHANNEL", "GATEWAY_CORE_RESPONSE_CHANNEL", "CORE_AUTH_CREDENTIAL", "GATEWAY_INSTANCE_ID",
-        "GATEWAY_HTTP_BIND", "GATEWAY_ADMIN_BIND", "GATEWAY_AUTH_MODES" };
+        "GATEWAY_HTTP_BIND", "GATEWAY_ADMIN_BIND", "GATEWAY_AUTH_MODES", "GATEWAY_TRUSTED_PROXIES" };
     CHECK_MSG(required.size() == r.errors.size(), joined(r.errors));
     for (const std::string &key : required)
     {
@@ -177,7 +179,7 @@ TEST(stream_empty_environment_lists_every_required_key_in_one_pass)
     const auto r = st({});
     const std::vector<std::string> required = { "STREAM_DRIVER_MODE", "STREAM_CORE_INGRESS",
         "STREAM_CORE_INGRESS_CHANNEL", "STREAM_CORE_RESPONSE_CHANNEL", "CORE_AUTH_CREDENTIAL", "STREAM_INSTANCE_ID",
-        "STREAM_WS_BIND", "STREAM_ADMIN_BIND", "STREAM_AUTH_MODES" };
+        "STREAM_WS_BIND", "STREAM_ADMIN_BIND", "STREAM_AUTH_MODES", "STREAM_TRUSTED_PROXIES" };
     CHECK_MSG(required.size() == r.errors.size(), joined(r.errors));
     for (const std::string &key : required)
     {
@@ -810,7 +812,8 @@ TEST(every_setting_is_recorded_with_its_source)
              "STREAM_QUERY_BURST", "STREAM_USER_LINGER_MS", "STREAM_HEAD_PROBE_MS", "STREAM_READY_STALE_MS",
              "STREAM_HEARTBEAT_MS", "STREAM_WS_QUEUE_MESSAGES", "STREAM_WS_QUEUE_BYTES", "STREAM_WS_AUTH_TIMEOUT_MS",
              "STREAM_WS_PING_MS", "STREAM_WS_IDLE_MS", "STREAM_DUTY_WATCHDOG_MS", "STREAM_STOP_TIMEOUT_MS",
-             "STREAM_RECONNECT_DELAY_MS", "STREAM_REGISTER_RESEND_MS", "STREAM_SOURCE_MAX_CONNECTIONS",
+             "STREAM_RECONNECT_DELAY_MS", "STREAM_REGISTER_RESEND_MS", "STREAM_MAX_PENDING_HEADERS",
+             "STREAM_SOURCE_MAX_CONNECTIONS",
              "STREAM_SOURCE_MAX_PENDING", "STREAM_SOURCE_IPV6_PREFIX", "STREAM_USER_MAX_CONNECTIONS",
              "STREAM_ANON_MAX_CONNECTIONS", "STREAM_ANON_WS_QUEUE_MESSAGES", "STREAM_ANON_WS_QUEUE_BYTES",
              "STREAM_TOKEN_LOOKUP_RATE", "STREAM_TOKEN_LOOKUP_BURST", "STREAM_TRUSTED_PROXIES",
@@ -854,6 +857,10 @@ TEST(stream_connection_fairness_settings)
     CHECK_MSG(d.ok(), joined(d.errors));
     CHECK(64 == d.settings.sourceMaxConnections && 8 == d.settings.sourceMaxPendingConnections);
     CHECK(64 == d.settings.sourceV6PrefixBits && 8 == d.settings.userMaxConnections);
+    CHECK(256 == d.settings.maxPendingHeaders);
+    CHECK(7 == st(with(streamEnv(), { { "STREAM_MAX_PENDING_HEADERS", "7" } })).settings.maxPendingHeaders);
+    onlyProblem(st(with(streamEnv(), { { "STREAM_MAX_PENDING_HEADERS", "2000" } })),
+        "STREAM_MAX_PENDING_HEADERS", "must be below STREAM_MAX_CONNECTIONS");
     const auto r = st(with(streamEnv(), { { "STREAM_SOURCE_MAX_CONNECTIONS", "32" },
         { "STREAM_SOURCE_MAX_PENDING", "4" }, { "STREAM_SOURCE_IPV6_PREFIX", "56" },
         { "STREAM_USER_MAX_CONNECTIONS", "6" } }));
@@ -869,13 +876,38 @@ TEST(stream_connection_fairness_settings)
         "STREAM_USER_MAX_CONNECTIONS", "must be below STREAM_MAX_CONNECTIONS");
 }
 
+// Every process names its trusted proxies: unset is refused by name, never read as "no proxy". oe-gateway and oe-stream
+// bind their public listener to loopback only, behind a same-host TLS terminator, so `none` (the TCP peer is the client)
+// is refused as well: their peer is always that terminator.
+TEST(trusted_proxies_are_required_and_never_none_behind_loopback)
+{
+    onlyProblem(gw(with(gatewayEnv(), {}, { "GATEWAY_TRUSTED_PROXIES" })), "GATEWAY_TRUSTED_PROXIES",
+        "is required (no default)");
+    onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_TRUSTED_PROXIES", "" } })), "GATEWAY_TRUSTED_PROXIES",
+        "is required (no default)");
+    onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_TRUSTED_PROXIES", "none" } })), "GATEWAY_TRUSTED_PROXIES: none is refused",
+        "GATEWAY_HTTP_BIND binds a loopback address");
+    onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_TRUSTED_PROXIES", "none,127.0.0.1" } })), "GATEWAY_TRUSTED_PROXIES",
+        "'none' is not an IP address");
+    onlyProblem(st(with(streamEnv(), {}, { "STREAM_TRUSTED_PROXIES" })), "STREAM_TRUSTED_PROXIES",
+        "is required (no default)");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_TRUSTED_PROXIES", "none" } })), "STREAM_TRUSTED_PROXIES: none is refused",
+        "STREAM_WS_BIND binds a loopback address");
+    const auto g = gw(with(gatewayEnv(), { { "GATEWAY_TRUSTED_PROXIES", "127.0.0.1,10.0.0.0/8" } }));
+    CHECK_MSG(g.ok() && 2 == g.settings.trustedProxies.size(), joined(g.errors));
+    const SettingRecord *rec = recordOf(g, "GATEWAY_TRUSTED_PROXIES");
+    CHECK(nullptr != rec && "127.0.0.1,10.0.0.0/8" == rec->value && "set" == rec->source);
+    const auto s = st(streamEnv());
+    CHECK_MSG(s.ok() && 1 == s.settings.trustedProxies.size(), joined(s.errors));
+}
+
 TEST(stream_token_lookup_settings)
 {
     const auto d = st(streamEnv());
     CHECK_MSG(d.ok(), joined(d.errors));
     CHECK(60 == d.settings.tokenLookupRate.count && 60'000 == d.settings.tokenLookupRate.periodMs &&
         20 == d.settings.tokenLookupBurst);
-    CHECK(d.settings.trustedProxies.empty() && "X-Forwarded-For" == d.settings.clientIpHeader);
+    CHECK(1 == d.settings.trustedProxies.size() && "X-Forwarded-For" == d.settings.clientIpHeader);
     const auto r = st(with(streamEnv(), { { "STREAM_TOKEN_LOOKUP_RATE", "2/s" },
         { "STREAM_TOKEN_LOOKUP_BURST", "3" }, { "STREAM_TRUSTED_PROXIES", "127.0.0.1,2001:db8::/32" },
         { "STREAM_CLIENT_IP_HEADER", "CF-Connecting-IP" } }));
@@ -908,9 +940,10 @@ TEST(stream_anonymous_settings)
     onlyProblem(st(with(streamEnv(), { { "STREAM_ANON_WS_QUEUE_MESSAGES", "x" } })), "STREAM_ANON_WS_QUEUE_MESSAGES");
     onlyProblem(st(with(streamEnv(), { { "STREAM_ANON_MAX_CONNECTIONS", "2000" } })), "STREAM_ANON_MAX_CONNECTIONS",
         "must be below STREAM_MAX_CONNECTIONS");
-    onlyProblem(st(with(streamEnv(), { { "STREAM_MAX_CONNECTIONS", "100" } })), "STREAM_ANON_MAX_CONNECTIONS",
-        "must be below STREAM_MAX_CONNECTIONS (100)");
-    const auto small = st(with(streamEnv(), { { "STREAM_MAX_CONNECTIONS", "100" }, { "STREAM_ANON_MAX_CONNECTIONS", "99" } }));
+    onlyProblem(st(with(streamEnv(), { { "STREAM_MAX_CONNECTIONS", "100" }, { "STREAM_MAX_PENDING_HEADERS", "50" } })),
+        "STREAM_ANON_MAX_CONNECTIONS", "must be below STREAM_MAX_CONNECTIONS (100)");
+    const auto small = st(with(streamEnv(), { { "STREAM_MAX_CONNECTIONS", "100" }, { "STREAM_ANON_MAX_CONNECTIONS", "99" },
+        { "STREAM_MAX_PENDING_HEADERS", "50" } }));
     CHECK_MSG(small.ok(), joined(small.errors));
 }
 

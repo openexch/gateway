@@ -71,6 +71,7 @@ std::map<std::string, std::string> mdEnv()
         { "MD_LOCAL_HOST", "10.0.0.9" },
         { "MD_PUBLIC_BIND", "0.0.0.0:8083" },
         { "MD_ADMIN_BIND", "127.0.0.1:9183" },
+        { "MD_TRUSTED_PROXIES", "none" },
         { "MD_PG_URL", "postgresql://10.0.0.20/oe_marketdata" },
         { "MD_PG_USER", "oe_marketdata_writer" },
         { "MD_PG_PASSWORD_FILE", "/etc/oe/md-pg-password" },
@@ -437,7 +438,8 @@ TEST(md_settings_defaults)
     CHECK(s.tradeFlushMs == 20 && s.tickersIntervalMs == 1000);
     CHECK(s.pendingTrades == 65'536 && s.commitBatch == 512 && s.commitIntervalMs == 50);
     CHECK(s.recentTrades == 50 && s.candleHistory == 200 && s.candlesLimitMax == 500);
-    CHECK(s.wsMaxConnections == 4096 && s.sourceMaxConnections == 64 && s.sourceMaxPendingConnections == 8 &&
+    CHECK(s.wsMaxConnections == 4096 && s.maxPendingHeaders == 256 && s.sourceMaxConnections == 64 &&
+        s.sourceMaxPendingConnections == 8 &&
         s.wsQueueBytes == 524'288 && s.wsUnwritableCloseMs == 30'000 && s.wsIdleMs == 60'000 &&
         s.wsMaxFrame == 65'536);
     CHECK(s.corsOrigins.empty());
@@ -535,7 +537,7 @@ TEST(md_settings_required_keys)
         "MD_ME_CLUSTER_ADDRESSES", "MD_ME_PORT_BASE", "CLUSTER_PORT_STRIDE", "MD_ME_EGRESS_ENDPOINT",
         "ME_AUTH_CREDENTIAL", "MD_ME_JOURNAL_ARCHIVES", "MD_JOURNAL_CONTROL_STREAM", "MD_JOURNAL_STREAM",
         "MD_JOURNAL_CHANNEL", "MD_REPLAY_STREAM", "MD_JOURNAL_MTU", "MD_LOCAL_HOST", "MD_PUBLIC_BIND", "MD_ADMIN_BIND",
-        "MD_PG_URL", "MD_PG_USER", "MD_PG_PASSWORD_FILE", "MD_CORS_ORIGINS", "MD_EXPECTED_MARKETS" };
+        "MD_PG_URL", "MD_PG_USER", "MD_PG_PASSWORD_FILE", "MD_CORS_ORIGINS", "MD_EXPECTED_MARKETS", "MD_TRUSTED_PROXIES" };
     for (const std::string &key : required)
     {
         auto env = mdEnv();
@@ -558,7 +560,7 @@ TEST(md_settings_required_keys)
     // nothing at all: every required key in one pass, each named
     const auto none = md({});
     for (const char *key : { "MD_DRIVER_MODE", "MD_INSTANCE_ID", "MD_PUBLIC_BIND", "MD_ADMIN_BIND",
-             "MD_EXPECTED_MARKETS", "ME_AUTH_CREDENTIAL", "MD_PG_URL", "MD_CORS_ORIGINS" })
+             "MD_EXPECTED_MARKETS", "ME_AUTH_CREDENTIAL", "MD_PG_URL", "MD_CORS_ORIGINS", "MD_TRUSTED_PROXIES" })
     {
         CHECK_MSG(hasLine(none.errors, std::string("missing setting: ") + key), std::string(key) + ":" + joined(none.errors));
     }
@@ -606,6 +608,10 @@ TEST(md_settings_invalid_forms)
         { { "MD_SOURCE_MAX_PENDING", "64" },
             "invalid setting: MD_SOURCE_MAX_PENDING: (64) must be below MD_SOURCE_MAX_CONNECTIONS (64)" },
         { { "MD_TRUSTED_PROXIES", "10.0.0.0/33" }, "invalid setting: MD_TRUSTED_PROXIES" },
+        { { "MD_TRUSTED_PROXIES", "" }, "missing setting: MD_TRUSTED_PROXIES" },
+        { { "MD_TRUSTED_PROXIES", "none,10.0.0.1" }, "invalid setting: MD_TRUSTED_PROXIES" },
+        { { "MD_MAX_PENDING_HEADERS", "4096" },
+            "invalid setting: MD_MAX_PENDING_HEADERS: (4096) must be below MD_WS_MAX_CONNECTIONS (4096)" },
         { { "MD_TRUSTED_PROXIES", "10.0.0.1,,10.0.0.2" }, "invalid setting: MD_TRUSTED_PROXIES" },
         { { "MD_CLIENT_IP_HEADER", "X Forwarded" }, "invalid setting: MD_CLIENT_IP_HEADER" },
         { { "MD_SOURCE_IPV6_PREFIX", "129" }, "invalid setting: MD_SOURCE_IPV6_PREFIX" },
@@ -629,6 +635,38 @@ TEST(md_settings_invalid_forms)
     CHECK(30 == ok.settings.connectRate.count && 60'000 == ok.settings.connectRate.periodMs &&
         32 == ok.settings.sourceMaxConnections && 4 == ok.settings.sourceMaxPendingConnections &&
         2 == ok.settings.trustedProxies.size() && "CF-Connecting-IP" == ok.settings.clientIpHeader);
+}
+
+// MD_TRUSTED_PROXIES is required. `none` (the TCP peer is the client) starts only on a public listener clients reach
+// directly; on a loopback MD_PUBLIC_BIND every peer is a same-host proxy and `none` is refused.
+TEST(md_trusted_proxies_none_only_off_loopback)
+{
+    auto env = mdEnv();
+    env.erase("MD_TRUSTED_PROXIES");
+    const auto unset = md(env);
+    CHECK_MSG(!unset.ok() && hasLine(unset.errors, "missing setting: MD_TRUSTED_PROXIES"), joined(unset.errors));
+    for (const std::string bind : { "127.0.0.1:8083", "localhost:8083", "127.0.0.2:8083", "[::1]:8083" })
+    {
+        env = mdEnv();
+        env["MD_PUBLIC_BIND"] = bind;
+        const auto refused = md(env);
+        CHECK_MSG(1 == refused.errors.size() &&
+                hasLine(refused.errors, "invalid setting: MD_TRUSTED_PROXIES: none is refused because MD_PUBLIC_BIND "
+                    "binds a loopback address"),
+            bind + ":" + joined(refused.errors));
+        env["MD_TRUSTED_PROXIES"] = "127.0.0.1";
+        const auto proxied = md(env);
+        CHECK_MSG(proxied.ok() && 1 == proxied.settings.trustedProxies.size(), bind + ":" + joined(proxied.errors));
+    }
+    for (const std::string bind : { "0.0.0.0:8083", "10.0.0.9:8083", "[::]:8083" })
+    {
+        env = mdEnv();
+        env["MD_PUBLIC_BIND"] = bind;
+        const auto direct = md(env);
+        CHECK_MSG(direct.ok() && direct.settings.trustedProxies.empty(), bind + ":" + joined(direct.errors));
+        const SettingRecord *rec = recordOf(direct.records, "MD_TRUSTED_PROXIES");
+        CHECK(nullptr != rec && "none" == rec->value && "set" == rec->source);
+    }
 }
 
 // ---------------------------------------------------------------- the book

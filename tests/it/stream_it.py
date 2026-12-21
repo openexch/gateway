@@ -171,6 +171,7 @@ class Stream(Proc):
         env.update({
             "STREAM_WS_BIND": f"127.0.0.1:{self.ws}",
             "STREAM_ADMIN_BIND": f"127.0.0.1:{self.admin}",
+            "STREAM_TRUSTED_PROXIES": "127.0.0.1",
             "STREAM_HEAD_PROBE_MS": "500",
             "STREAM_READY_STALE_MS": "3000",
             "STREAM_HEARTBEAT_MS": "300",
@@ -181,7 +182,7 @@ class Stream(Proc):
             "STREAM_WS_IDLE_MS": "60000",
             "STREAM_REPLAY_PAGE": "16",
             "STREAM_MAX_CONNECTIONS": str(max(4000, args.connections + 500)),
-            # All load clients share loopback. Keep room for the earlier subscribers during the reconnect storm
+            # All load clients share loopback and send no client-IP header: one source. Keep room for the earlier subscribers during the reconnect storm
             # and for repeated users in the seeded stitch and balance samples.
             "STREAM_SOURCE_MAX_CONNECTIONS": str(args.connections + STITCH_CLIENTS + BALANCE_CLIENTS + 64),
             "STREAM_SOURCE_MAX_PENDING": "128",
@@ -210,6 +211,7 @@ class Gateway(Proc):
         env.update({
             "GATEWAY_HTTP_BIND": f"127.0.0.1:{self.public}",
             "GATEWAY_ADMIN_BIND": f"127.0.0.1:{self.admin}",
+            "GATEWAY_TRUSTED_PROXIES": "127.0.0.1",
             "GATEWAY_TREASURY_CREDENTIAL": TREASURY_KEY,
             "GATEWAY_ALLOW_TREASURY_LANE": "1",
             "GATEWAY_FAUCET_MAX_AMOUNT": "0:100000000,1:100000000",

@@ -31,16 +31,21 @@
 // upgrade; a first-frame credential that fails closes 1008 (1013 when the users store cannot answer). The principal
 // decides the user: a "userId" key anywhere in any client frame closes the connection 4003.
 //
-// A demo bearer token the cache does not hold takes one STREAM_TOKEN_LOOKUP_RATE + _BURST token for its source before
-// the users store is asked. The source is the socket peer, or the right-most untrusted STREAM_CLIENT_IP_HEADER address
-// when the peer is in STREAM_TRUSTED_PROXIES; IPv6 sources share STREAM_SOURCE_IPV6_PREFIX. Header, subprotocol and
+// The client source of a connection is read from its request head: the socket peer, or the right-most untrusted
+// STREAM_CLIENT_IP_HEADER address when the peer is in STREAM_TRUSTED_PROXIES; IPv6 sources share
+// STREAM_SOURCE_IPV6_PREFIX. The listener is loopback only, so in a deployment the peer is the same-host TLS terminator
+// and the client source comes from the header it sets. A demo bearer token the cache does not hold takes one
+// STREAM_TOKEN_LOOKUP_RATE + _BURST token for that source before the users store is asked. Header, subprotocol and
 // first-frame credentials all use the same budget. JWT, API-key, dev and cached demo credentials do not spend it.
 //
-// Admission is bounded inside STREAM_MAX_CONNECTIONS: at most STREAM_SOURCE_MAX_CONNECTIONS accepted sockets and
-// STREAM_SOURCE_MAX_PENDING pre-auth sockets from one TCP source (IPv6 addresses share STREAM_SOURCE_IPV6_PREFIX), and
-// at most STREAM_USER_MAX_CONNECTIONS authenticated sockets for one user. Each actor cap is below the global cap, so
-// one source or account cannot take the reconnect capacity left for other clients. A source refusal closes at accept;
-// a user refusal is HTTP 429 before upgrade or close 1013 after first-frame authentication.
+// Admission is bounded inside STREAM_MAX_CONNECTIONS. At accept, before any header, only instance-wide bounds apply:
+// STREAM_MAX_CONNECTIONS, and STREAM_MAX_PENDING_HEADERS sockets (all sources together) that have not delivered their
+// request head, each given STREAM_WS_AUTH_TIMEOUT_MS to deliver it; above either the socket is closed at accept. Once
+// the head is read, the client source holds at most STREAM_SOURCE_MAX_CONNECTIONS connections, of which at most
+// STREAM_SOURCE_MAX_PENDING have not yet authenticated or opened anonymously; above either the request is answered
+// HTTP 429 RATE_LIMITED. One user holds at most STREAM_USER_MAX_CONNECTIONS authenticated sockets. Each actor cap is
+// below the global cap, so one source or account cannot take the reconnect capacity left for other clients. A user
+// refusal is HTTP 429 before upgrade or close 1013 after first-frame authentication.
 //
 // Anonymous (a signed-out viewer of the engine status): a connection with no header credential whose first frame is
 // exactly {"op":"subscribe","channels":["engine"]} (no resume) opens with no user instead of closing 1008. It receives
@@ -106,7 +111,8 @@ struct WsServerSettings
     std::int64_t tokenLookupBurst = 20;
     std::vector<std::string> trustedProxies;
     std::string clientIpHeader = "X-Forwarded-For";
-    std::int64_t sourceMaxConnections = 64;
+    std::int64_t maxPendingHeaders = 256; // sockets of every source that have not delivered their request head
+    std::int64_t sourceMaxConnections = 64; // per client source, counted from the request head on
     std::int64_t sourceMaxPendingConnections = 8;
     int sourceV6PrefixBits = 64;
     std::int64_t userMaxConnections = 8;
@@ -133,8 +139,10 @@ struct WsCounters
 {
     std::atomic<std::int64_t> connections{ 0 };
     std::atomic<std::uint64_t> refused{ 0 };        // closed at accept above STREAM_MAX_CONNECTIONS
-    std::atomic<std::uint64_t> sourceRefusedConnections{ 0 }; // above one source's accepted connection cap
-    std::atomic<std::uint64_t> sourceRefusedPending{ 0 }; // above one source's pre-auth connection cap
+    std::atomic<std::int64_t> pendingHeaders{ 0 };  // accepted sockets whose request head has not arrived
+    std::atomic<std::uint64_t> headersRefused{ 0 }; // closed at accept above STREAM_MAX_PENDING_HEADERS
+    std::atomic<std::uint64_t> sourceRefusedConnections{ 0 }; // above one client source's connection cap
+    std::atomic<std::uint64_t> sourceRefusedPending{ 0 }; // above one client source's pre-auth connection cap
     std::atomic<std::uint64_t> userRefusedCapacity{ 0 }; // above one authenticated user's connection cap
     std::atomic<std::uint64_t> httpRefused{ 0 };    // answered over HTTP without an upgrade
     std::atomic<std::uint64_t> authFailed{ 0 };

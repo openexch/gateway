@@ -166,6 +166,23 @@ struct MdWsServer::Impl
         return false;
     }
 
+    // One of the MD_MAX_PENDING_HEADERS slots of sockets that have not delivered their request head.
+    bool reserveHead()
+    {
+        std::int64_t held = counters.pendingHeaders.load(std::memory_order_relaxed);
+        while (held < settings.maxPendingHeaders)
+        {
+            if (counters.pendingHeaders.compare_exchange_weak(held, held + 1, std::memory_order_acq_rel,
+                    std::memory_order_relaxed))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void releaseHead() { counters.pendingHeaders.fetch_sub(1, std::memory_order_acq_rel); }
+
     SourceAdmission reserveSource(const std::string &source)
     {
         std::lock_guard<std::mutex> lock(quotaMutex);
@@ -256,14 +273,19 @@ namespace {
 class WsSession : public std::enable_shared_from_this<WsSession>
 {
 public:
-    WsSession(tcp::socket socket, MdWsServer::Impl &impl, std::string transportSource) :
-        m_impl(impl), m_ws(std::move(socket)), m_timer(m_ws.get_executor()), m_transportSource(std::move(transportSource))
+    // holds one MD_WS_MAX_CONNECTIONS slot and one MD_MAX_PENDING_HEADERS slot (released when its request head arrives)
+    WsSession(tcp::socket socket, MdWsServer::Impl &impl) :
+        m_impl(impl), m_ws(std::move(socket)), m_timer(m_ws.get_executor())
     {
     }
 
     ~WsSession()
     {
-        m_impl.releaseSource(m_transportSource, m_sourcePending);
+        releaseHead();
+        if (m_sourceReserved)
+        {
+            m_impl.releaseSource(m_source, m_sourcePending);
+        }
         m_impl.counters.connections.fetch_sub(1, std::memory_order_acq_rel);
     }
 
@@ -283,14 +305,27 @@ public:
     }
 
 private:
+    void releaseHead()
+    {
+        if (m_headPending)
+        {
+            m_headPending = false;
+            m_impl.releaseHead();
+        }
+    }
+
     void onRequest(beast::error_code ec, std::size_t)
     {
+        releaseHead();
         if (ec)
         {
             return;
         }
-        establishSource();
         const auto &req = m_parser->get();
+        if (!admitSource(req))
+        {
+            return;
+        }
         const std::string_view target(req.target().data(), req.target().size());
         if (m_impl.edge && !websocket::is_upgrade(req) && "/ready/edge" == target.substr(0, target.find('?')))
         {
@@ -336,8 +371,10 @@ private:
         m_ws.async_accept(req, beast::bind_front_handler(&WsSession::onAccept, shared_from_this()));
     }
 
-    // The source of the request and one token of MD_RATE_CONNECT; refused: 429 RATE_LIMITED and the connection closes.
-    bool takeConnectBudget(const http::request<http::empty_body> &req)
+    // The client source of the request (the peer, or behind a trusted proxy the client-IP header) takes one of its
+    // MD_SOURCE_MAX_CONNECTIONS, pending until a WebSocket handshake finishes; refused: 429 RATE_LIMITED, the
+    // connection closes.
+    bool admitSource(const http::request<http::empty_body> &req)
     {
         beast::error_code ec;
         const tcp::endpoint peer = beast::get_lowest_layer(m_ws).socket().remote_endpoint(ec);
@@ -349,8 +386,35 @@ private:
                 forwarded.emplace_back(range.first->value().data(), range.first->value().size());
             }
         }
-        m_source = budgetKey(m_impl.sources.resolve(ec ? net::ip::address() : peer.address(), forwarded),
-            m_impl.settings.sourceV6PrefixBits);
+        if (ec)
+        {
+            return false; // the peer is gone: the connection closes with no answer
+        }
+        m_source = budgetKey(m_impl.sources.resolve(peer.address(), forwarded), m_impl.settings.sourceV6PrefixBits);
+        const MdWsServer::Impl::SourceAdmission admitted = m_impl.reserveSource(m_source);
+        if (MdWsServer::Impl::SourceAdmission::ACCEPTED == admitted)
+        {
+            m_sourceReserved = true;
+            m_sourcePending = true;
+            return true;
+        }
+        const bool pending = MdWsServer::Impl::SourceAdmission::PENDING_LIMIT == admitted;
+        (pending ? m_impl.counters.sourceRefusedPending : m_impl.counters.sourceRefusedConnections)
+            .fetch_add(1, std::memory_order_relaxed);
+        ApiResponse a = api::error(429, api::code::RATE_LIMITED, "too many connections",
+            pending ? "this client source has reached MD_SOURCE_MAX_PENDING requests being answered"
+                    : "this client source has reached MD_SOURCE_MAX_CONNECTIONS");
+        RestAnswer answer;
+        answer.status = a.status;
+        answer.body = std::move(a.body);
+        answer.headers = std::move(a.headers);
+        writeRest(req.version(), answer);
+        return false;
+    }
+
+    // One token of MD_RATE_CONNECT for the request's source; refused: 429 RATE_LIMITED and the connection closes.
+    bool takeConnectBudget(const http::request<http::empty_body> &req)
+    {
         const TakeResult t = m_impl.connectBuckets.take(m_source, monoMs());
         if (t.ok)
         {
@@ -374,9 +438,9 @@ private:
 
     void establishSource()
     {
-        if (m_sourcePending)
+        if (m_sourceReserved && m_sourcePending)
         {
-            m_impl.establishSource(m_transportSource);
+            m_impl.establishSource(m_source);
             m_sourcePending = false;
         }
     }
@@ -426,6 +490,7 @@ private:
         {
             return;
         }
+        establishSource();
         m_connId = m_impl.nextConnId.fetch_add(1, std::memory_order_relaxed);
         m_outlet = std::make_shared<WsOutlet>(m_impl.settings.queueBytes, m_impl.counters);
         m_outlet->attach(shared_from_this());
@@ -605,9 +670,10 @@ private:
     std::optional<http::request_parser<http::empty_body>> m_parser;
     std::shared_ptr<WsOutlet> m_outlet;
     std::uint64_t m_connId = 0;
-    std::string m_transportSource; // normalized socket peer; headers never influence pre-parse admission
-    std::string m_source; // the budget key of this connection's source address
-    bool m_sourcePending = true;
+    std::string m_source; // the budget key of this connection's client source, read from the request head
+    bool m_headPending = true;     // holds an MD_MAX_PENDING_HEADERS slot
+    bool m_sourceReserved = false; // holds one of its source's MD_SOURCE_MAX_CONNECTIONS
+    bool m_sourcePending = false;  // and one of its MD_SOURCE_MAX_PENDING
     bool m_limited = false; // inside a run of client frames refused by MD_RATE_MESSAGE
     bool m_open = false;
     bool m_writing = false;
@@ -684,37 +750,24 @@ void MdWsServer::Impl::accept()
         }
         if (!ec)
         {
+            // Before the request head only instance-wide bounds apply: the client source is read from the head (behind
+            // a proxy every peer is the proxy), so no per-source quota can be keyed here.
             if (!reserveConnection())
             {
                 counters.refused.fetch_add(1, std::memory_order_relaxed);
                 beast::error_code ignored;
                 socket.close(ignored);
             }
+            else if (!reserveHead())
+            {
+                counters.connections.fetch_sub(1, std::memory_order_acq_rel);
+                counters.headersRefused.fetch_add(1, std::memory_order_relaxed);
+                beast::error_code ignored;
+                socket.close(ignored);
+            }
             else
             {
-                beast::error_code sourceEc;
-                const tcp::endpoint peer = socket.remote_endpoint(sourceEc);
-                const std::string source = sourceEc ? std::string() :
-                    budgetKey(normalized(peer.address()).to_string(), settings.sourceV6PrefixBits);
-                const SourceAdmission admitted = sourceEc ? SourceAdmission::CONNECTION_LIMIT : reserveSource(source);
-                if (SourceAdmission::ACCEPTED != admitted)
-                {
-                    counters.connections.fetch_sub(1, std::memory_order_acq_rel);
-                    if (SourceAdmission::PENDING_LIMIT == admitted)
-                    {
-                        counters.sourceRefusedPending.fetch_add(1, std::memory_order_relaxed);
-                    }
-                    else
-                    {
-                        counters.sourceRefusedConnections.fetch_add(1, std::memory_order_relaxed);
-                    }
-                    beast::error_code ignored;
-                    socket.close(ignored);
-                }
-                else
-                {
-                    std::make_shared<WsSession>(std::move(socket), *this, source)->run();
-                }
+                std::make_shared<WsSession>(std::move(socket), *this)->run();
             }
         }
         accept();

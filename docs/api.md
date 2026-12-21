@@ -8,6 +8,13 @@ This document describes the public API of the two gateway processes:
 Public clients must use HTTPS and WSS through a TLS terminator on the same host. Both backend listeners are plaintext,
 startup refuses wildcard or non-loopback binds, and the proxy-to-backend hop therefore remains inside the host.
 
+Every per-source quota and budget below belongs to the client, not to the terminator. Each process therefore names
+its proxies: `GATEWAY_TRUSTED_PROXIES` and `STREAM_TRUSTED_PROXIES` (IP addresses or CIDR blocks, usually `127.0.0.1`)
+are required and have no default, and `none` is refused, since a loopback listener's peer is always a proxy. The
+terminator must replace or append `X-Forwarded-For` (`GATEWAY_CLIENT_IP_HEADER`, `STREAM_CLIENT_IP_HEADER`) with the
+client's address on every request and WebSocket upgrade. The source of a request is the right-most address of that
+header that is not itself a trusted proxy; a header from a peer outside the list is never read.
+
 Both processes also serve `/health`, `/ready` and `/metrics` on their admin bind (`GATEWAY_ADMIN_BIND`,
 `STREAM_ADMIN_BIND`). These are operator endpoints and are never served on the public bind.
 
@@ -159,8 +166,8 @@ more characters. Passwords are hashed with PBKDF2-SHA256 (`GATEWAY_PBKDF2_ITERAT
 (`GATEWAY_HASH_THREADS` 1, `GATEWAY_HASH_QUEUE` 32). Both routes are rate limited globally (`GATEWAY_REGISTER_RATE`
 1/s burst `GATEWAY_REGISTER_BURST` 5; `GATEWAY_LOGIN_RATE` 10/s burst `GATEWAY_LOGIN_BURST` 20) and per source address
 (`GATEWAY_AUTH_SOURCE_RATE` 10/min burst `GATEWAY_AUTH_SOURCE_BURST` 10, register and login together). The source is the
-socket peer unless the peer is inside `GATEWAY_TRUSTED_PROXIES`; then it is the right-most address of
-`GATEWAY_CLIENT_IP_HEADER` (`X-Forwarded-For`) that is not itself a trusted proxy. IPv6 sources share a budget per
+socket peer unless the peer is inside `GATEWAY_TRUSTED_PROXIES` (required, see the top of this document); then it is
+the right-most address of `GATEWAY_CLIENT_IP_HEADER` (`X-Forwarded-For`) that is not itself a trusted proxy. IPv6 sources share a budget per
 `GATEWAY_SOURCE_IPV6_PREFIX` (64) bits.
 
 #### POST /api/v2/auth/register
@@ -743,13 +750,17 @@ Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
 Sec-WebSocket-Protocol: bearer, q3W0mB8x...
 ```
 
-At most `STREAM_MAX_CONNECTIONS` (2000) connections per instance; above that the socket is closed at accept. One TCP
-source may hold at most `STREAM_SOURCE_MAX_CONNECTIONS` (64) accepted sockets, including at most
-`STREAM_SOURCE_MAX_PENDING` (8) sockets that have not authenticated or opened anonymously. IPv6 addresses share these
-quotas by `STREAM_SOURCE_IPV6_PREFIX` (64) bits, and IPv4-mapped addresses share the IPv4 source's quota. One
-authenticated user may hold at most `STREAM_USER_MAX_CONNECTIONS` (8) sockets. Source and user caps must remain below
-the global cap, retaining capacity for other users' new and reconnecting clients. A source refusal closes at accept; a
-user refusal is HTTP 429 before upgrade or close 1013 `USER_CAPACITY` after first-frame authentication. Of the global
+At most `STREAM_MAX_CONNECTIONS` (2000) connections per instance; above that the socket is closed at accept. Before its
+request head a socket has no known client, so only instance-wide bounds apply there: at most
+`STREAM_MAX_PENDING_HEADERS` (256) sockets of all sources together may be waiting for their head, each for at most
+`STREAM_WS_AUTH_TIMEOUT_MS`; above it the socket is closed at accept. From the head on, the client source (the source
+of the token lookup budget above) may hold at most `STREAM_SOURCE_MAX_CONNECTIONS` (64) connections, including at most
+`STREAM_SOURCE_MAX_PENDING` (8) that have not authenticated or opened anonymously; above either the upgrade is answered
+HTTP 429 `RATE_LIMITED`. IPv6 addresses share these quotas by `STREAM_SOURCE_IPV6_PREFIX` (64) bits, and IPv4-mapped
+addresses share the IPv4 source's quota. One authenticated user may hold at most `STREAM_USER_MAX_CONNECTIONS` (8)
+sockets. The pending-head, source and user caps must remain below the global cap, retaining capacity for other users'
+new and reconnecting clients. A user refusal is HTTP 429 before upgrade or close 1013 `USER_CAPACITY` after first-frame
+authentication. Of the global
 connections, at most `STREAM_ANON_MAX_CONNECTIONS` (500) may be anonymous (5.8).
 
 ### 5.2 Client frames
@@ -909,6 +920,7 @@ counts as an auth failure; `/metrics` shows `stream_ws_anon_connections` and
 | `GATEWAY_PG_QUEUE`, `GATEWAY_PG_STATEMENT_TIMEOUT_MS` | 64, 2000 | history queue and deadline (each pool's queue: history, money) |
 | `GATEWAY_MONEY_PG_URL`, `GATEWAY_PG_MONEY_POOL` | unset, 2 | the core money database for `GET /balances/movements`, and its connections; unset: 503 `MOVEMENTS_UNAVAILABLE` |
 | `GATEWAY_REGISTER_RATE`/`_BURST`, `GATEWAY_LOGIN_RATE`/`_BURST`, `GATEWAY_AUTH_SOURCE_RATE`/`_BURST` | 1/s 5, 10/s 20, 10/min 10 | register and login |
+| `GATEWAY_TRUSTED_PROXIES`, `GATEWAY_CLIENT_IP_HEADER` | required (no default; `none` refused), `X-Forwarded-For` | the client source of every per-source budget |
 | `GATEWAY_TOKEN_LOOKUP_RATE`/`_BURST` | 60/min, 20 | unknown bearer tokens per source |
 | `GATEWAY_EDGE_READY_SOURCE_RATE`/`_BURST` | 10/s, 20 | `GET /ready/edge` per source |
 | `GATEWAY_ENVIRONMENT_ID` | unset | the environment's id named in `GET /ready/edge` (a DNS label) |
@@ -923,8 +935,9 @@ counts as an auth failure; `/metrics` shows `stream_ws_anon_connections` and
 | `STREAM_QUERY_RATE`, `STREAM_QUERY_BURST` | 50/s, 10 | core reads per stream instance (snapshots, balances) |
 | `STREAM_MAX_CONNECTIONS` | 2000 | WebSocket connections per instance |
 | `STREAM_TOKEN_LOOKUP_RATE`, `STREAM_TOKEN_LOOKUP_BURST` | 60/min, 20 | uncached demo bearer tokens per source before a users-store lookup |
-| `STREAM_TRUSTED_PROXIES`, `STREAM_CLIENT_IP_HEADER` | unset, `X-Forwarded-For` | trusted source resolution for token lookup budgets |
-| `STREAM_SOURCE_MAX_CONNECTIONS`, `STREAM_SOURCE_MAX_PENDING` | 64, 8 | accepted and pre-auth connections per TCP source; each cap retains global capacity for other sources |
+| `STREAM_TRUSTED_PROXIES`, `STREAM_CLIENT_IP_HEADER` | required (no default; `none` refused), `X-Forwarded-For` | the client source of connection quotas and token lookup budgets |
+| `STREAM_MAX_PENDING_HEADERS` | 256 | sockets of all sources that have not delivered their request head; above, closed at accept |
+| `STREAM_SOURCE_MAX_CONNECTIONS`, `STREAM_SOURCE_MAX_PENDING` | 64, 8 | connections and pre-auth connections per client source, from the request head on; 429; each cap retains global capacity for other sources |
 | `STREAM_SOURCE_IPV6_PREFIX` | 64 | IPv6 source quota prefix; IPv4-mapped addresses use their IPv4 source |
 | `STREAM_USER_MAX_CONNECTIONS` | 8 | authenticated connections per user; 429 before upgrade or close 1013 after first-frame auth |
 | `STREAM_ANON_MAX_CONNECTIONS` | 500 | anonymous (engine status only) connections, inside `STREAM_MAX_CONNECTIONS` and below it; above, the first frame is closed 1013 |

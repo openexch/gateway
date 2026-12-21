@@ -93,6 +93,7 @@ class Gateway:
             "GATEWAY_INSTANCE_ID": str(instance),
             "GATEWAY_HTTP_BIND": f"127.0.0.1:{self.public}",
             "GATEWAY_ADMIN_BIND": f"127.0.0.1:{self.admin}",
+            "GATEWAY_TRUSTED_PROXIES": "127.0.0.1",
             "GATEWAY_AUTH_MODES": "dev",
             "GATEWAY_ALLOW_DEV_AUTH": "1",
             "GATEWAY_BULK_CANCEL_MAX": "2",

@@ -50,7 +50,8 @@ class Edge
 {
 public:
     explicit Edge(std::int64_t anonMaxConnections = 500, std::int64_t sourceMaxConnections = 64,
-        std::int64_t sourceMaxPendingConnections = 8, std::int64_t userMaxConnections = 8) :
+        std::int64_t sourceMaxPendingConnections = 8, std::int64_t userMaxConnections = 8,
+        const std::function<void(st::WsServerSettings &)> &tune = {}) :
         auth(authSettings(), AuthMaterial{}, nullptr, nullptr), ring(1024),
         core(coreSettings(userMaxConnections), fake, [this] { return config; })
     {
@@ -66,6 +67,10 @@ public:
         s.sourceMaxPendingConnections = sourceMaxPendingConnections;
         s.userMaxConnections = userMaxConnections;
         s.anonMaxConnections = anonMaxConnections;
+        if (tune)
+        {
+            tune(s);
+        }
         server = std::make_unique<st::WsServer>(s, auth, ring);
         std::string error;
         if (!server->bind(error))
@@ -474,6 +479,116 @@ TEST(ws_source_connection_caps)
         CHECK_MSG(reconnect.connect(edge.port(), { { "Authorization", "Bearer dev:483" } }),
             "a closed source slot was not reusable by a legitimate reconnect");
     }
+}
+
+using Headers = std::vector<std::pair<std::string, std::string>>;
+
+// Behind a trusted proxy (every deployment: the listener is loopback only) the source quotas belong to the client the
+// proxy names, not to the proxy: one client at its pending or connection cap does not refuse another.
+TEST(ws_source_quota_follows_the_forwarded_client)
+{
+    const auto proxied = [](st::WsServerSettings &s) { s.trustedProxies = { "127.0.0.1" }; };
+    const Headers a = { { "X-Forwarded-For", "198.51.100.1" } };
+    const Headers b = { { "X-Forwarded-For", "198.51.100.2" } };
+    {
+        Edge edge(500, 4, 2, 8, proxied);
+        WsClient a1;
+        WsClient a2;
+        CHECK(a1.connect(edge.port(), a));
+        CHECK(a2.connect(edge.port(), a));
+        WsClient aOver;
+        unsigned status = 0;
+        std::string subprotocol;
+        CHECK_MSG(!aOver.connect(edge.port(), "/ws/v2", a, status, subprotocol) && 429 == status,
+            "a third pending connection of one client was not refused 429");
+        CHECK(1 == edge.server->counters().sourceRefusedPending.load());
+        WsClient b1;
+        WsClient b2;
+        CHECK_MSG(b1.connect(edge.port(), b) && b2.connect(edge.port(), b),
+            "one client at its pending cap refused another client behind the same proxy");
+    }
+    {
+        Edge edge(500, 2, 1, 8, proxied);
+        WsClient a1;
+        WsClient a2;
+        CHECK(a1.connect(edge.port(), { a[0], { "Authorization", "Bearer dev:701" } }));
+        CHECK(a2.connect(edge.port(), { a[0], { "Authorization", "Bearer dev:702" } }));
+        WsClient aOver;
+        unsigned status = 0;
+        std::string subprotocol;
+        CHECK_MSG(!aOver.connect(edge.port(), "/ws/v2", { a[0], { "Authorization", "Bearer dev:703" } }, status,
+                      subprotocol) && 429 == status,
+            "a third connection of one client was not refused 429");
+        CHECK(1 == edge.server->counters().sourceRefusedConnections.load());
+        WsClient b1;
+        WsClient b2;
+        CHECK_MSG(b1.connect(edge.port(), { b[0], { "Authorization", "Bearer dev:704" } }) &&
+                b2.connect(edge.port(), { b[0], { "Authorization", "Bearer dev:705" } }),
+            "one client at its connection cap refused another client behind the same proxy");
+    }
+}
+
+// A forwarding header is read only from a trusted proxy: from any other peer (no proxy configured, or a peer outside
+// the configured networks) the quota stays the peer's, whatever address the client claims.
+TEST(ws_source_quota_ignores_forwarding_from_an_untrusted_peer)
+{
+    for (const std::vector<std::string> &proxies : { std::vector<std::string>{}, std::vector<std::string>{ "10.0.0.0/8" } })
+    {
+        Edge edge(500, 4, 2, 8, [&proxies](st::WsServerSettings &s) { s.trustedProxies = proxies; });
+        WsClient first;
+        WsClient second;
+        CHECK(first.connect(edge.port(), { { "X-Forwarded-For", "198.51.100.1" } }));
+        CHECK(second.connect(edge.port(), { { "X-Forwarded-For", "198.51.100.2" } }));
+        WsClient third;
+        unsigned status = 0;
+        std::string subprotocol;
+        CHECK_MSG(!third.connect(edge.port(), "/ws/v2", { { "X-Forwarded-For", "198.51.100.3" } }, status, subprotocol) &&
+                429 == status,
+            "a client-supplied X-Forwarded-For from an untrusted peer bought a fresh source quota");
+        CHECK(1 == edge.server->counters().sourceRefusedPending.load());
+    }
+}
+
+// Before its request head a socket has no client source yet: STREAM_MAX_PENDING_HEADERS bounds such sockets of every
+// peer together, the head releases the slot, and a socket that never sends one loses it at STREAM_WS_AUTH_TIMEOUT_MS.
+TEST(ws_sockets_before_their_request_head_have_an_instance_cap)
+{
+    Edge edge(500, 64, 8, 8, [](st::WsServerSettings &s) { s.maxPendingHeaders = 2; });
+    const st::WsCounters &c = edge.server->counters();
+    // a delivered head gives the slot back: more upgraded connections than the cap are held at once
+    std::vector<std::unique_ptr<WsClient>> upgraded;
+    for (int i = 0; i < 3; ++i)
+    {
+        upgraded.push_back(std::make_unique<WsClient>());
+        CHECK_MSG(upgraded.back()->connect(edge.port()), "a connection that delivered its head was refused");
+    }
+    CHECK(waitFor([&] { return 0 == c.pendingHeaders.load(); }));
+    upgraded.clear();
+
+    net::io_context ioc;
+    const auto silent = [&] {
+        auto socket = std::make_unique<tcp::socket>(ioc);
+        socket->connect(tcp::endpoint(net::ip::make_address("127.0.0.1"), edge.port()));
+        timeval tv{ 2, 0 };
+        setsockopt(socket->native_handle(), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        return socket;
+    };
+    auto s1 = silent();
+    auto s2 = silent();
+    CHECK(waitFor([&] { return 2 == c.pendingHeaders.load(); }));
+    auto s3 = silent();
+    char byte = 0;
+    beast::error_code ec;
+    s3->read_some(net::buffer(&byte, 1), ec);
+    CHECK_MSG(ec == net::error::eof || ec == net::error::connection_reset,
+        "a third socket without a request head was not closed: " + ec.message());
+    CHECK(1 == c.headersRefused.load() && 2 == c.pendingHeaders.load());
+    // the silent sockets lose their slots at the read deadline; then a client connects again
+    s1->read_some(net::buffer(&byte, 1), ec);
+    s2->read_some(net::buffer(&byte, 1), ec);
+    CHECK(waitFor([&] { return 0 == c.pendingHeaders.load(); }));
+    WsClient after;
+    CHECK_MSG(after.connect(edge.port()), "the silent sockets kept their slots past the read deadline");
 }
 
 // A principal cannot retain the global pool through many responsive sessions; another principal still connects, and a

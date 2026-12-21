@@ -230,7 +230,9 @@ struct StreamSettings
     std::int64_t tokenLookupBurst = 20;
     std::vector<std::string> trustedProxies;
     std::string clientIpHeader = "X-Forwarded-For";
-    std::int64_t sourceMaxConnections = 64; // accepted connections from one TCP source, below <P>_MAX_CONNECTIONS
+    // sockets that have not delivered their request head yet, all sources together, below <P>_MAX_CONNECTIONS
+    std::int64_t maxPendingHeaders = 256;
+    std::int64_t sourceMaxConnections = 64; // connections from one client source, below <P>_MAX_CONNECTIONS
     std::int64_t sourceMaxPendingConnections = 8; // pre-auth connections from one source, below sourceMaxConnections
     std::int64_t sourceV6PrefixBits = 64; // IPv6 sources share connection quotas and lookup budgets per this prefix
     std::int64_t userMaxConnections = 8; // established connections for one authenticated user, below <P>_MAX_CONNECTIONS
@@ -286,9 +288,15 @@ IdleMode readIdleMode(SettingsReader &r, const std::string &key);
 void checkSessionChannel(SettingsReader &r, const std::string &name, const std::string &uri, bool response);
 // host:port (IPv6 as [addr]:port); `ipv4Only` for an admin bind. nullopt with `why` (the expected form).
 std::optional<Bind> parseBindText(const std::string &text, bool ipv4Only, std::string &why);
-// <key>: trusted proxies, IP addresses or CIDR blocks (unset: none), appended to `out`. The gateway's
-// GATEWAY_TRUSTED_PROXIES rule under another key.
-void parseTrustedProxies(SettingsReader &r, const std::string &key, std::vector<std::string> &out);
+// <key>: the trusted proxies, required (no default), the same rule under each process's key (GATEWAY_, STREAM_,
+// MD_TRUSTED_PROXIES). Either a list of IP addresses or CIDR blocks, appended to `out` (a peer inside it is a proxy and
+// the client is read from the client-IP header), or exactly `none` (`out` stays empty: the TCP peer is the client).
+// `none` is refused when `publicLoopback`, the public listener `bindKey` binding a loopback address: such a listener
+// is only reached through a same-host proxy, so the peer is never the client. Unset is refused with the setting named.
+void parseTrustedProxies(SettingsReader &r, const std::string &key, const std::string &bindKey, bool publicLoopback,
+    std::vector<std::string> &out);
+// A loopback host as the settings read it: "localhost", 127.0.0.0/8 or ::1.
+bool isLoopbackHost(const std::string &host);
 // <key>: the client-IP header read behind a trusted proxy (an HTTP header name); unset keeps `out` (the default).
 void parseClientIpHeader(SettingsReader &r, const std::string &key, std::string &out);
 // <key>: the environment's id, a DNS label (a-z, 0-9, '-', 1 to 63, no '-' at either end); unset leaves `out` "".
