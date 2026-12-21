@@ -358,7 +358,7 @@ New settings with defaults: `STREAM_REQUEST_TIMEOUT_MS` 5000, `STREAM_WS_MAX_MES
 `STREAM_WS_SEND_BUFFER_BYTES` (default: the OS buffer), `STREAM_ENGINE_POLL_MS` 1000,
 `STREAM_ENGINE_POLL_TIMEOUT_MS` 500, `STREAM_ENGINE_FRAME_MIN_MS` 1000, `STREAM_ENGINE_MAX_BODY_BYTES` 1048576.
 
-Ordinary PRs run `make test` (also `make fast`) within a five-minute job. This checks packaging, schema IDs, dependency locks and C++ latency histograms. The full binary build, sanitizers and T1 run on main, nightly, manually, before a release and on PRs labelled `full-ci` before the next push. Locally, `make full BUILD_DIR=build` builds and runs the tests enabled in that CMake configuration.
+PRs and pushes to main run three jobs of at most about five minutes: `make test` (also `make fast`) checks packaging, schema IDs, dependency locks and C++ latency histograms; `sanitizers` builds and runs the unit tests under ASan and UBSan; `t1-build` builds the programs and runs two short T1 cases, `it.rest.embedded` and `it.fills_gap.external`. The full build with its integration tests and all T1 cases run daily, manually and on PRs labelled `full-ci` before the next push. A release or an Edge package needs a green daily or manual run of its commit. A red daily run opens an issue, and the next green one closes it. Locally, `make full BUILD_DIR=build` builds and runs the tests enabled in that CMake configuration.
 
 Run T1 with `ctest -L t1` after configuring `-DGW_IT_CORE_JAR` and `-DGW_IT_PROBE_JAR`. In full CI (jobs
 `t1-build` and `t1`): the core jar is built at the commit of `tests/it/t1-inputs.lock` (a core main commit whose
