@@ -324,6 +324,7 @@ TEST(settings_auth_rates_and_bounds)
         { "GATEWAY_INSTANCE_ID", "1" },
         { "GATEWAY_HTTP_BIND", "127.0.0.1:8080" },
         { "GATEWAY_ADMIN_BIND", "127.0.0.1:9180" },
+        { "GATEWAY_TRUSTED_PROXIES", "127.0.0.1" },
         { "GATEWAY_AUTH_MODES", "demo" },
         { "GATEWAY_PG_URL", "postgresql://gw@127.0.0.1/gw" },
     };
@@ -381,6 +382,7 @@ TEST(settings_token_lookup_budget_and_pg_retry)
         { "GATEWAY_INSTANCE_ID", "1" },
         { "GATEWAY_HTTP_BIND", "127.0.0.1:8080" },
         { "GATEWAY_ADMIN_BIND", "127.0.0.1:9180" },
+        { "GATEWAY_TRUSTED_PROXIES", "127.0.0.1" },
         { "GATEWAY_AUTH_MODES", "demo" },
         { "GATEWAY_PG_URL", "postgresql://gw@127.0.0.1/gw" },
     };

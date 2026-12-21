@@ -27,10 +27,10 @@ SECRET = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 API_KEY = "test-process-key-0001"  # an obviously fake fixture key, written to the work dir per run
 GATEWAY_REQUIRED = ["GATEWAY_DRIVER_MODE", "GATEWAY_CORE_INGRESS", "GATEWAY_CORE_INGRESS_CHANNEL",
                     "GATEWAY_CORE_RESPONSE_CHANNEL", "CORE_AUTH_CREDENTIAL", "GATEWAY_INSTANCE_ID", "GATEWAY_HTTP_BIND",
-                    "GATEWAY_ADMIN_BIND", "GATEWAY_AUTH_MODES"]
+                    "GATEWAY_ADMIN_BIND", "GATEWAY_AUTH_MODES", "GATEWAY_TRUSTED_PROXIES"]
 STREAM_REQUIRED = ["STREAM_DRIVER_MODE", "STREAM_CORE_INGRESS", "STREAM_CORE_INGRESS_CHANNEL",
                    "STREAM_CORE_RESPONSE_CHANNEL", "CORE_AUTH_CREDENTIAL", "STREAM_INSTANCE_ID", "STREAM_WS_BIND",
-                   "STREAM_ADMIN_BIND", "STREAM_AUTH_MODES"]
+                   "STREAM_ADMIN_BIND", "STREAM_AUTH_MODES", "STREAM_TRUSTED_PROXIES"]
 GATEWAY_NOT_READY = ["session_connected", "session_registered", "config_loaded", "gate_open", "keepalive_fresh"]
 # no core behind it: not registered, no watermark yet (an unresolved gap), no head probe answered; the WebSocket
 # listener accepts
@@ -89,6 +89,7 @@ class Ctx:
             f"{p}_INSTANCE_ID": str(instance),
             ("GATEWAY_HTTP_BIND" if role == "gateway" else "STREAM_WS_BIND"): f"127.0.0.1:{public_port}",
             f"{p}_ADMIN_BIND": f"127.0.0.1:{admin_bind_port}",
+            f"{p}_TRUSTED_PROXIES": "127.0.0.1",
             f"{p}_AUTH_MODES": "api-key",
             "GATEWAY_API_KEYS_FILE": self.api_keys,
             f"{p}_DUTY_WATCHDOG_MS": "2000",

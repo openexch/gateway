@@ -284,6 +284,7 @@ public:
         ws.port = s.common.publicBind.port;
         ws.ioThreads = static_cast<int>(s.common.ioThreads);
         ws.maxConnections = s.wsMaxConnections;
+        ws.maxPendingHeaders = s.maxPendingHeaders;
         ws.sourceMaxConnections = s.sourceMaxConnections;
         ws.sourceMaxPendingConnections = s.sourceMaxPendingConnections;
         ws.queueBytes = s.wsQueueBytes;
@@ -425,7 +426,11 @@ public:
             std::to_string(w.connections.load()));
         line("counter", "ws_refused_total", "Connections closed at accept above MD_WS_MAX_CONNECTIONS.",
             std::to_string(w.refused.load()));
-        out += "# HELP " + p + "ws_source_refused_total Connections refused by a TCP-source quota.\n# TYPE " + p +
+        line("gauge", "ws_pending_headers", "Accepted sockets whose request head has not arrived.",
+            std::to_string(w.pendingHeaders.load()));
+        line("counter", "ws_headers_refused_total", "Connections closed at accept above MD_MAX_PENDING_HEADERS.",
+            std::to_string(w.headersRefused.load()));
+        out += "# HELP " + p + "ws_source_refused_total Requests refused by a client-source quota.\n# TYPE " + p +
             "ws_source_refused_total counter\n" + p + "ws_source_refused_total{reason=\"connections\"} " +
             std::to_string(w.sourceRefusedConnections.load()) + "\n" + p +
             "ws_source_refused_total{reason=\"pending\"} " + std::to_string(w.sourceRefusedPending.load()) + "\n";

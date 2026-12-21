@@ -46,7 +46,10 @@
 //   MD_HISTORY_STALE_MS 5000, MD_SEND_STALL_MS 5000, MD_SOURCE_PROBE_MS 10000, MD_TRADE_FLUSH_MS 20,
 //   MD_TICKERS_INTERVAL_MS 1000, MD_PENDING_TRADES 65536, MD_COMMIT_BATCH 512, MD_COMMIT_INTERVAL_MS 50,
 //   MD_RECENT_TRADES 50 (at most MARKET_TAPE_KEEP_PER_MARKET, 1000), MD_CANDLE_HISTORY 200, MD_CANDLES_LIMIT_MAX 500,
-//   MD_WS_MAX_CONNECTIONS 4096, MD_SOURCE_MAX_CONNECTIONS 64, MD_SOURCE_MAX_PENDING 8, MD_WS_QUEUE_BYTES 524288,
+//   MD_WS_MAX_CONNECTIONS 4096, MD_MAX_PENDING_HEADERS 256 (sockets of every source together that have not delivered
+//   their request head; below MD_WS_MAX_CONNECTIONS), MD_SOURCE_MAX_CONNECTIONS 64 (connections of one client source,
+//   counted from the request head on), MD_SOURCE_MAX_PENDING 8 (of those, requests still being answered),
+//   MD_WS_QUEUE_BYTES 524288,
 //   MD_WS_UNWRITABLE_CLOSE_MS 30000, MD_WS_IDLE_MS 60000, MD_WS_MAX_FRAME 65536;
 //   the trade path's: MD_ARCHIVE_TIMEOUT_MS 3000 (an archive control call, a replay that never connects, an endpoint
 //   that never resolves; below MD_DUTY_WATCHDOG_MS: such a call blocks the duty thread), MD_SOURCE_BACKOFF_MS 1000 (a
@@ -58,8 +61,9 @@
 //   the gateway's own budgets): MD_RATE_CONNECT 10/s + MD_RATE_CONNECT_BURST 20 (WebSocket upgrades and REST requests:
 //   every HTTP request on the public port; above it 429 RATE_LIMITED with Retry-After), MD_RATE_MESSAGE 50/s +
 //   MD_RATE_MESSAGE_BURST 100 (client frames of every connection of the source; a refused frame is not acted on and
-//   the connection gets one ERROR RATE_LIMITED per refused run), MD_TRUSTED_PROXIES none (IP or CIDR list: a peer
-//   inside it is a proxy and the source is read from MD_CLIENT_IP_HEADER, default X-Forwarded-For),
+//   the connection gets one ERROR RATE_LIMITED per refused run), MD_TRUSTED_PROXIES required (no default: an IP or
+//   CIDR list, a peer inside it is a proxy and the source is read from MD_CLIENT_IP_HEADER, default X-Forwarded-For;
+//   or exactly `none`, the TCP peer is the client, refused when MD_PUBLIC_BIND is a loopback address),
 //   MD_SOURCE_IPV6_PREFIX 64 (an IPv6 source's budget is shared by its /64; 1 to 128);
 //   the process shell's: MD_IO_THREADS 2, MD_IDLE busy_spin|backoff|sleep (unset backoff), MD_COMMAND_RING 4096, MD_DUTY_WATCHDOG_MS 5000,
 //   MD_STOP_TIMEOUT_MS 2000, MD_STATUS_INTERVAL_MS 100, MD_EMBEDDED_RETRY_MS 1000 (embedded only);
@@ -104,8 +108,9 @@ struct MarketDataSettings
     std::int64_t candleHistory = 200;
     std::int64_t candlesLimitMax = 500;
     std::int64_t wsMaxConnections = 4096;
-    std::int64_t sourceMaxConnections = 64;        // accepted sockets from one TCP source, inside wsMaxConnections
-    std::int64_t sourceMaxPendingConnections = 8; // incomplete HTTP requests inside that source's accepted cap
+    std::int64_t maxPendingHeaders = 256;          // sockets of every source without a request head yet
+    std::int64_t sourceMaxConnections = 64;        // connections of one client source, inside wsMaxConnections
+    std::int64_t sourceMaxPendingConnections = 8; // requests being answered inside that source's cap
     std::int64_t wsQueueBytes = 524'288;
     std::int64_t wsUnwritableCloseMs = 30'000;
     std::int64_t wsIdleMs = 60'000;

@@ -26,6 +26,7 @@
 
 #include "Check.h"
 
+#include "CandleRoute.h"
 #include "MdWsServer.h"
 
 using namespace openexchange::gateway;
@@ -54,7 +55,7 @@ Frame textFrame(std::string text, FrameType type = FrameType::BOOK_DELTA)
 class Front
 {
 public:
-    explicit Front(MdWsSettings s) : ring(4096), server(s, ring, nullptr, &inputMarkNs)
+    explicit Front(MdWsSettings s, CandleRoute *candles = nullptr) : ring(4096), server(s, ring, candles, &inputMarkNs)
     {
         std::string error;
         if (!server.bind(error))
@@ -300,21 +301,21 @@ MdWsSettings settings()
 
 // ---------------------------------------------------------------- slow and silent clients
 
-// Incomplete HTTP requests reserve the global connection pool and a TCP-source pending slot before parsing. Refused
-// sockets allocate no session, and closing an incomplete request releases both slots for an ordinary WebSocket.
+// Admission before the request head: every accepted socket holds a slot of the global pool, and the sockets whose head
+// has not arrived (all sources together) are bounded by MD_MAX_PENDING_HEADERS, since no client source is known before
+// the head. Refused sockets allocate no session; closing an incomplete request gives both slots back.
 TEST(md_ws_prehandshake_admission)
 {
     {
         MdWsSettings s = settings();
         s.maxConnections = 2;
-        s.sourceMaxConnections = 3;
-        s.sourceMaxPendingConnections = 3;
+        s.maxPendingHeaders = 1; // below the pool; the pool is reached by a socket that delivered its head
         Front front(s);
+        Client established;
+        CHECK(established.connect(front.port()));
         PartialClient first;
-        PartialClient second;
         PartialClient over;
-        CHECK(first.connect(front.port()));
-        CHECK(second.connect(front.port(), "G"));
+        CHECK(first.connect(front.port(), "G"));
         CHECK(front.waitFor([&] { return 2 == front.server.counters().connections.load(); }, 3000));
         CHECK(over.connect(front.port()));
         CHECK(front.waitFor([&] { return over.peerClosed(); }, 3000));
@@ -326,28 +327,31 @@ TEST(md_ws_prehandshake_admission)
     }
     {
         MdWsSettings s = settings();
-        s.maxConnections = 4;
-        s.sourceMaxConnections = 3;
-        s.sourceMaxPendingConnections = 1;
+        s.maxConnections = 8;
+        s.maxPendingHeaders = 1;
         Front front(s);
+        const MdWsCounters &c = front.server.counters();
         PartialClient first;
         PartialClient overPending;
         CHECK(first.connect(front.port()));
-        CHECK(front.waitFor([&] { return 1 == front.server.counters().connections.load(); }, 3000));
+        CHECK(front.waitFor([&] { return 1 == c.pendingHeaders.load(); }, 3000));
         CHECK(overPending.connect(front.port()));
         CHECK(front.waitFor([&] { return overPending.peerClosed(); }, 3000));
-        CHECK(1 == front.server.counters().sourceRefusedPending.load());
+        CHECK(1 == c.headersRefused.load() && 1 == c.connections.load());
         first.close();
-        CHECK(front.waitFor([&] { return 0 == front.server.counters().connections.load(); }, 3000));
+        CHECK(front.waitFor([&] { return 0 == c.connections.load() && 0 == c.pendingHeaders.load(); }, 3000));
+        // a delivered head gives the slot back: several WebSockets are held with one slot
         Client established;
+        Client another;
         CHECK(established.connect(front.port()));
+        CHECK(another.connect(front.port()));
         PartialClient pending;
         CHECK(pending.connect(front.port()));
-        CHECK(front.waitFor([&] { return 2 == front.server.counters().connections.load(); }, 3000));
+        CHECK(front.waitFor([&] { return 1 == c.pendingHeaders.load() && 3 == c.connections.load(); }, 3000));
         PartialClient overAgain;
         CHECK(overAgain.connect(front.port()));
         CHECK(front.waitFor([&] { return overAgain.peerClosed(); }, 3000));
-        CHECK(2 == front.server.counters().sourceRefusedPending.load());
+        CHECK(2 == c.headersRefused.load());
     }
     {
         MdWsSettings s = settings();
@@ -359,16 +363,123 @@ TEST(md_ws_prehandshake_admission)
         Client second;
         CHECK(first.connect(front.port()));
         CHECK(second.connect(front.port()));
-        PartialClient overSource;
-        CHECK(overSource.connect(front.port()));
-        CHECK(front.waitFor([&] { return overSource.peerClosed(); }, 3000));
+        Client overSource;
+        CHECK_MSG(!overSource.connect(front.port()) && 429 == overSource.status,
+            "a source past MD_SOURCE_MAX_CONNECTIONS was not refused 429");
         CHECK(1 == front.server.counters().sourceRefusedConnections.load());
-        CHECK(2 == front.server.counters().connections.load()); // upgrades retain their original accept slots
+        CHECK(front.waitFor([&] { return 2 == front.server.counters().connections.load(); }, 3000));
         beast::error_code ignored;
         first.ws.next_layer().close(ignored);
         CHECK(front.waitFor([&] { return 1 == front.server.counters().connections.load(); }, 3000));
         Client reconnect;
         CHECK_MSG(reconnect.connect(front.port()), "a released source slot was not reusable by a WebSocket");
+    }
+}
+
+// Behind a trusted proxy the source quotas belong to the client the proxy names: one client at its connection cap, or
+// with its MD_SOURCE_MAX_PENDING requests still being answered (candle reads the market history has not answered yet),
+// does not refuse another client behind the same proxy.
+TEST(md_ws_source_quota_follows_the_forwarded_client)
+{
+    using Headers = std::vector<std::pair<std::string, std::string>>;
+    const Headers a = { { "X-Forwarded-For", "198.51.100.1" } };
+    const Headers b = { { "X-Forwarded-For", "198.51.100.2" } };
+    {
+        MdWsSettings s = settings();
+        s.trustedProxies = { "127.0.0.1" };
+        s.sourceMaxConnections = 2;
+        s.sourceMaxPendingConnections = 1;
+        Front front(s);
+        Client a1;
+        Client a2;
+        CHECK(a1.connect(front.port(), 0, a));
+        CHECK(a2.connect(front.port(), 0, a));
+        Client aOver;
+        CHECK_MSG(!aOver.connect(front.port(), 0, a) && 429 == aOver.status,
+            "a third connection of one client was not refused 429");
+        CHECK(1 == front.server.counters().sourceRefusedConnections.load());
+        Client b1;
+        Client b2;
+        CHECK_MSG(b1.connect(front.port(), 0, b) && b2.connect(front.port(), 0, b),
+            "one client at its connection cap refused another client behind the same proxy");
+    }
+    {
+        std::atomic<bool> answer{ false };
+        std::atomic<int> reads{ 0 };
+        CandleRouteSettings rs;
+        rs.expectedMarkets = { 1 };
+        CandleRoute route(rs, [&](const CandleQuery &, std::vector<CandleRow> &, std::string &) {
+            reads++;
+            while (!answer.load())
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            return true;
+        });
+        route.start();
+        {
+            MdWsSettings s = settings();
+            s.trustedProxies = { "127.0.0.1" };
+            s.sourceMaxConnections = 8;
+            s.sourceMaxPendingConnections = 2;
+            Front front(s, &route);
+            const MdWsCounters &c = front.server.counters();
+            net::io_context ioc;
+            const auto ask = [&](const std::string &forwardedFor) {
+                auto stream = std::make_unique<beast::tcp_stream>(ioc);
+                stream->connect(tcp::endpoint(net::ip::make_address("127.0.0.1"), front.port()));
+                http::request<http::empty_body> req(http::verb::get, "/api/candles?marketId=1&interval=1m&limit=1", 11);
+                req.set(http::field::host, "127.0.0.1");
+                req.set("X-Forwarded-For", forwardedFor);
+                http::write(*stream, req);
+                return stream;
+            };
+            auto r1 = ask("198.51.100.1");
+            auto r2 = ask("198.51.100.1");
+            CHECK(front.waitFor([&] { return 1 == reads.load() && 2 == c.connections.load() &&
+                0 == c.pendingHeaders.load(); }, 3000));
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            Client aOver;
+            CHECK_MSG(!aOver.connect(front.port(), 0, a) && 429 == aOver.status,
+                "a client with MD_SOURCE_MAX_PENDING requests being answered opened another");
+            CHECK(1 == c.sourceRefusedPending.load());
+            Client b1;
+            CHECK_MSG(b1.connect(front.port(), 0, b),
+                "one client at its pending cap refused another client behind the same proxy");
+            answer = true;
+            for (auto *r : { r1.get(), r2.get() })
+            {
+                beast::flat_buffer buffer;
+                http::response<http::string_body> res;
+                beast::error_code ec;
+                r->expires_after(std::chrono::seconds(3));
+                http::read(*r, buffer, res, ec);
+                CHECK_MSG(!ec && 200 == res.result_int(), "a held candle read was not answered: " + ec.message());
+            }
+        }
+        route.stop(2000);
+    }
+}
+
+// A forwarding header is read only from a trusted proxy: from any other peer the quota stays the peer's, whatever
+// address the client claims.
+TEST(md_ws_source_quota_ignores_forwarding_from_an_untrusted_peer)
+{
+    for (const std::vector<std::string> &proxies : { std::vector<std::string>{}, std::vector<std::string>{ "10.0.0.0/8" } })
+    {
+        MdWsSettings s = settings();
+        s.trustedProxies = proxies;
+        s.sourceMaxConnections = 2;
+        s.sourceMaxPendingConnections = 1;
+        Front front(s);
+        Client first;
+        Client second;
+        CHECK(first.connect(front.port(), 0, { { "X-Forwarded-For", "198.51.100.1" } }));
+        CHECK(second.connect(front.port(), 0, { { "X-Forwarded-For", "198.51.100.2" } }));
+        Client third;
+        CHECK_MSG(!third.connect(front.port(), 0, { { "X-Forwarded-For", "198.51.100.3" } }) && 429 == third.status,
+            "a client-supplied X-Forwarded-For from an untrusted peer bought a fresh source quota");
+        CHECK(1 == front.server.counters().sourceRefusedConnections.load());
     }
 }
 

@@ -23,7 +23,8 @@
 //   128, the length of an address), GATEWAY_PBKDF2_ITERATIONS 600000 (OWASP; new password hashes; a stored hash keeps its own
 //   count; at most 2^31-1, the PBKDF2 interface's bound), GATEWAY_MAX_HEADER_BYTES 8192 (the request header block,
 //   above it 431), GATEWAY_HTTP_IDLE_TIMEOUT_MS 60000 (a connection silent this long, inside or between requests, is
-//   closed), GATEWAY_TRUSTED_PROXIES none (IP or CIDR list),
+//   closed), GATEWAY_TRUSTED_PROXIES required (no default: the same-host TLS terminator's address, IP or CIDR list;
+//   `none` is refused, the listener being loopback only),
 //   GATEWAY_CLIENT_IP_HEADER X-Forwarded-For, GATEWAY_CORS_ORIGINS none (explicit http(s) origins; '*' refused),
 //   GATEWAY_PG_HISTORY_POOL 4, GATEWAY_PG_AUTH_POOL 2, GATEWAY_PG_STATEMENT_TIMEOUT_MS 2000, GATEWAY_PG_QUEUE 64,
 //   GATEWAY_PG_RETRY_MS 1000 (after a failed connect, calls fail at once for this long; also the WARN interval),
@@ -58,7 +59,8 @@
 //   STREAM_PG_QUEUE 64, STREAM_PG_STATEMENT_TIMEOUT_MS 2000, STREAM_PG_RETRY_MS 1000 (demo token lookups: the auth pool's
 //   queue, statement timeout and reconnect spacing; at most half the queue waits for unknown tokens),
 //   STREAM_TOKEN_LOOKUP_RATE 60/min + STREAM_TOKEN_LOOKUP_BURST 20 (per source address: store lookups of bearer tokens
-//   the cache does not hold), STREAM_TRUSTED_PROXIES none, STREAM_CLIENT_IP_HEADER X-Forwarded-For,
+//   the cache does not hold), STREAM_TRUSTED_PROXIES required (no default: the same-host TLS terminator's address,
+//   IP or CIDR list; `none` is refused, the listener being loopback only), STREAM_CLIENT_IP_HEADER X-Forwarded-For,
 //   STREAM_WS_SEND_BUFFER_BYTES unset (the kernel's send buffer of each WebSocket socket; unset leaves the OS default and
 //   its autotuning, which can hold megabytes per connection before a slow reader reaches the outbound queue's bound),
 //   STREAM_CORE_NODE_ENDPOINTS and STREAM_ME_NODE_ENDPOINTS unset (<memberId>@<host>:<port>,...: each core and matching
@@ -68,14 +70,16 @@
 //   STREAM_ENGINE_POLL_TIMEOUT_MS 500 (one request's deadline; a node that misses it is unreachable for that round),
 //   STREAM_ENGINE_FRAME_MIN_MS 1000 (the rate cap of the engine frame: a changed frame waits until the last one is this
 //   old), STREAM_ENGINE_MAX_BODY_BYTES 1048576 (a node's answer above it counts as no answer).
-//   STREAM_SOURCE_MAX_CONNECTIONS 64 (accepted connections from one TCP source), STREAM_SOURCE_MAX_PENDING 8
-//   (pre-auth connections inside that source's accepted cap), STREAM_SOURCE_IPV6_PREFIX 64 (IPv6 addresses share
-//   their source quota by prefix), STREAM_USER_MAX_CONNECTIONS 8 (established connections for one authenticated user),
+//   STREAM_MAX_PENDING_HEADERS 256 (sockets of every source together that have not delivered their request head; the
+//   only bound before the head, since the client source is read from it), STREAM_SOURCE_MAX_CONNECTIONS 64
+//   (connections from one client source, counted from the request head on), STREAM_SOURCE_MAX_PENDING 8 (pre-auth
+//   connections inside that source's cap), STREAM_SOURCE_IPV6_PREFIX 64 (IPv6 addresses share their source quota by
+//   prefix), STREAM_USER_MAX_CONNECTIONS 8 (established connections for one authenticated user),
 //   STREAM_ANON_MAX_CONNECTIONS 500 (signed-out connections that receive the engine status only; a share of
 //   STREAM_MAX_CONNECTIONS, so it must be below it), STREAM_ANON_WS_QUEUE_MESSAGES 8, STREAM_ANON_WS_QUEUE_BYTES 65536
 //   (the outbound bound of such a connection: 4001 at the bound).
 //   Pairs: STREAM_READY_STALE_MS above STREAM_HEAD_PROBE_MS, STREAM_WS_PING_MS below STREAM_WS_IDLE_MS,
-//   source and user connection caps below STREAM_MAX_CONNECTIONS, STREAM_SOURCE_MAX_PENDING below
+//   STREAM_MAX_PENDING_HEADERS, source and user connection caps below STREAM_MAX_CONNECTIONS, STREAM_SOURCE_MAX_PENDING below
 //   STREAM_SOURCE_MAX_CONNECTIONS, STREAM_ANON_MAX_CONNECTIONS below STREAM_MAX_CONNECTIONS.
 
 namespace openexchange { namespace gateway {
@@ -739,9 +743,35 @@ std::optional<Bind> parseBindText(const std::string &text, bool ipv4Only, std::s
     return parseBind(text, ipv4Only, why);
 }
 
-void parseTrustedProxies(SettingsReader &r, const std::string &key, std::vector<std::string> &out)
+void parseTrustedProxies(SettingsReader &r, const std::string &key, const std::string &bindKey, bool publicLoopback,
+    std::vector<std::string> &out)
 {
-    checkProxies(r, key, r.optionalString(key, "a list of IP addresses or CIDR blocks"), out);
+    const std::optional<std::string> value = r.raw(key);
+    if (!value || value->empty())
+    {
+        r.problem(key + " is required (no default): the addresses of the proxies in front of this process (IP "
+            "addresses or CIDR blocks; a peer inside them is a proxy and the client is read from the client-IP header), "
+            "or none when the TCP peer is the client");
+        return;
+    }
+    if ("none" == *value)
+    {
+        if (publicLoopback)
+        {
+            r.problem(key + ": none is refused because " + bindKey + " binds a loopback address: every peer is a "
+                "same-host proxy, never the client; list the proxy's address (e.g. 127.0.0.1)");
+            return;
+        }
+        r.record(key, "none", "set");
+        return;
+    }
+    r.record(key, *value, "set");
+    checkProxies(r, key, value, out);
+}
+
+bool isLoopbackHost(const std::string &host)
+{
+    return isLoopback(host);
 }
 
 void parseEnvironmentId(SettingsReader &r, const std::string &key, std::string &out)
@@ -918,7 +948,8 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
             std::to_string(g.maxHeaderBytes));
     }
     g.httpIdleTimeoutMs = r.positive("GATEWAY_HTTP_IDLE_TIMEOUT_MS", g.httpIdleTimeoutMs);
-    parseTrustedProxies(r, "GATEWAY_TRUSTED_PROXIES", g.trustedProxies);
+    // GATEWAY_HTTP_BIND is loopback only (parseCommon refuses any other address): the peer is always a proxy
+    parseTrustedProxies(r, "GATEWAY_TRUSTED_PROXIES", "GATEWAY_HTTP_BIND", true, g.trustedProxies);
     parseClientIpHeader(r, "GATEWAY_CLIENT_IP_HEADER", g.clientIpHeader);
     if (const auto cors = r.optionalString("GATEWAY_CORS_ORIGINS", "a list of http(s)://host[:port] origins"))
     {
@@ -1248,8 +1279,10 @@ ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt
     s.wsQueueBytes = r.positive("STREAM_WS_QUEUE_BYTES", s.wsQueueBytes);
     s.tokenLookupRate = r.rate("STREAM_TOKEN_LOOKUP_RATE", "60/min");
     s.tokenLookupBurst = r.positive("STREAM_TOKEN_LOOKUP_BURST", s.tokenLookupBurst);
-    parseTrustedProxies(r, "STREAM_TRUSTED_PROXIES", s.trustedProxies);
+    // STREAM_WS_BIND is loopback only (parseCommon refuses any other address): the peer is always a proxy
+    parseTrustedProxies(r, "STREAM_TRUSTED_PROXIES", "STREAM_WS_BIND", true, s.trustedProxies);
     parseClientIpHeader(r, "STREAM_CLIENT_IP_HEADER", s.clientIpHeader);
+    s.maxPendingHeaders = r.positive("STREAM_MAX_PENDING_HEADERS", s.maxPendingHeaders);
     s.sourceMaxConnections = r.positive("STREAM_SOURCE_MAX_CONNECTIONS", s.sourceMaxConnections);
     s.sourceMaxPendingConnections = r.positive("STREAM_SOURCE_MAX_PENDING", s.sourceMaxPendingConnections);
     s.sourceV6PrefixBits = r.positive("STREAM_SOURCE_IPV6_PREFIX", s.sourceV6PrefixBits);
@@ -1272,6 +1305,12 @@ ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt
         // process would flap not ready between two probes
         r.problem("STREAM_READY_STALE_MS (" + std::to_string(s.readyStaleMs) + ") must be above "
             "STREAM_HEAD_PROBE_MS (" + std::to_string(s.headProbeMs) + ")");
+    }
+    if (s.maxPendingHeaders >= s.common.maxConnections)
+    {
+        // sockets that sent no request head yet hold a share of the connections, never all of them
+        r.problem("STREAM_MAX_PENDING_HEADERS (" + std::to_string(s.maxPendingHeaders) + ") must be below "
+            "STREAM_MAX_CONNECTIONS (" + std::to_string(s.common.maxConnections) + ")");
     }
     if (s.sourceMaxConnections >= s.common.maxConnections)
     {

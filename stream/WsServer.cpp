@@ -211,6 +211,23 @@ struct WsServer::Impl
         std::int64_t pending = 0;
     };
 
+    // One of the STREAM_MAX_PENDING_HEADERS slots of sockets that have not delivered their request head.
+    bool reserveHead()
+    {
+        std::int64_t held = counters.pendingHeaders.load(std::memory_order_relaxed);
+        while (held < settings.maxPendingHeaders)
+        {
+            if (counters.pendingHeaders.compare_exchange_weak(held, held + 1, std::memory_order_acq_rel,
+                    std::memory_order_relaxed))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void releaseHead() { counters.pendingHeaders.fetch_sub(1, std::memory_order_acq_rel); }
+
     SourceAdmission reserveSource(const std::string &source)
     {
         std::lock_guard<std::mutex> lock(quotaMutex);
@@ -335,9 +352,10 @@ bool Waker::stop(std::int64_t boundMs)
 class WsConn : public std::enable_shared_from_this<WsConn>
 {
 public:
-    WsConn(tcp::socket socket, WsServer::Impl &impl, net::ip::address peer, std::string source) :
+    // `peer` holds one STREAM_MAX_PENDING_HEADERS slot (Impl::reserveHead), released when its request head arrives
+    WsConn(tcp::socket socket, WsServer::Impl &impl, net::ip::address peer) :
         m_ws(std::move(socket)), m_impl(impl), m_timer(m_ws.get_executor()), m_id(impl.nextConnId.fetch_add(1)),
-        m_peer(std::move(peer)), m_source(std::move(source))
+        m_peer(std::move(peer))
     {
     }
 
@@ -347,7 +365,11 @@ public:
         {
             m_impl.releaseUser(m_userId);
         }
-        m_impl.releaseSource(m_source, m_sourcePending);
+        releaseHead();
+        if (m_sourceReserved)
+        {
+            m_impl.releaseSource(m_source, m_sourcePending);
+        }
         m_impl.counters.connections.fetch_sub(1, std::memory_order_relaxed);
         if (m_anonymous)
         {
@@ -395,14 +417,28 @@ private:
             [self = shared_from_this()](beast::error_code ec, std::size_t) { self->onRequest(ec); });
     }
 
+    void releaseHead()
+    {
+        if (m_headPending)
+        {
+            m_headPending = false;
+            m_impl.releaseHead();
+        }
+    }
+
     void onRequest(beast::error_code ec)
     {
+        releaseHead();
         if (ec)
         {
             finish();
             return;
         }
         m_request = m_parser->release();
+        if (!admitSource())
+        {
+            return;
+        }
         const std::string_view target(m_request.target().data(), m_request.target().size());
         const std::size_t q = target.find('?');
         const std::string_view path = target.substr(0, q);
@@ -429,16 +465,6 @@ private:
             httpError(426, api::code::VALIDATION, "a WebSocket upgrade is required", std::nullopt);
             return;
         }
-        std::vector<std::string_view> forwarded;
-        if (m_impl.sources.enabled())
-        {
-            for (auto range = m_request.equal_range(m_impl.settings.clientIpHeader); range.first != range.second;
-                 ++range.first)
-            {
-                forwarded.emplace_back(range.first->value().data(), range.first->value().size());
-            }
-        }
-        m_lookupSource = budgetKey(m_impl.sources.resolve(m_peer, forwarded), m_impl.settings.sourceV6PrefixBits);
         // the credential paths: subprotocol, header, or none (the first frame)
         int given = 0;
         if (auto it = m_request.find(http::field::sec_websocket_protocol); it != m_request.end())
@@ -517,6 +543,40 @@ private:
         });
     }
 
+    // The client source of the request (the peer, or behind a trusted proxy the client-IP header) takes one of its
+    // STREAM_SOURCE_MAX_CONNECTIONS, pending until the connection authenticates or opens anonymously; refused: 429.
+    bool admitSource()
+    {
+        std::vector<std::string_view> forwarded;
+        if (m_impl.sources.enabled())
+        {
+            for (auto range = m_request.equal_range(m_impl.settings.clientIpHeader); range.first != range.second;
+                 ++range.first)
+            {
+                forwarded.emplace_back(range.first->value().data(), range.first->value().size());
+            }
+        }
+        m_source = budgetKey(m_impl.sources.resolve(m_peer, forwarded), m_impl.settings.sourceV6PrefixBits);
+        switch (m_impl.reserveSource(m_source))
+        {
+            case WsServer::Impl::SourceAdmission::ACCEPTED:
+                m_sourceReserved = true;
+                m_sourcePending = true;
+                return true;
+            case WsServer::Impl::SourceAdmission::PENDING_LIMIT:
+                m_impl.counters.sourceRefusedPending.fetch_add(1, std::memory_order_relaxed);
+                httpError(429, api::code::RATE_LIMITED, "too many connections",
+                    "this client source has reached STREAM_SOURCE_MAX_PENDING connections that have not authenticated");
+                return false;
+            case WsServer::Impl::SourceAdmission::CONNECTION_LIMIT:
+                break;
+        }
+        m_impl.counters.sourceRefusedConnections.fetch_add(1, std::memory_order_relaxed);
+        httpError(429, api::code::RATE_LIMITED, "too many connections",
+            "this client source has reached STREAM_SOURCE_MAX_CONNECTIONS");
+        return false;
+    }
+
     void resolve(Authenticator::Done done)
     {
         CredentialHeaders h;
@@ -529,7 +589,7 @@ private:
             h.apiKey = std::string_view(m_apiKey);
         }
         h.lookupBudget = [this] {
-            return m_impl.lookupBuckets.take(m_lookupSource, m_impl.auth.nowMs());
+            return m_impl.lookupBuckets.take(m_source, m_impl.auth.nowMs());
         };
         m_impl.auth.resolve(h, std::move(done));
     }
@@ -643,7 +703,7 @@ private:
 
     void establishSource()
     {
-        if (m_sourcePending)
+        if (m_sourceReserved && m_sourcePending)
         {
             m_impl.establishSource(m_source);
             m_sourcePending = false;
@@ -1296,14 +1356,15 @@ private:
     std::string m_authorization;
     std::string m_apiKey;
     net::ip::address m_peer;
-    std::string m_source;
-    std::string m_lookupSource;
+    std::string m_source; // the budget key of the client source, read from the request head
+    bool m_headPending = true; // holds a STREAM_MAX_PENDING_HEADERS slot
     bool m_subprotocol = false;
     std::int64_t m_userId = 0;
     std::optional<Principal> m_principal;
     std::int64_t m_frameUserId = 0;
     bool m_anonymous = false; // counted in anonConnections
-    bool m_sourcePending = true;
+    bool m_sourceReserved = false; // holds one of its source's STREAM_SOURCE_MAX_CONNECTIONS
+    bool m_sourcePending = false;  // and one of its STREAM_SOURCE_MAX_PENDING
     bool m_userReserved = false;
     std::optional<TokenBucketMs> m_anonOps; // subscribe and unsubscribe ops of an anonymous connection
     bool m_upgraded = false;
@@ -1367,43 +1428,32 @@ void WsServer::Impl::accept()
             accept();
             return;
         }
-        if (counters.connections.load(std::memory_order_relaxed) >= settings.maxConnections)
+        // Before the request head only instance-wide bounds apply: the client source is read from the head (behind
+        // the same-host TLS terminator every peer is that terminator), so no per-source quota can be keyed here.
+        beast::error_code peerEc;
+        const tcp::endpoint peer = socket.remote_endpoint(peerEc);
+        if (counters.connections.load(std::memory_order_relaxed) >= settings.maxConnections || peerEc)
         {
             counters.refused.fetch_add(1, std::memory_order_relaxed);
             beast::error_code ignored;
             socket.close(ignored);
         }
+        else if (!reserveHead())
+        {
+            counters.headersRefused.fetch_add(1, std::memory_order_relaxed);
+            beast::error_code ignored;
+            socket.close(ignored);
+        }
         else
         {
-            beast::error_code sourceEc;
-            const tcp::endpoint peer = socket.remote_endpoint(sourceEc);
-            const std::string source = sourceEc ? std::string() :
-                budgetKey(normalized(peer.address()).to_string(), settings.sourceV6PrefixBits);
-            const SourceAdmission admitted = sourceEc ? SourceAdmission::CONNECTION_LIMIT : reserveSource(source);
-            if (SourceAdmission::ACCEPTED != admitted)
+            counters.connections.fetch_add(1, std::memory_order_relaxed);
+            if (settings.sendBufferBytes > 0)
             {
-                if (SourceAdmission::PENDING_LIMIT == admitted)
-                {
-                    counters.sourceRefusedPending.fetch_add(1, std::memory_order_relaxed);
-                }
-                else
-                {
-                    counters.sourceRefusedConnections.fetch_add(1, std::memory_order_relaxed);
-                }
                 beast::error_code ignored;
-                socket.close(ignored);
+                socket.set_option(net::socket_base::send_buffer_size(static_cast<int>(
+                    std::min<std::int64_t>(settings.sendBufferBytes, INT32_MAX))), ignored);
             }
-            else
-            {
-                counters.connections.fetch_add(1, std::memory_order_relaxed);
-                if (settings.sendBufferBytes > 0)
-                {
-                    beast::error_code ignored;
-                    socket.set_option(net::socket_base::send_buffer_size(static_cast<int>(
-                        std::min<std::int64_t>(settings.sendBufferBytes, INT32_MAX))), ignored);
-                }
-                std::make_shared<WsConn>(std::move(socket), *this, peer.address(), source)->start();
-            }
+            std::make_shared<WsConn>(std::move(socket), *this, peer.address())->start();
         }
         accept();
     });

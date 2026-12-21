@@ -182,12 +182,14 @@ def run(args, cluster, pg, orders, procs):
     st_ws, st_admin = free_port(), free_port()
     env = edge_env(args, "STREAM", 91)
     env.update({"STREAM_WS_BIND": f"127.0.0.1:{st_ws}", "STREAM_ADMIN_BIND": f"127.0.0.1:{st_admin}",
+                "STREAM_TRUSTED_PROXIES": "127.0.0.1",
                 "STREAM_HEAD_PROBE_MS": "500", "STREAM_HEARTBEAT_MS": "300", "STREAM_EVENT_WINDOW": "16",
                 "STREAM_REPLAY_PAGE": "8", "STREAM_USER_LINGER_MS": "1000"})
     procs.append(start(args, "stream", "oe-stream", env))
     gw_http, gw_admin = free_port(), free_port()
     env = edge_env(args, "GATEWAY", 81)
     env.update({"GATEWAY_HTTP_BIND": f"127.0.0.1:{gw_http}", "GATEWAY_ADMIN_BIND": f"127.0.0.1:{gw_admin}",
+                "GATEWAY_TRUSTED_PROXIES": "127.0.0.1",
                 "GATEWAY_PG_URL": url, "GATEWAY_PRINCIPAL_RATE": "10000/s", "GATEWAY_PRINCIPAL_BURST": "10000",
                 "GATEWAY_HISTORY_PROBE_MS": "500"})
     procs.append(start(args, "gateway", args.gateway_binary, env))

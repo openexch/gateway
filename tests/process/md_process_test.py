@@ -27,7 +27,7 @@ REQUIRED = ["MD_DRIVER_MODE", "MD_INSTANCE_ID", "MD_ME_CLUSTER_ADDRESSES", "MD_M
             "MD_ME_EGRESS_ENDPOINT", "ME_AUTH_CREDENTIAL", "MD_ME_JOURNAL_ARCHIVES", "MD_JOURNAL_CONTROL_STREAM",
             "MD_JOURNAL_STREAM", "MD_JOURNAL_CHANNEL", "MD_REPLAY_STREAM", "MD_JOURNAL_MTU", "MD_LOCAL_HOST",
             "MD_PUBLIC_BIND", "MD_ADMIN_BIND", "MD_PG_URL", "MD_PG_USER", "MD_PG_PASSWORD_FILE", "MD_CORS_ORIGINS",
-            "MD_EXPECTED_MARKETS"]
+            "MD_EXPECTED_MARKETS", "MD_TRUSTED_PROXIES"]
 # no ME behind it: no session, so no book; no archive and no market history database: the trade path waits for both
 NOT_READY = ["me_session", "book_fresh", "journal_attached", "journal_fresh", "history_writable"]
 
@@ -78,6 +78,7 @@ class Ctx:
             "MD_LOCAL_HOST": "127.0.0.1",
             "MD_PUBLIC_BIND": f"127.0.0.1:{free_port()}",
             "MD_ADMIN_BIND": f"127.0.0.1:{free_port()}",
+            "MD_TRUSTED_PROXIES": "127.0.0.1",
             "MD_PG_URL": "postgresql://127.0.0.1:1/oe_marketdata",
             "MD_PG_USER": "oe_marketdata_writer",
             "MD_PG_PASSWORD_FILE": os.path.join(self.work, "no-password-needed-yet"),

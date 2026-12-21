@@ -477,6 +477,7 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
     s.candleHistory = positive(r, "MD_CANDLE_HISTORY", s.candleHistory);
     s.candlesLimitMax = positive(r, "MD_CANDLES_LIMIT_MAX", s.candlesLimitMax);
     s.wsMaxConnections = positive(r, "MD_WS_MAX_CONNECTIONS", s.wsMaxConnections);
+    s.maxPendingHeaders = positive(r, "MD_MAX_PENDING_HEADERS", s.maxPendingHeaders);
     s.sourceMaxConnections = positive(r, "MD_SOURCE_MAX_CONNECTIONS", s.sourceMaxConnections);
     s.sourceMaxPendingConnections = positive(r, "MD_SOURCE_MAX_PENDING", s.sourceMaxPendingConnections);
     s.wsQueueBytes = positive(r, "MD_WS_QUEUE_BYTES", s.wsQueueBytes);
@@ -493,13 +494,19 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
     s.connectBurst = positive(r, "MD_RATE_CONNECT_BURST", s.connectBurst);
     s.messageRate = r.rate("MD_RATE_MESSAGE", "50/s");
     s.messageBurst = positive(r, "MD_RATE_MESSAGE_BURST", s.messageBurst);
-    parseTrustedProxies(r, "MD_TRUSTED_PROXIES", s.trustedProxies);
+    // `none` (the peer is the client) only when the public listener is reachable by clients directly
+    parseTrustedProxies(r, "MD_TRUSTED_PROXIES", "MD_PUBLIC_BIND", isLoopbackHost(c.publicBind.host), s.trustedProxies);
     parseClientIpHeader(r, "MD_CLIENT_IP_HEADER", s.clientIpHeader);
     s.sourceV6PrefixBits = positive(r, "MD_SOURCE_IPV6_PREFIX", s.sourceV6PrefixBits);
     if (s.sourceV6PrefixBits > 128)
     {
         r.problem(INVALID + std::string("MD_SOURCE_IPV6_PREFIX: a prefix length of an IPv6 address (1 to 128), got ") +
             std::to_string(s.sourceV6PrefixBits));
+    }
+    if (s.maxPendingHeaders >= s.wsMaxConnections)
+    {
+        r.problem("MD_MAX_PENDING_HEADERS (" + std::to_string(s.maxPendingHeaders) + ") must be below "
+            "MD_WS_MAX_CONNECTIONS (" + std::to_string(s.wsMaxConnections) + ")");
     }
     if (s.sourceMaxConnections >= s.wsMaxConnections)
     {
