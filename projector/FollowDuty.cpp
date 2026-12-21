@@ -127,14 +127,6 @@ struct OpenReplay
     bool recorded = false;
 };
 
-struct Orphan
-{
-    ReplayRow row;
-    std::int64_t retryAtNs = 0;
-    std::unique_ptr<aa::ArchiveSource> port; // the control session it is stopped through (connected step by step)
-    std::int64_t deadlineNs = 0;
-};
-
 #ifdef PROJ_TC_SOURCE_FAULTS
 // Test build only (never published): faults the frame sink injects before the forward rule, per configured source
 // index, from PROJ_TC_SOURCE_FAULTS="<index>:drop=<seq>,<seq>;<index>:below=<seq>;<index>:rate=<records a second>".
@@ -310,7 +302,6 @@ public:
         }
         evaluateEpoch(now);
         work += offerBeat();
-        work += stepOrphans(now);
         work += follow(now, tp);
         publishView(now);
         return work;
@@ -341,11 +332,8 @@ public:
 
     void close() override
     {
-        // A clean stop: the replay is stopped while the generation is still this writer's, so its row is forgotten
-        // (REPLAY_ENDED queued; pj-pg writes it before it releases the lease, it stops after pj-duty). The detach is
-        // driven to its end, bounded: half the stop timeout or of the duty watchdog, the smaller (this runs on pj-duty,
-        // whose heartbeat does not advance meanwhile). A replay still open at the bound keeps its row: the next writer
-        // stops it.
+        // Detach our subscription before releasing the lease. Bound the wait by half the smaller
+        // timeout because the duty heartbeat is paused here. Aeron reclaims disconnected replays.
         const TimePoint tp = Clock::now();
         if (m_current)
         {
@@ -455,7 +443,7 @@ private:
         m_head = -1;
         m_lastProbeAnsweredNs = -1;
         m_beats.clear();
-        log(rt::LogLevel::INFO, "standby: the replay is stopped and the cluster session closed");
+        log(rt::LogLevel::INFO, "standby: the replay subscription is detached and the cluster session closed");
     }
 
     // ---- the cluster session: the genesis and the head
@@ -736,13 +724,6 @@ private:
                 }
             }
         }
-        m_orphans.clear();
-        for (const ReplayRow &row : reset.replays)
-        {
-            Orphan o;
-            o.row = row;
-            m_orphans.push_back(std::move(o));
-        }
         // every replay this copy holds is stopped and opened again: a replay row is recorded per generation (the source
         // is chosen again once the detach ends, so reading resumes at once, an idle cluster included)
         if (m_current)
@@ -757,8 +738,7 @@ private:
         }
         log(rt::LogLevel::INFO, "generation " + std::to_string(m_generation) + ": cursor " + std::to_string(m_applied) +
             ", epoch " + (m_dbEpoch ? std::to_string(*m_dbEpoch) : std::string("none")) + ", " +
-            std::to_string(reset.memo.size()) + " memo rows, " + std::to_string(reset.replays.size()) +
-            " recorded replays to stop");
+            std::to_string(reset.memo.size()) + " memo rows");
         (void)now;
     }
 
@@ -832,110 +812,6 @@ private:
             setHalt(HaltState{}, now);
         }
         m_followAllowed = true;
-    }
-
-    // ---- recorded replays of an earlier writer: stopped by session id on their archives
-
-    // One step of stopping one recorded replay: the archive connect is polled once per duty cycle (pj-duty never waits
-    // for an archive that does not answer), then one stopReplay. Returns true when the row is done with.
-    bool stepOrphan(Orphan &o, std::int64_t now)
-    {
-        if (!o.port)
-        {
-            aa::ArchiveSourceConfig config;
-            config.identity.endpoint = o.row.source;
-            config.identity.controlStreamId = m_settings.archive.controlStreamId;
-            config.identity.journalStreamId = m_settings.archive.journalStreamId;
-            config.identity.channel = m_settings.archive.journalChannel;
-            config.localHost = m_settings.archive.localHost;
-            config.replayStreamId = m_settings.archive.replayStreamId;
-            config.messageTimeoutNs = static_cast<std::uint64_t>(m_settings.archiveTimeoutMs) * 1'000'000ULL;
-            config.credentials = m_settings.clusterCredentials.encode();
-            o.port = std::make_unique<aa::ArchiveSource>(config, m_context.aeron, monitor(), [this] { invoker(); },
-                &m_metrics, aa::ArchiveSourceSeams{}, exitAction());
-            o.deadlineNs = now + m_settings.archiveTimeoutMs * MS;
-        }
-        const ar::ConnectPoll c = o.port->connectStep();
-        if (ar::ConnectPoll::State::PENDING == c.state && now < o.deadlineNs)
-        {
-            return false;
-        }
-        if (ar::ConnectPoll::State::CONNECTED != c.state)
-        {
-            o.port.reset();
-            o.retryAtNs = now + m_settings.sourceBackoffMs * MS;
-            log(rt::LogLevel::WARN, "recorded replay " + std::to_string(o.row.replaySessionId) + " on " + o.row.source +
-                ": the archive did not answer" + (c.error.message.empty() ? std::string() : " (" + c.error.message + ")") +
-                "; tried again later");
-            return false;
-        }
-        const std::int64_t archiveId = o.port->archiveId();
-        if (archiveId != o.row.archiveId)
-        {
-            m_view.orphanUnknown++;
-            log(rt::LogLevel::INFO, "recorded replay " + std::to_string(o.row.replaySessionId) + " on " + o.row.source +
-                ": the archive restarted since (id " + std::to_string(archiveId) + ", was " +
-                std::to_string(o.row.archiveId) + "); nothing to stop");
-        }
-        else
-        {
-#ifdef PROJ_NC_NO_STOP_REPLAY
-            const bool stopped = false; // test build only: the recorded replay is left as it is (and not counted)
-#else
-            // the archive's reply: OK (the request answered; an archive also answers OK for a session it no longer
-            // knows, so this is not proof of a stop), UNKNOWN_REPLAY (it had ended), or anything else (not known: kept,
-            // tried again after the back-off)
-            const std::string before = o.port->lastError();
-            o.port->stopReplay(o.row.replaySessionId);
-            const std::string after = o.port->lastError();
-            const bool stopped = after == before;
-            const bool unknown = !stopped && (std::string::npos != after.find("not known") ||
-                std::string::npos != after.find("UNKNOWN_REPLAY") || std::string::npos != after.find("unknown replay"));
-            if (!stopped && !unknown)
-            {
-                o.port->disconnect();
-                o.port.reset();
-                o.retryAtNs = now + m_settings.sourceBackoffMs * MS;
-                log(rt::LogLevel::WARN, "recorded replay " + std::to_string(o.row.replaySessionId) + " on " +
-                    o.row.source + ": stopReplay not answered (" + after + "); tried again later");
-                return false;
-            }
-            (stopped ? m_view.stopRequestsAnswered : m_view.orphanUnknown)++;
-#endif
-            log(rt::LogLevel::INFO, "recorded replay " + std::to_string(o.row.replaySessionId) + " on " + o.row.source +
-                (stopped ? ": stopReplay answered OK" : ": the archive does not know it (already ended)"));
-        }
-        o.port->disconnect();
-        o.port.reset();
-        Item i;
-        i.kind = Item::Kind::REPLAY_ENDED;
-        i.generation = m_generation;
-        i.replay = o.row;
-        m_exchange.push(i);
-        return true;
-    }
-
-    int stepOrphans(std::int64_t now)
-    {
-        for (auto it = m_orphans.begin(); it != m_orphans.end(); ++it)
-        {
-            if (now < it->retryAtNs)
-            {
-                continue;
-            }
-            if (m_open && m_open->row.source == it->row.source && m_open->row.replaySessionId == it->row.replaySessionId)
-            {
-                m_orphans.erase(it); // this copy's own live replay: it is recorded again for this generation
-                return 1;
-            }
-            if (stepOrphan(*it, now))
-            {
-                m_orphans.erase(it);
-                return 1;
-            }
-            return 0; // one archive step per cycle
-        }
-        return 0;
     }
 
     // ---- the sources
@@ -1584,7 +1460,6 @@ private:
     std::optional<LeaveRequest> m_leaveRequest;
     std::vector<ar::SourceFault> m_faults;
     std::optional<OpenReplay> m_open;
-    std::vector<Orphan> m_orphans;
 
     FollowView m_view;
     std::int64_t m_lastViewNs = 0;

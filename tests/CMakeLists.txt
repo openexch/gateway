@@ -997,7 +997,7 @@ if(GW_TEST_BUILDS)
     # oe-projector follow side against a real three-member core cluster (tests/projector/follow_it.py, T1, a heavy job),
     # both driver modes of the projector (the core members run their own embedded drivers), and the follow controls:
     # each test build compiles one rule off (PROJ_NC_*, in the projector source named) and runs the case it guards.
-    foreach(entry "PROJ_NC_NO_STOP_REPLAY|FollowDuty.cpp" "PROJ_NC_NO_BACKOFF|FollowRules.cpp"
+    foreach(entry "PROJ_NC_KEEP_REPLAY_ROWS|HistoryWork.cpp" "PROJ_NC_NO_BACKOFF|FollowRules.cpp"
             "PROJ_NC_READ_THE_LEADER|FollowRules.cpp"
             "PROJ_NC_NO_EPOCH_CHECK|FollowDuty.cpp,HistoryWork.cpp"
             "PROJ_NC_EPOCH_FROM_FIRST_RECORD|FollowDuty.cpp,HistoryWork.cpp" "PROJ_NC_NO_MTU_CHECK|FollowDuty.cpp"
@@ -1077,7 +1077,7 @@ if(GW_TEST_BUILDS)
                 "holes|oe-projector-tc-faults-nc-hole-marks-all|halted on a hole another source could fill|embedded"
                 "above_one|oe-projector-tc-faults-nc-start-at-first|projection started above 1|embedded"
                 "slow|oe-projector-tc-faults-nc-behind-silent-only|attached to a lagging source while another was current|embedded"
-                "replays|oe-projector-nc-no-stop-replay|replay left open on the source|embedded"
+                "replays|oe-projector-nc-keep-replay-rows|stale replay row after writer change|embedded"
                 "replay_cap|oe-projector-nc-no-backoff|replay requests flood the source archive|embedded"
                 "follow|oe-projector-nc-read-the-leader|the leader's archive read while a follower could be|embedded"
                 "epoch|oe-projector-nc-no-epoch-check|rows of two genesis ids in one projection|embedded"

@@ -133,27 +133,6 @@ bool loadMemo(PgConn &conn, std::int64_t timeoutMs, std::vector<MemoRow> &out, s
     return true;
 }
 
-bool loadReplays(PgConn &conn, std::int64_t timeoutMs, std::vector<ReplayRow> &out, std::string &error)
-{
-    Result r;
-    if (Exec::OK != conn.exec("SELECT source, archive_id, replay_session_id FROM oe_projection_replay ORDER BY started_at, "
-            "source, replay_session_id", {}, timeoutMs, r, error, false))
-    {
-        error = "replay rows: " + error;
-        return false;
-    }
-    out.clear();
-    for (int i = 0; i < PQntuples(r.get()); ++i)
-    {
-        ReplayRow row;
-        row.source = PQgetvalue(r.get(), i, 0);
-        row.archiveId = std::stoll(PQgetvalue(r.get(), i, 1));
-        row.replaySessionId = std::stoll(PQgetvalue(r.get(), i, 2));
-        out.push_back(row);
-    }
-    return true;
-}
-
 bool insertReplay(PgConn &conn, std::int64_t timeoutMs, const ReplayRow &row, std::string &error)
 {
     return run(conn, timeoutMs, "INSERT INTO oe_projection_replay (source, archive_id, replay_session_id) VALUES ($1, $2, "
@@ -374,7 +353,15 @@ bool HistoryWork::write(PgConn &conn, const std::string &, StateAdvance &advance
     m_outcome = Outcome{};
     if (m_needLoad)
     {
-        return store::loadMemo(conn, t, m_loadMemo, error) && store::loadReplays(conn, t, m_loadReplays, error);
+        // This transaction is fenced by the writer token. A lost lease rolls the delete back.
+        // These rows describe local subscriptions and confer no authority over Archive sessions.
+#ifndef PROJ_NC_KEEP_REPLAY_ROWS
+        if (!run(conn, t, "DELETE FROM oe_projection_replay", {}, error, "clear previous replay rows"))
+        {
+            return false;
+        }
+#endif
+        return store::loadMemo(conn, t, m_loadMemo, error);
     }
     // the stored bytes of every compared sequence at or below the committed cursor, in one statement
     std::vector<std::int64_t> storedSeqs;
@@ -636,7 +623,6 @@ void HistoryWork::committed(const StateAdvance &advance)
         Reset r;
         r.state = m_state;
         r.memo = m_loadMemo;
-        r.replays = m_loadReplays;
         m_stats.resets.fetch_add(1, std::memory_order_relaxed);
         m_exchange.reset(std::move(r));
         m_batch.clear();
