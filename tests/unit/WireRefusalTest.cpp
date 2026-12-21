@@ -270,7 +270,7 @@ TEST(wire_refuses_a_wrong_group_block_length)
     // the second group of CoreConfigReport
     const std::vector<std::uint8_t> &report = JAVA_CORE_CONFIG_REPORT;
     const std::size_t markets = 8 + getU16(report, 0);
-    const std::size_t assets = markets + 4 + getU16(report, markets) * getU16(report, markets + 2);
+    const std::size_t assets = markets + 4 + std::size_t{ getU16(report, markets) } * getU16(report, markets + 2);
     std::vector<std::uint8_t> frame = report;
     putU16(frame, assets, static_cast<std::uint16_t>(getU16(frame, assets) - 1));
     expectRefused("CoreConfigReport assets block length", frame, Refusal::WRONG_GROUP_BLOCK_LENGTH, "assets");
