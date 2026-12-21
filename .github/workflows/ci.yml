@@ -485,12 +485,13 @@ jobs:
           -DGW_IT_PROBE_JAR="${GITHUB_WORKSPACE}/build/t1-inputs/CoreProbe.jar" -DGW_IT_REQUIRE_T1=ON
 
       - name: Build the T1 programs
-        # a quick run builds the shipped programs and the media driver of its two cases, not the negative-control builds
+        # a quick run builds the shipped programs and the helpers its two cases start, not the negative-control builds
         run: |
           if [ "$FULL" = true ]; then
             cmake --build build --target gw_t1_programs
           else
-            cmake --build build --target oe-gateway oe-stream oe-projector oe-marketdata gw_test_media_driver
+            cmake --build build --target oe-gateway oe-stream oe-projector oe-marketdata \
+              gw_test_media_driver gw_session_it gw_stream_it_bridge
           fi
 
       # The two shortest cases that place orders through the real gateway and core: REST orders, and a client that lost
