@@ -164,13 +164,13 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-      # The line the publish job writes into the package manifest (the GATEWAY_ keys this build accepts, its
-      # features), in the form the manifest step takes: a pull request proves what the publish of its merge will do.
-      - name: Describe line
-        run: |
-          set -euo pipefail
-          env -i build/bin/oe-gateway --describe > "${RUNNER_TEMP}/describe.json"
-          python3 -I .github/scripts/package.py describe "${RUNNER_TEMP}/describe.json"
+      # What the publish job writes into the package manifest (each process's --describe line against interfaces.json,
+      # the check the manifest step makes): a pull request proves what the publish of its merge will write.
+      - name: Describe lines
+        run: >-
+          python3 -I .github/scripts/package.py describe --interfaces interfaces.json
+          oe-gateway=build/bin/oe-gateway oe-stream=build/bin/oe-stream oe-projector=build/bin/oe-projector
+          oe-marketdata=build/bin/oe-marketdata
 
       - name: Footprint at idle (reported, not asserted)
         run: python3 -I tests/process/process_test.py --bin-dir build/bin --work build/footprint footprint

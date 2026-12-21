@@ -25,9 +25,21 @@ inline int printVersion(const char *processName)
     return 0 == std::fflush(stdout) ? 0 : 74; // 74: the line could not be written (EX_IOERR)
 }
 
+// `<binary> --describe`: one JSON line of what the build accepts, provides and requires (gateway/common/Describe.h),
+// for its package manifest, then exit 0, before any setting of the environment is read.
+inline bool describeRequested(int argc, char **argv)
+{
+    return 2 == argc && 0 == std::strcmp("--describe", argv[1]);
+}
+
+inline int printDescription(const std::string &line)
+{
+    std::printf("%s\n", line.c_str());
+    return 0 == std::fflush(stdout) ? 0 : 74;
+}
+
 // The command line of oe-gateway, oe-stream and oe-marketdata (settings come from the environment only): no argument,
-// or exactly `--version`, or (a binary that passes `describe`, oe-gateway) exactly `--describe`: one JSON line of
-// what the build accepts, for its package manifest, then exit 0, before any setting of the environment is read.
+// or exactly `--version`, or exactly `--describe` (each of them passes `describe`).
 // Anything else (another argument, a second one after --version) is refused with exit 64 (EX_USAGE) before any
 // setting is read, naming the first argument not taken. Returns -1 when the process is to start, else the exit code.
 inline int commandLine(int argc, char **argv, const char *processName, std::string (*describe)() = nullptr)
@@ -40,10 +52,9 @@ inline int commandLine(int argc, char **argv, const char *processName, std::stri
     {
         return printVersion(processName);
     }
-    if (nullptr != describe && 2 == argc && 0 == std::strcmp("--describe", argv[1]))
+    if (nullptr != describe && describeRequested(argc, argv))
     {
-        std::printf("%s\n", describe().c_str());
-        return 0 == std::fflush(stdout) ? 0 : 74;
+        return printDescription(describe());
     }
     const char *refused = 0 == std::strcmp("--version", argv[1]) ? argv[2] : argv[1];
     std::fprintf(stderr, "%s: argument '%s' is not taken\nusage: %s [--version] (settings from the environment)\n",

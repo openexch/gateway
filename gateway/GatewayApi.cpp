@@ -17,7 +17,7 @@ namespace json = boost::json;
 
 namespace {
 
-constexpr const char *API = "/api/v2";
+constexpr std::string_view API = api::API_BASE;
 
 std::int64_t steadyMs()
 {
@@ -315,9 +315,11 @@ void GatewayApi::handle(Ex ex)
     if (0 != path.rfind(API, 0))
     {
         finish(ex, "unknown", api::error(404, api::code::NOT_FOUND, "no such route",
-            std::string(path.substr(0, 64)) + " is not served; the API is under /api/v2"));
+            std::string(path.substr(0, 64)) + " is not served; the API is under " + std::string(API)));
         return;
     }
+    // the route paths below are relative to API (the prefix checked above), so the version is spelt once
+    const std::string_view route = path.substr(API.size());
     struct Route
     {
         const char *path;
@@ -326,27 +328,27 @@ void GatewayApi::handle(Ex ex)
         const char *name;
     };
     static const Route routes[] = {
-        { "/api/v2/auth/register", "POST", &GatewayApi::registerUser, "auth_register" },
-        { "/api/v2/auth/login", "POST", &GatewayApi::login, "auth_login" },
-        { "/api/v2/auth/logout", "POST", &GatewayApi::logout, "auth_logout" },
-        { "/api/v2/auth/me", "GET", &GatewayApi::me, "auth_me" },
-        { "/api/v2/markets", "GET", &GatewayApi::markets, "markets" },
-        { "/api/v2/status", "GET", &GatewayApi::status, "status" },
-        { "/api/v2/orders", "POST", &GatewayApi::createOrder, "orders_create" },
-        { "/api/v2/orders", "GET", &GatewayApi::listOrders, "orders_list" },
-        { "/api/v2/orders/cancel", "POST", &GatewayApi::bulkCancel, "orders_bulk_cancel" },
-        { "/api/v2/orders/history", "GET", &GatewayApi::ordersHistory, "orders_history" },
-        { "/api/v2/fills", "GET", &GatewayApi::fills, "fills" },
-        { "/api/v2/balances", "GET", &GatewayApi::balances, "balances" },
-        { "/api/v2/balances/movements", "GET", &GatewayApi::balanceMovements, "balances_movements" },
-        { "/api/v2/balances/deposit", "POST", &GatewayApi::deposit, "balances_deposit" },
-        { "/api/v2/balances/withdraw", "POST", &GatewayApi::withdraw, "balances_withdraw" },
+        { "/auth/register", "POST", &GatewayApi::registerUser, "auth_register" },
+        { "/auth/login", "POST", &GatewayApi::login, "auth_login" },
+        { "/auth/logout", "POST", &GatewayApi::logout, "auth_logout" },
+        { "/auth/me", "GET", &GatewayApi::me, "auth_me" },
+        { "/markets", "GET", &GatewayApi::markets, "markets" },
+        { "/status", "GET", &GatewayApi::status, "status" },
+        { "/orders", "POST", &GatewayApi::createOrder, "orders_create" },
+        { "/orders", "GET", &GatewayApi::listOrders, "orders_list" },
+        { "/orders/cancel", "POST", &GatewayApi::bulkCancel, "orders_bulk_cancel" },
+        { "/orders/history", "GET", &GatewayApi::ordersHistory, "orders_history" },
+        { "/fills", "GET", &GatewayApi::fills, "fills" },
+        { "/balances", "GET", &GatewayApi::balances, "balances" },
+        { "/balances/movements", "GET", &GatewayApi::balanceMovements, "balances_movements" },
+        { "/balances/deposit", "POST", &GatewayApi::deposit, "balances_deposit" },
+        { "/balances/withdraw", "POST", &GatewayApi::withdraw, "balances_withdraw" },
     };
     std::string allowed;
     const char *matchedName = nullptr;
     for (const Route &r : routes)
     {
-        if (path == r.path)
+        if (route == r.path)
         {
             if (method == r.method)
             {
@@ -360,12 +362,12 @@ void GatewayApi::handle(Ex ex)
             matchedName = r.name;
         }
     }
-    // /api/v2/orders/{orderId}: GET, PUT, DELETE; /api/v2/orders/{orderId}/trail: GET
-    static constexpr std::string_view ORDER_PREFIX = "/api/v2/orders/";
+    // <API>/orders/{orderId}: GET, PUT, DELETE; <API>/orders/{orderId}/trail: GET
+    static constexpr std::string_view ORDER_PREFIX = "/orders/";
     static constexpr std::string_view TRAIL_SUFFIX = "/trail";
-    if (nullptr == matchedName && 0 == path.rfind(ORDER_PREFIX, 0))
+    if (nullptr == matchedName && 0 == route.rfind(ORDER_PREFIX, 0))
     {
-        std::string_view idText = path.substr(ORDER_PREFIX.size());
+        std::string_view idText = route.substr(ORDER_PREFIX.size());
         const bool trail = idText.size() > TRAIL_SUFFIX.size() &&
             0 == idText.compare(idText.size() - TRAIL_SUFFIX.size(), TRAIL_SUFFIX.size(), TRAIL_SUFFIX);
         if (trail)
@@ -403,7 +405,7 @@ void GatewayApi::handle(Ex ex)
                 return;
             }
             ApiResponse resp = api::error(405, api::code::METHOD_NOT_ALLOWED, "method not allowed",
-                "/api/v2/orders/{orderId}/trail takes GET");
+                std::string(API) + "/orders/{orderId}/trail takes GET");
             resp.headers.emplace_back("Allow", "GET");
             finish(ex, name, std::move(resp));
         }
@@ -422,7 +424,7 @@ void GatewayApi::handle(Ex ex)
         else
         {
             ApiResponse resp = api::error(405, api::code::METHOD_NOT_ALLOWED, "method not allowed",
-                "/api/v2/orders/{orderId} takes GET, PUT or DELETE");
+                std::string(API) + "/orders/{orderId} takes GET, PUT or DELETE");
             resp.headers.emplace_back("Allow", "GET, PUT, DELETE");
             finish(ex, name, std::move(resp));
         }

@@ -8,11 +8,16 @@ JVM jar) has goarch "all" and is published once, for every architecture.
 
 Subcommands (all refuse rather than guess; a refusal exits non-zero with the reason on stderr):
   stage      copy dist/<f> to <out>/files/<f>-<goos>-<goarch> and record its entry in <out>/entries/<goarch>.json;
-             an ELF file must be built for goarch and need no glibc newer than GLIBC_FLOOR; --describe keeps the
-             `oe-gateway --describe` line of this architecture's build as <out>/entries/<goarch>.describe.json
-  manifest   merge the staged entries into <pkg>/files/manifest.json with the build's identity and schema pin, and
-             the settings and features every architecture's build described (the same on each, or refused)
-  describe   check one `oe-gateway --describe` line (the form the manifest step takes)
+             an ELF file must be built for goarch and need no glibc newer than GLIBC_FLOOR; --describe <f>=<file>
+             keeps the `<f> --describe` line of this architecture's build of every staged file in
+             <out>/entries/<goarch>.describe.json (each staged file is a process and must describe itself)
+  manifest   merge the staged entries into <pkg>/files/manifest.json (contract 2): the build's identity, what its
+             processes provide and the settings they accept (from their --describe lines), the ranges it requires
+             (the built commit's interfaces.json, kept by stage, which must agree with every range the processes'
+             decoders describe), each the same on every architecture or refused, and the money schema sha256 when
+             it speaks money-wire
+  describe   run `<binary> --describe` for each <name>=<binary> and check the lines against interfaces.json, the way
+             the manifest step will (a pull request proves what the publish of its merge will write)
   verify     check a directory against its manifest.json: exactly the listed files, each sha256 and size
   sums       write SHA256SUMS for the artifact files of a package
   push       oras push a package directory as one OCI artifact (to a registry or a local OCI layout)
@@ -43,8 +48,19 @@ ARCHES = ("amd64", "arm64", "all")
 CHANNELS = ("edge", "release")
 VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.[1-9][0-9]*)?$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
-SETTING_RE = re.compile(r"^GATEWAY_[A-Z0-9_]+$")
-FEATURE_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+SETTING_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+CONTRACT = 2
+# Every interface name a manifest may carry (provides or requires). A name outside this list is refused: a typo would
+# otherwise publish a package that requires or provides something no other package names.
+INTERFACES = frozenset((
+    "money-wire", "order-wire", "me-journal", "order-journal", "cluster-auth", "core-behaviour", "match-behaviour",
+    "aeron-protocol", "config-status", "genesis-input", "genesis-activation", "bridge-cli", "engine-http",
+    "money-read-db", "market-history-db", "projection-db", "gateway-api",
+    # capabilities, provided at 1
+    "market-catalog", "reserved-position-limit", "nonzero-fill-quote", "ready-edge", "ready-edge-environment",
+    "market-sim-catalog", "funded-demo-balances", "manual-demo-balances",
+))
+MONEY_WIRE = "money-wire"
 
 # The engine hosts run Ubuntu 24.04 on amd64 and arm64. A staged ELF file must be built for the architecture it is
 # staged as, and must not need a glibc symbol version newer than the one that release ships.
@@ -146,29 +162,120 @@ def check_elf(path, goarch):
     return f"ELF {goarch}, needs {need}"
 
 
+def check_version(v, what):
+    if not isinstance(v, int) or isinstance(v, bool) or v < 1:
+        refuse(f"{what} must be a positive integer, got {v!r}")
+
+
+def check_interface(name, what):
+    if name not in INTERFACES:
+        refuse(f"{what}: unknown interface {name!r} (known: {', '.join(sorted(INTERFACES))})")
+
+
+def check_provides(p, what):
+    if not isinstance(p, dict):
+        refuse(f"{what}: provides must be an object of interface: version")
+    for name, v in p.items():
+        check_interface(name, what)
+        check_version(v, f"{what}: provides {name}")
+    return p
+
+
+def check_requires(r, what):
+    if not isinstance(r, dict):
+        refuse(f"{what}: requires must be an object of interface: [min, max]")
+    for name, rng in r.items():
+        check_interface(name, what)
+        if not isinstance(rng, list) or len(rng) != 2:
+            refuse(f"{what}: requires {name} must be [min, max], got {rng!r}")
+        check_version(rng[0], f"{what}: requires {name} min")
+        check_version(rng[1], f"{what}: requires {name} max")
+        if rng[0] > rng[1]:
+            refuse(f"{what}: requires {name} [{rng[0]}, {rng[1]}]: min is above max")
+    return r
+
+
+def parse_describe(text, what):
+    """One `<binary> --describe` line: {"settings": [keys, sorted, once each], "provides": {interface: version},
+    "requires": {interface: [min, max]}} (gateway/common/Describe.h). A malformed line is refused here."""
+    try:
+        d = json.loads(text)
+    except ValueError as e:
+        refuse(f"{what}: not a describe line: {e}")
+    if not isinstance(d, dict) or sorted(d) != ["provides", "requires", "settings"]:
+        refuse(f"{what}: must be exactly {{\"settings\": [...], \"provides\": {{...}}, \"requires\": {{...}}}}, got {d!r}")
+    s = d["settings"]
+    if not isinstance(s, list) or not s or not all(isinstance(k, str) and SETTING_RE.match(k) for k in s):
+        refuse(f"{what}: settings must be a non-empty list of environment keys")
+    if s != sorted(set(s)):
+        refuse(f"{what}: settings must be sorted, each key once")
+    check_provides(d["provides"], what)
+    check_requires(d["requires"], what)
+    return {"settings": s, "provides": d["provides"], "requires": d["requires"]}
+
+
 def read_describe(path):
-    """One `oe-gateway --describe` line: {"settings": [GATEWAY_ keys, sorted, once each], "features": [names]}.
-    The console refuses a gateway build whose list lacks a key it renders, so a malformed list is refused here."""
+    try:
+        with open(path) as f:
+            return parse_describe(f.read(), path)
+    except OSError as e:
+        refuse(f"{path}: {e}")
+
+
+def read_interfaces(path):
+    """interfaces.json: {"requires": {interface: [min, max]}}, the ranges the package publishes."""
     try:
         with open(path) as f:
             d = json.load(f)
     except (OSError, ValueError) as e:
-        refuse(f"{path}: not a describe line: {e}")
-    if not isinstance(d, dict) or sorted(d) != ["features", "settings"]:
-        refuse(f"{path}: must be exactly {{\"settings\": [...], \"features\": [...]}}, got {d!r}")
-    s, f = d["settings"], d["features"]
-    if not isinstance(s, list) or not s or not all(isinstance(k, str) and SETTING_RE.match(k) for k in s):
-        refuse(f"{path}: settings must be a non-empty list of GATEWAY_ keys")
-    if s != sorted(set(s)):
-        refuse(f"{path}: settings must be sorted, each key once")
-    if not isinstance(f, list) or not all(isinstance(k, str) and FEATURE_RE.match(k) for k in f) or f != sorted(set(f)):
-        refuse(f"{path}: features must be a sorted list of lower-case names, each once")
-    return {"settings": s, "features": f}
+        refuse(f"{path}: {e}")
+    if not isinstance(d, dict) or sorted(d) != ["requires"]:
+        refuse(f"{path}: must be exactly {{\"requires\": {{...}}}}")
+    return check_requires(d["requires"], path)
+
+
+def combine(described, interfaces):
+    """What the package's processes describe, against interfaces.json: (provides, requires, settings, unchecked).
+    A name two processes provide at different versions, or require with different ranges, is refused; every range a
+    process's decoder describes must be interfaces.json's range for that name. interfaces.json may name a range no
+    process describes (an interface this package's code holds no constant for): it is published as written and
+    returned in `unchecked`."""
+    provides, code_requires, settings = {}, {}, set()
+    for name in sorted(described):
+        d = described[name]
+        settings.update(d["settings"])
+        for i, v in d["provides"].items():
+            if provides.setdefault(i, v) != v:
+                refuse(f"{name} provides {i} {v}, another process of the package provides it at {provides[i]}")
+        for i, rng in d["requires"].items():
+            if code_requires.setdefault(i, rng) != rng:
+                refuse(f"{name} requires {i} {rng}, another process of the package requires {code_requires[i]}")
+            want = interfaces.get(i)
+            if want is None:
+                refuse(f"{name} reads {i} {rng} (its decoder's range in code); interfaces.json does not name {i}")
+            if want != rng:
+                refuse(f"interfaces.json requires {i} {want}; {name}'s decoder accepts {rng} (the range in code)")
+    unchecked = sorted(set(interfaces) - set(code_requires))
+    return dict(sorted(provides.items())), dict(sorted(interfaces.items())), sorted(settings), unchecked
 
 
 def cmd_describe(a):
-    d = read_describe(a.file)
-    print(f"{len(d['settings'])} settings, features {d['features']}")
+    interfaces = read_interfaces(a.interfaces)
+    described = {}
+    for pair in a.binaries:
+        name, _, binary = pair.partition("=")
+        if not NAME_RE.match(name) or not binary or name in described:
+            refuse(f"{pair!r} is not <name>=<binary>, each name once")
+        r = subprocess.run([binary, "--describe"], env={}, capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            refuse(f"{binary} --describe exited {r.returncode}: {r.stderr.strip()}")
+        described[name] = parse_describe(r.stdout, f"{name} --describe")
+    provides, requires, settings, unchecked = combine(described, interfaces)
+    print(f"provides {json.dumps(provides)}")
+    print(f"requires {json.dumps(requires)}")
+    print(f"{len(settings)} settings")
+    if unchecked:
+        print(f"taken from interfaces.json as written (no decoder constant in this package): {', '.join(unchecked)}")
 
 
 def cmd_stage(a):
@@ -187,6 +294,18 @@ def cmd_stage(a):
     unknown = set(reported) - set(files)
     if unknown:
         refuse(f"reportedSha given for files not staged: {sorted(unknown)}")
+    described = {}
+    for pair in a.describe or []:
+        name, _, path = pair.partition("=")
+        if name not in files or name in described:
+            refuse(f"--describe {pair!r}: each staged file once, as <file>=<describe line>")
+        described[name] = read_describe(path)
+    if sorted(described) != sorted(files):
+        refuse(f"files {sorted(set(files) - set(described))} carry no describe line (--describe <file>=<line>): every "
+               "process of the package says what it accepts, provides and requires")
+    # the ranges the built commit publishes; checked against its processes' decoders here, and again at the manifest
+    interfaces = read_interfaces(a.interfaces)
+    combine(described, interfaces)
     os.makedirs(os.path.join(a.out, "files"), exist_ok=True)
     os.makedirs(os.path.join(a.out, "entries"), exist_ok=True)
     entries_path = os.path.join(a.out, "entries", f"{a.goarch}.json")
@@ -211,10 +330,12 @@ def cmd_stage(a):
     with open(entries_path, "w") as out:
         json.dump(entries, out, indent=2)
         out.write("\n")
-    if a.describe:
-        with open(os.path.join(a.out, "entries", f"{a.goarch}.describe.json"), "w") as out:
-            json.dump(read_describe(a.describe), out, indent=2)
-            out.write("\n")
+    with open(os.path.join(a.out, "entries", f"{a.goarch}.describe.json"), "w") as out:
+        json.dump(described, out, indent=2, sort_keys=True)
+        out.write("\n")
+    with open(os.path.join(a.out, "entries", f"{a.goarch}.interfaces.json"), "w") as out:
+        json.dump({"requires": interfaces}, out, indent=2, sort_keys=True)
+        out.write("\n")
     print(f"staged {len(entries)} files for {a.goos}/{a.goarch}")
 
 
@@ -238,7 +359,8 @@ def cmd_manifest(a):
 
     entries_dir = os.path.join(a.pkg, "entries")
     files_dir = os.path.join(a.pkg, "files")
-    found = sorted(f[:-5] for f in os.listdir(entries_dir) if f.endswith(".json") and not f.endswith(".describe.json"))
+    found = sorted(f[:-5] for f in os.listdir(entries_dir)
+                   if f.endswith(".json") and not f.endswith((".describe.json", ".interfaces.json")))
     want = sorted(a.arch)
     if found != want:
         refuse(f"staged architectures {found} are not the required {want}")
@@ -250,7 +372,29 @@ def cmd_manifest(a):
     if len(set(names)) != len(names) or MANIFEST in names:
         refuse("artifact names collide")
 
+    # What the build's processes describe, and the interfaces.json of the built commit, from every architecture's
+    # build: the same, or refused.
+    described = interfaces = None
+    for arch in want:
+        path = os.path.join(entries_dir, f"{arch}.describe.json")
+        if not os.path.exists(path):
+            refuse(f"the {arch} package carries no describe lines (stage --describe)")
+        with open(path) as f:
+            d = {name: parse_describe(json.dumps(line), f"{path} {name}") for name, line in json.load(f).items()}
+        if described is not None and d != described:
+            refuse(f"the {arch} build describes other settings or interfaces than {want[0]}")
+        described = d
+        i = read_interfaces(os.path.join(entries_dir, f"{arch}.interfaces.json"))
+        if interfaces is not None and i != interfaces:
+            refuse(f"the {arch} build carries another interfaces.json than {want[0]}")
+        interfaces = i
+    staged = sorted({e["name"][:-len(f"-linux-{e['goarch']}")] for e in artifacts})
+    if sorted(described) != staged:
+        refuse(f"described processes {sorted(described)} are not the staged files {staged}")
+    provides, requires, settings, unchecked = combine(described, interfaces)
+
     m = {
+        "contract": CONTRACT,
         "repo": a.repo,
         "sha": a.sha,
         "shortSha": a.short_sha,
@@ -260,40 +404,29 @@ def cmd_manifest(a):
         "version": a.version,
         "builtAt": a.built_at,
         "runId": a.run_id,
+        "provides": provides,
+        "requires": requires,
     }
-    if a.no_money_schema:
-        if a.money_version is not None or a.money_sha256:
-            refuse("--no-money-schema with a money schema pin")
-    else:
-        if a.money_version is None or a.money_version < 1:
-            refuse("--money-version must be a positive integer")
+    if MONEY_WIRE in provides or MONEY_WIRE in requires:
         if not re.match(r"^[0-9a-f]{64}$", a.money_sha256 or ""):
-            refuse(f"--money-sha256 must be 64 hex, got {a.money_sha256!r}")
-        m["moneySchemaVersion"] = a.money_version
+            refuse(f"the package speaks {MONEY_WIRE}: --money-sha256 must be the 64-hex sha256 of the money schema it "
+                   f"was built with, got {a.money_sha256!r}")
         m["moneySchemaSha256"] = a.money_sha256
-    # What the build accepts (oe-gateway --describe), from every architecture's build: the same list, or refused.
-    described = None
-    for arch in want:
-        path = os.path.join(entries_dir, f"{arch}.describe.json")
-        if not os.path.exists(path):
-            refuse(f"the {arch} package carries no describe line (stage --describe): the console refuses a gateway "
-                   "build that does not say which settings it accepts")
-        d = read_describe(path)
-        if described is not None and d != described:
-            refuse(f"the {arch} build describes other settings or features than {want[0]}")
-        described = d
-    m["settings"] = described["settings"]
-    m["features"] = described["features"]
+    elif a.money_sha256:
+        refuse(f"--money-sha256 given, but the package neither provides nor requires {MONEY_WIRE}")
+    m["settings"] = settings
     # A dispatch may build an older commit. Only the native --describe lines above declare support.
-    if "market-catalog-v1" in described["features"]:
-        if a.repo != "gateway" or a.no_money_schema:
-            refuse("market-catalog-v1 requires a gateway package with a money schema")
+    if "market-catalog" in provides:
+        if a.repo != "gateway" or MONEY_WIRE not in requires:
+            refuse(f"market-catalog requires a gateway package that requires {MONEY_WIRE}")
         for arch in want:
-            for binary in ("oe-gateway", "oe-stream", "oe-projector", "oe-marketdata"):
+            for binary in staged:
                 name = f"{binary}-linux-{arch}"
                 if not any(e["name"] == name and e["goarch"] == arch and e.get("reportedSha") == a.sha
                            for e in artifacts):
                     refuse(f"{name} must report the catalog build sha {a.sha}")
+    if unchecked:
+        print(f"taken from interfaces.json as written (no decoder constant in this package): {', '.join(unchecked)}")
     m["artifacts"] = artifacts
 
     path = os.path.join(files_dir, MANIFEST)
@@ -310,6 +443,8 @@ def verify_dir(d, sums=None):
     """Exactly the files the manifest lists plus manifest.json, each with its sha256 and size."""
     with open(os.path.join(d, MANIFEST)) as f:
         m = json.load(f)
+    if m.get("contract") != CONTRACT:
+        refuse(f"manifest contract {m.get('contract')!r}; this is contract {CONTRACT}")
     check_sha(m.get("sha"), "manifest sha")
     listed = {e["name"]: e for e in m["artifacts"]}
     if len(listed) != len(m["artifacts"]):
@@ -436,11 +571,14 @@ def main():
     s.add_argument("--goos", default="linux")
     s.add_argument("--goarch", required=True)
     s.add_argument("--reported", action="append", metavar="FILE=SHA")
-    s.add_argument("--describe", help="the `oe-gateway --describe` line of this build")
+    s.add_argument("--describe", action="append", metavar="FILE=LINE",
+                   help="the `<file> --describe` line of this build of a staged file (repeat for each)")
+    s.add_argument("--interfaces", required=True, help="the built commit's interfaces.json (the ranges it requires)")
     s.set_defaults(fn=cmd_stage)
 
     s = sub.add_parser("describe")
-    s.add_argument("file")
+    s.add_argument("--interfaces", required=True, help="the repository's interfaces.json")
+    s.add_argument("binaries", nargs="+", metavar="NAME=BINARY")
     s.set_defaults(fn=cmd_describe)
 
     s = sub.add_parser("manifest")
@@ -455,9 +593,7 @@ def main():
     s.add_argument("--version", default="")
     s.add_argument("--built-at", required=True)
     s.add_argument("--run-id", required=True)
-    s.add_argument("--money-version", type=int)
-    s.add_argument("--money-sha256")
-    s.add_argument("--no-money-schema", action="store_true")
+    s.add_argument("--money-sha256", help="the money schema's sha256 (a package that speaks money-wire)")
     s.set_defaults(fn=cmd_manifest)
 
     s = sub.add_parser("verify")

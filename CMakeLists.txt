@@ -155,6 +155,7 @@ add_library(gw_common STATIC
     common/src/AuthMaterial.cpp
     common/src/Authenticator.cpp
     common/src/Crypto.cpp
+    common/src/Describe.cpp
     common/src/DutyBridge.cpp
     common/src/Environment.cpp
     common/src/EventFollower.cpp

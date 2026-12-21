@@ -3,6 +3,7 @@
 // rendering (a standby reads not ready and says so).
 #include <unistd.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <fstream>
@@ -13,6 +14,8 @@
 
 #include "Check.h"
 #include "gateway/common/Admin.h"
+#include "JournalRecord.h"
+#include "ProjectionStore.h"
 #include "ProjectorApp.h"
 #include "ProjectorSettings.h"
 
@@ -90,6 +93,52 @@ const SettingRecord *recordOf(const std::vector<SettingRecord> &records, const s
     return nullptr;
 }
 
+// `--describe` (gateway/common/Describe.h): the list is exactly the keys the settings pass reads, whatever the
+// environment, each accepted when set; the interfaces are the code's constants.
+template<typename Parse>
+void checkSettingsList(const std::vector<std::string> &keys, const std::vector<std::map<std::string, std::string>> &envs,
+    Parse parse)
+{
+    CHECK(!keys.empty() && std::is_sorted(keys.begin(), keys.end()) && std::adjacent_find(keys.begin(), keys.end()) == keys.end());
+    for (const auto &env : envs)
+    {
+        const auto p = parse(env);
+        std::string got;
+        for (const std::string &k : p.known)
+        {
+            got += " " + k;
+        }
+        CHECK_MSG(p.known == keys, "the keys read depend on the environment:" + got);
+    }
+    std::map<std::string, std::string> all;
+    for (const std::string &k : keys)
+    {
+        all[k] = "x";
+    }
+    for (const std::string &e : parse(all).errors)
+    {
+        CHECK_MSG(std::string::npos == e.find("is not a setting of this process"), e);
+    }
+}
+
+}
+
+TEST(projector_describe_lists_its_settings_and_interfaces)
+{
+    const Description d = projectorDescription();
+    CHECK(std::find(d.settings.begin(), d.settings.end(), "HISTORY_PROJECTOR_PG_URL") != d.settings.end());
+    CHECK(std::find(d.settings.begin(), d.settings.end(), "AERON_DIR") != d.settings.end());
+    auto embedded = projectorEnv();
+    embedded["HISTORY_PROJECTOR_DRIVER_MODE"] = "embedded";
+    embedded["HISTORY_PROJECTOR_DRIVER_DIR"] = "/run/oe";
+    embedded.erase("AERON_DIR");
+    checkSettingsList(d.settings, { projectorEnv(), embedded },
+        [](const auto &env) { return parseProjectorSettings(MapEnvironment(env), probe()); });
+    const std::string json = projectorDescribeJson();
+    const std::string v = std::to_string(projector::RECORD_SCHEMA_VERSION);
+    CHECK_MSG(std::string::npos != json.find("],\"provides\":{\"projection-db\":" +
+        std::to_string(projector::PROJECTION_SCHEMA_VERSION) + "},\"requires\":{\"order-journal\":[" + v + "," + v + "]}}"), json);
+    CHECK(1 == projector::PROJECTION_SCHEMA_VERSION && 2 == projector::RECORD_SCHEMA_VERSION);
 }
 
 TEST(projector_settings_accepted_with_defaults)

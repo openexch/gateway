@@ -51,7 +51,6 @@ jobs:
       arches: ${{ steps.r.outputs.arches }}
       release: ${{ steps.r.outputs.release }}
       built_at: ${{ steps.r.outputs.built_at }}
-      money_version: ${{ steps.r.outputs.money_version }}
       money_sha256: ${{ steps.r.outputs.money_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -121,7 +120,6 @@ jobs:
             echo "arches=${ARCHES}"
             echo "release=${RELEASE}"
             echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "money_version=${MONEY_VERSION}"
             echo "money_sha256=${MONEY_SHA256}"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -375,12 +373,17 @@ jobs:
             [ "${R}" = "${SOURCE_SHA}" ] || { echo "::error::$f reports '${R}', not ${SOURCE_SHA}"; exit 1; }
             REPORTED+=(--reported "$f=$R")
           done
-          # What this build accepts, for the manifest: the console refuses a gateway build whose list lacks a key it
-          # renders (an older commit built by a dispatch has no --describe, and is refused here)
-          env -i dist/oe-gateway --describe > "${RUNNER_TEMP}/describe.json" \
-            || { echo "::error::oe-gateway --describe failed: this commit cannot say which settings it accepts"; exit 1; }
+          # What each process of this build accepts, provides and requires, for the manifest, with the built commit's
+          # interfaces.json (the ranges it publishes; stage refuses one that differs from a decoder's range in code).
+          # An older commit built by a dispatch whose binaries cannot describe themselves is refused here.
+          DESCRIBED=()
+          for f in ${BINARIES}; do
+            env -i "dist/$f" --describe > "${RUNNER_TEMP}/$f.describe.json" \
+              || { echo "::error::$f --describe failed: this commit cannot say what it accepts, provides and requires"; exit 1; }
+            DESCRIBED+=(--describe "$f=${RUNNER_TEMP}/$f.describe.json")
+          done
           python3 -I .ci/.github/scripts/package.py stage --dist dist --out package --files "${BINARIES}" \
-            --goarch "${ARCH}" "${REPORTED[@]}" --describe "${RUNNER_TEMP}/describe.json"
+            --goarch "${ARCH}" "${REPORTED[@]}" "${DESCRIBED[@]}" --interfaces interfaces.json
 
       - name: Hand the package to the publishing jobs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -426,7 +429,6 @@ jobs:
           CHANNEL: ${{ needs.resolve.outputs.channel }}
           VERSION: ${{ needs.resolve.outputs.version }}
           BUILT_AT: ${{ needs.resolve.outputs.built_at }}
-          MONEY_VERSION: ${{ needs.resolve.outputs.money_version }}
           MONEY_SHA256: ${{ needs.resolve.outputs.money_sha256 }}
         run: |
           set -euo pipefail
@@ -435,7 +437,7 @@ jobs:
           python3 -I .github/scripts/package.py manifest --pkg pkg "${ARCH_ARGS[@]}" \
             --repo "${COMPONENT}" --sha "${SOURCE_SHA}" --short-sha "${SHORT_SHA}" --ref "${REF}" --tag "${TAG}" \
             --channel "${CHANNEL}" --version "${VERSION}" --built-at "${BUILT_AT}" --run-id "${GITHUB_RUN_ID}" \
-            --money-version "${MONEY_VERSION}" --money-sha256 "${MONEY_SHA256}"
+            --money-sha256 "${MONEY_SHA256}"
           python3 -I .github/scripts/package.py sums pkg/files --out SHA256SUMS
 
       - name: Round-trip through a local OCI layout

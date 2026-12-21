@@ -1,4 +1,6 @@
 #include "ProjectorSettings.h"
+#include "JournalRecord.h"
+#include "ProjectionStore.h"
 
 #include <cerrno>
 #include <cstring>
@@ -309,7 +311,24 @@ ParseResult<ProjectorSettings> parseProjectorSettings(const Environment &env, co
     r.refuseUnknown({ X });
     out.errors = r.errors();
     out.records = r.records();
+    out.known = r.known();
     return out;
+}
+
+Description projectorDescription()
+{
+    Description d;
+    // an empty environment: every read runs and no file or directory is opened
+    d.settings = parseProjectorSettings(MapEnvironment()).known;
+    d.provides.push_back({ "projection-db", projector::PROJECTION_SCHEMA_VERSION });
+    // the record decoder takes the core order journal at exactly this schema version (JournalRecord.cpp)
+    d.required.push_back({ "order-journal", projector::RECORD_SCHEMA_VERSION, projector::RECORD_SCHEMA_VERSION });
+    return d;
+}
+
+std::string projectorDescribeJson()
+{
+    return describeJson(projectorDescription());
 }
 
 }}

@@ -2,10 +2,11 @@
 #include "gateway/common/Version.h"
 
 #include "MarketDataApp.h"
+#include "MarketDataSettings.h"
 
 int main(int argc, char **argv)
 {
-    if (const int code = openexchange::gateway::commandLine(argc, argv, "oe-marketdata"); code >= 0)
+    if (const int code = openexchange::gateway::commandLine(argc, argv, "oe-marketdata", &openexchange::gateway::marketdata::marketDataDescribeJson); code >= 0)
     {
         return code;
     }

@@ -20,12 +20,15 @@
 #include <boost/json.hpp>
 
 #include "Check.h"
+#include "cluster_tools/adapters/sbe/ForwarderCodec.h"
+#include "cluster_tools/archive/FramePeek.h"
 #include "gateway/common/Admin.h"
 #include "gateway/common/Readiness.h"
 
 #include "BookCore.h"
 #include "JournalSources.h"
 #include "MarketDataSettings.h"
+#include "MarketHistory.h"
 #include "MdLiveRig.h"
 
 // the engines' golden corpus of the verified cluster-tools tree (GoldenMatch.java)
@@ -79,6 +82,34 @@ std::map<std::string, std::string> mdEnv()
 ParseResult<MarketDataSettings> md(const std::map<std::string, std::string> &env)
 {
     return parseMarketDataSettings(MapEnvironment(env), probe());
+}
+
+// `--describe` (gateway/common/Describe.h): the list is exactly the keys the settings pass reads, whatever the
+// environment, each accepted when set; the interfaces are the code's constants.
+template<typename Parse>
+void checkSettingsList(const std::vector<std::string> &keys, const std::vector<std::map<std::string, std::string>> &envs,
+    Parse parse)
+{
+    CHECK(!keys.empty() && std::is_sorted(keys.begin(), keys.end()) && std::adjacent_find(keys.begin(), keys.end()) == keys.end());
+    for (const auto &env : envs)
+    {
+        const auto p = parse(env);
+        std::string got;
+        for (const std::string &k : p.known)
+        {
+            got += " " + k;
+        }
+        CHECK_MSG(p.known == keys, "the keys read depend on the environment:" + got);
+    }
+    std::map<std::string, std::string> all;
+    for (const std::string &k : keys)
+    {
+        all[k] = "x";
+    }
+    for (const std::string &e : parse(all).errors)
+    {
+        CHECK_MSG(std::string::npos == e.find("is not a setting of this process"), e);
+    }
 }
 
 bool hasLine(const std::vector<std::string> &errors, const std::string &prefix)
@@ -372,6 +403,26 @@ std::vector<Captured> sampleFrames()
 }
 
 // ---------------------------------------------------------------- settings
+
+TEST(md_describe_lists_its_settings_and_interfaces)
+{
+    const Description d = marketDataDescription();
+    CHECK(std::find(d.settings.begin(), d.settings.end(), "MD_PG_URL") != d.settings.end());
+    CHECK(std::find(d.settings.begin(), d.settings.end(), "ME_AUTH_CREDENTIAL") != d.settings.end());
+    auto external = mdEnv();
+    external["MD_DRIVER_MODE"] = "external";
+    external["AERON_DIR"] = "/dev/shm/aeron-host";
+    external.erase("MD_DRIVER_DIR");
+    checkSettingsList(d.settings, { mdEnv(), external }, [](const auto &env) { return md(env); });
+    const std::string json = marketDataDescribeJson();
+    const std::string j = std::to_string(cluster_tools::archive::JOURNAL_SCHEMA_VERSION);
+    const std::string o = std::to_string(cluster_tools::sbe_adapter::forwarder_codec::MATCH_VERSION);
+    CHECK_MSG(std::string::npos != json.find("],\"provides\":{\"market-history-db\":" +
+        std::to_string(MARKET_HISTORY_SCHEMA_VERSION) + "},\"requires\":{\"me-journal\":[" + j + "," + j +
+        "],\"order-wire\":[" + o + "," + o + "]}}"), json);
+    CHECK(1 == MARKET_HISTORY_SCHEMA_VERSION && 2 == cluster_tools::archive::JOURNAL_SCHEMA_VERSION &&
+        13 == cluster_tools::sbe_adapter::forwarder_codec::MATCH_VERSION);
+}
 
 TEST(md_settings_defaults)
 {
