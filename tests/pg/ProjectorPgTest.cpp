@@ -275,7 +275,6 @@ struct Rig
         }
         generation = r.reset->generation;
         state = r.reset->state;
-        orphans = r.reset->replays;
         memo = r.reset->memo;
         return true;
     }
@@ -382,7 +381,6 @@ struct Rig
     HistoryWork work;
     std::uint64_t generation = 0;
     ProjectionState state;
-    std::vector<ReplayRow> orphans;
     std::vector<MemoRow> memo;
     std::string lastError;
     int batches = 0;

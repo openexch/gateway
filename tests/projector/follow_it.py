@@ -26,12 +26,9 @@ Cases (one per run, each starts its own cluster):
                is oe-projector-nc-pin-recording: the first recording read is the only one ever read (no successor, no
                other source's recording), so after the restart applied_seq stays where it was
   replays      the counters of /health follow the real attach and detach (replaysOpen, sessionOpen; a standby holds
-               neither); the member's own replay count (core_archive_replays_active) goes back to its baseline at once
-               after SIGTERM, and the clean stop leaves no replay row; after SIGKILL the copy that follows (a restart, then a standby taking over) reads other
-               members only, so the killed copy's member counts its orphan alone: it is back at its baseline inside the
-               stop bound (below the archive's own client liveness timeout), the archive having answered the
-               stopReplay of the recorded session (stopRequestsAnswered); a second projector replaying the same member
-               throughout keeps its replay (untouched)
+               neither). A clean stop leaves no replay row. After SIGKILL, check the source's replay count
+               before restarting, during restart on other members and on standby takeover. A second reader
+               keeps its replay throughout. Each new generation must forget the old local inventory.
   epoch        an empty database and no genesis recorded in the cluster: nothing written, the epoch stays NULL; the
                genesis recorded: the cluster's genesisId becomes the epoch; a database of another genesis:
                EPOCH_MISMATCH, nothing written
@@ -103,9 +100,10 @@ NODE_ENDPOINT_OFFSET = 6
 JOURNAL_MTU = 1408            # the recorded IPC publication's MTU (the members' driver default)
 CATCHUP_BOUND_S = 60          # applied_seq reaches the core's head after each fault
 ORPHAN_BOUND_S = 30           # every member's replay count back at its baseline at the end of the replays case
-STOP_BOUND_S = 8              # a killed writer's recorded replay is stopped by the copy that follows inside this (below
-                              # the archive's own client liveness timeout, 10 s, after which it may end it by itself)
-LINGER_BOUND_S = 10           # a stopped replay's publication leaves the member's driver after its linger
+# External driver client timeout (10 s), receiver loss (up to 5 s), publication linger (5 s)
+# and polling margin. These bounds apply to the member metric, independently of writer catch-up.
+RECLAIM_BOUND_S = {"embedded": 15, "external": 25}
+LINGER_BOUND_S = 15           # receiver loss, publication linger and polling margin after clean detach
 LEASE_MS = 3000
 MARK_FILE_STALE_S = 12        # a killed member's archive mark file reads alive for 10 s
 POLL_MS = 300
@@ -710,7 +708,7 @@ def case_replays(args, cluster, pg, orders):
     check(fb.get("replaysOpen") == 0 and fb.get("sessionOpen") is False, "standby: no replay and no session",
           json.dumps(fb))
     b.stop()
-    # graceful: SIGTERM ends the replay at once, and the clean stop forgets its row before the lease goes
+    # SIGTERM closes the subscription and forgets its row before the lease goes
     a.stop()
     t0 = time.monotonic()
     rows = pg.sql("pj_replays", "SELECT count(*) FROM oe_projection_replay")
@@ -732,39 +730,38 @@ def case_replays(args, cluster, pg, orders):
     base = dict(baseline)
     base[shared] += 1  # the second reader's replay is part of that member's baseline from here on
 
-    def orphan_stopped(member, follower, t0, tag):
-        """The killed writer's replay on `member` is the only one besides the baseline: the copy that follows reads
-        other members, so the member is back at its baseline only when that replay was stopped."""
-        stayed = []
-        back = wait_for(lambda: cluster.replays_active(member) == base[member], STOP_BOUND_S, 0.1)
+    def reclaimed(member, t0, tag):
+        bound = RECLAIM_BOUND_S[args.mode]
+        back = wait_for(lambda: cluster.replays_active(member) == base[member],
+                        max(0, t0 + bound - time.monotonic()), 0.1)
         took = time.monotonic() - t0
-        counts = follower.follow().get("counts", {})
-        if not back:
-            stayed.append(cluster.replays_active(member))
-            check(False, f"{tag}: replay left open on the source (member {member} counts {stayed[-1]}, baseline "
-                         f"{base[member]}, {took:.1f} s after the kill)", json.dumps(counts))
-            return False
-        if counts.get("stopRequestsAnswered", 0) < 1:
-            # the archive can end the replay before the copy asks (below), so the count back at its baseline does not
-            # mean the copy has asked yet: its answer is awaited for the rest of the same bound, counted from the kill
-            wait_for(lambda: follower.follow().get("counts", {}).get("stopRequestsAnswered", 0) >= 1,
-                     max(0.0, STOP_BOUND_S - (time.monotonic() - t0)), 0.1)
-            took = time.monotonic() - t0
-            counts = follower.follow().get("counts", {})
-        if counts.get("stopRequestsAnswered", 0) < 1:
-            # with an embedded driver the killed copy's replay loses its receiver and the archive ends it by itself
-            # within seconds, so the member's count alone does not show that the copy asked; the archive's answer to
-            # its stopReplay does (an answer is not proof of a stop: the archive answers OK for a session it does not
-            # know; the count back at its baseline inside the bound, in external mode, is that proof)
-            check(False, f"{tag}: replay left open on the source: no stopReplay sent and answered {took:.1f} s after "
-                         f"the kill (member {member} back at its baseline by the archive's own timeout)",
-                  json.dumps(counts))
-            return False
-        return check(True, f"{tag}: the recorded replay's stopReplay answered, member {member} back at its baseline "
-                           f"{took:.1f} s after the kill (stop requests answered {counts.get('stopRequestsAnswered')}, "
-                           f"unknown {counts.get('orphanUnknown')})")
+        check(back and took <= bound + 0.5,
+              f"{tag}: member {member} reclaimed the replay within {bound}s ({took:.1f}s)",
+              f"active {cluster.replays_active(member)}, baseline {base[member]}")
 
-    # SIGKILL then a restart reading the other members only: the recorded replay is stopped by its session id
+    def current_inventory(writer, tag):
+        # The successor only reads other members, so the previous row cannot match its source.
+        snapshot, rows = {}, []
+
+        def recorded():
+            nonlocal snapshot, rows
+            snapshot = writer.follow()
+            if snapshot.get("replaysOpen") != 1 or not snapshot.get("endpoint"):
+                return False
+            rows = pg.sql("pj_replays", "SELECT source FROM oe_projection_replay ORDER BY source").splitlines()
+            return snapshot["endpoint"] in rows
+
+        if not check(wait_for(recorded, 20), f"{tag}: current writer recorded its replay", repr(rows)):
+            return
+        if len(rows) != 1:
+            check(False, f"{tag}: stale replay row after writer change", repr(rows))
+        else:
+            check(True, f"{tag}: only the current writer's replay is recorded")
+        counts = snapshot.get("counts", {})
+        check("stopRequestsAnswered" not in counts and "orphanUnknown" not in counts,
+              f"{tag}: no fabricated stop counters")
+
+    # First crash with no replacement. Then restart immediately on a different member.
     a.start()
     for n in (1, 2):
         acked, want = created(a, orders, 5)
@@ -779,10 +776,14 @@ def case_replays(args, cluster, pg, orders):
               str(cluster.replays_active(m) if m is not None else None))
         t0 = time.monotonic()
         a.stop(signal.SIGKILL)
+        if n == 1:
+            reclaimed(m, t0, "no successor")
         a = Projector(args, cluster, url, 3, f"a{n}", archives=[i for i in range(3) if i != m]).start()
-        orphan_stopped(m, a, t0, f"kill {n}")
+        if n == 2:
+            reclaimed(m, t0, "immediate restart")
         ok, took, f = caught_up(a)
         check(ok, f"kill {n}: caught up again on another member", json.dumps(f))
+        current_inventory(a, f"kill {n}")
     # SIGKILL with a standby taking over: the standby reads the other members only
     check(wait_for(lambda: a.follow().get("replaysOpen") == 1, 20), "the writer holds a replay before its kill",
           json.dumps(a.follow()))
@@ -796,10 +797,11 @@ def case_replays(args, cluster, pg, orders):
     took_over = wait_for(lambda: (b.health() or {}).get("projector", {}).get("role") == "writer",
                          2 * LEASE_MS / 1000 + POLL_MS / 1000 + 5)
     check(took_over, f"the standby takes the lease ({time.monotonic() - t0:.1f} s)")
-    orphan_stopped(m, b, time.monotonic(), "takeover")
+    reclaimed(m, t0, "takeover")
     ok, took, f = caught_up(b)
     check(ok and wait_for(lambda: b.follow().get("replaysOpen") == 1, 20), "the new writer follows",
           json.dumps(b.follow()))
+    current_inventory(b, "takeover")
     # the second reader was never touched: one replay throughout, still following
     acked, want = created(b, orders, 5)
     ok, took, fr = caught_up(r, at_least=want)

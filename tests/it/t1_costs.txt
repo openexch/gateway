@@ -40,8 +40,8 @@ it.projector.nc_no_epoch_check.embedded 51
 it.projector.nc_no_epoch_check.external 50
 it.projector.nc_no_mtu_check.embedded 70
 it.projector.nc_no_mtu_check.external 71
-it.projector.nc_no_stop_replay.embedded 38
-it.projector.nc_no_stop_replay.external 40
+it.projector.nc_keep_replay_rows.embedded 38
+it.projector.nc_keep_replay_rows.external 40
 it.projector.nc_pin_recording.embedded 112
 it.projector.nc_pin_recording.external 112
 it.projector.nc_read_the_leader.embedded 51

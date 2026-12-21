@@ -56,7 +56,7 @@ struct Item
         APPLY,         // the next record: written with its rows
         COMPARE,       // a record at or below the cursor: compared with the stored bytes of its sequence
         REPLAY_STARTED,// record the replay before any record of it is applied
-        REPLAY_ENDED,  // the replay was stopped (or found gone): forget it
+        REPLAY_ENDED,  // the local subscription ended
         EPOCH,         // the cluster's genesis for an empty database
         HALT,          // the halt state changed (written to the state row)
         BEAT           // an answered head probe whose head the cursor has reached: the beat rule (ProjectionStore.h)
@@ -80,7 +80,6 @@ struct Reset
     std::uint64_t generation = 0;
     ProjectionState state;
     std::vector<MemoRow> memo;
-    std::vector<ReplayRow> replays; // replays a previous writer (or this one before a restart) left recorded
 };
 
 struct Conflict

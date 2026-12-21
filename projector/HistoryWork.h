@@ -50,7 +50,6 @@ namespace openexchange { namespace gateway { namespace projector {
 // The statements (one PgConn, inside the caller's transaction).
 namespace store {
 bool loadMemo(PgConn &conn, std::int64_t timeoutMs, std::vector<MemoRow> &out, std::string &error);
-bool loadReplays(PgConn &conn, std::int64_t timeoutMs, std::vector<ReplayRow> &out, std::string &error);
 bool insertReplay(PgConn &conn, std::int64_t timeoutMs, const ReplayRow &row, std::string &error);
 bool deleteReplay(PgConn &conn, std::int64_t timeoutMs, const ReplayRow &row, std::string &error);
 bool storedPayloads(PgConn &conn, std::int64_t timeoutMs, const std::vector<std::int64_t> &seqs,
@@ -128,13 +127,12 @@ private:
     WriterStats &m_stats;
 
     bool m_loaded = false;   // a generation was handed to pj-duty
-    bool m_needLoad = false; // the next transaction reads the memo and replay rows and starts a generation
+    bool m_needLoad = false; // the next transaction loads the memo, clears old replay rows and starts a generation
     ProjectionState m_state; // as committed
     std::vector<Item> m_batch;
     std::int64_t m_batchStartNs = 0;
     std::int64_t m_batchLastSeq = 0; // the last APPLY of m_batch (0: none)
     std::vector<MemoRow> m_loadMemo;
-    std::vector<ReplayRow> m_loadReplays;
     Outcome m_outcome; // of the transaction being written
 };
 

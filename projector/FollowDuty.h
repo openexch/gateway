@@ -22,15 +22,14 @@
 // and the core's head, RequestOrderEvents maxEvents = 0 every HISTORY_PROJECTOR_HEAD_PROBE_MS), the journal sources
 // (one ChainFollower of the cluster-tools archive follow library per configured archive, one attached at a time) and
 // the frame sink that turns records into the writer's items (FollowExchange). A standby holds none of them: the
-// replays are stopped and the session closed when the lease is lost, and /health counts them from the real attach and
+// replay subscriptions and session are closed when the lease is lost, and /health counts them from the real attach and
 // detach (replaysOpen, sessionOpen).
 //
 // Reading: the expected epoch is the database's (the cluster's genesisId written into an empty database first; a record,
 // a recording or a database of another genesis is refused, epoch 0 included). A replay is recorded in
 // oe_projection_replay before any record of it is read past the first (the follower stays paused until pj-pg committed
-// the row), so a restart or a standby that takes over stops it by its session id; on every takeover the rows left are
-// stopped on their archives (an "unknown session" answer is counted, not an error) and forgotten. stopAllReplays is
-// never used: it would end other readers' replays of the same recording.
+// the row). Each writer generation starts with an empty replay inventory. A reader closes its
+// subscription and lets Aeron reclaim the replay, including after a client crash.
 //
 // The rules (FollowRules.h): the forward rule, the source choice (readers avoid the leader; the member's reader replay
 // budget), the per-source back-off, BEHIND, and the halts, none of them a latch. Each decision is logged with its
@@ -46,8 +45,7 @@
 // rule, ProjectionStore.h). A probe that is never answered, or a cursor that never reaches its head, never beats.
 //
 // Test-only controls (never in a published build): PROJ_NC_BEAT_NO_EPOCH (no genesis term in the beat),
-// PROJ_NC_NO_STOP_REPLAY (the recorded replays are not stopped at a
-// start or a takeover), PROJ_NC_NO_EPOCH_CHECK (no epoch filter, no mismatch halt), PROJ_NC_EPOCH_FROM_FIRST_RECORD
+// PROJ_NC_NO_EPOCH_CHECK (no epoch filter, no mismatch halt), PROJ_NC_EPOCH_FROM_FIRST_RECORD
 // (an empty projection's followers keep no epoch filter), PROJ_NC_NO_MTU_CHECK (the configured MTU is not handed to
 // the library), PROJ_NC_COMPARES_NOT_DELIVERY (verified compares do not count for BEHIND), PROJ_NC_HOLE_MARKS_ALL (a
 // hole one source shows marks every source), PROJ_NC_START_AT_FIRST (an empty projection starts at the first record
@@ -146,8 +144,6 @@ struct FollowView
     std::uint64_t leaderAvoided = 0;
     std::uint64_t budgetSkips = 0;
     std::uint64_t refusedReplays = 0;
-    std::uint64_t stopRequestsAnswered = 0; // recorded replays whose stopReplay the archive answered OK (not proof of a stop)
-    std::uint64_t orphanUnknown = 0;
     std::uint64_t epochZeroRecords = 0;
     std::uint64_t foreignEpochRecordings = 0;
     std::uint64_t reReads = 0;
