@@ -103,7 +103,7 @@ ORPHAN_BOUND_S = 30           # every member's replay count back at its baseline
 # External driver client timeout (10 s), receiver loss (up to 5 s), publication linger (5 s)
 # and polling margin. These bounds apply to the member metric, independently of writer catch-up.
 RECLAIM_BOUND_S = {"embedded": 15, "external": 25}
-LINGER_BOUND_S = 10           # a stopped replay's publication leaves the member's driver after its linger
+LINGER_BOUND_S = 15           # receiver loss, publication linger and polling margin after clean detach
 LEASE_MS = 3000
 MARK_FILE_STALE_S = 12        # a killed member's archive mark file reads alive for 10 s
 POLL_MS = 300
@@ -741,13 +741,23 @@ def case_replays(args, cluster, pg, orders):
 
     def current_inventory(writer, tag):
         # The successor only reads other members, so the previous row cannot match its source.
-        endpoint = writer.follow().get("endpoint")
-        rows = pg.sql("pj_replays", "SELECT source FROM oe_projection_replay ORDER BY source")
-        if not endpoint or rows != endpoint:
-            check(False, f"{tag}: stale replay row after writer change", f"expected only {endpoint}, got {rows!r}")
+        snapshot, rows = {}, []
+
+        def recorded():
+            nonlocal snapshot, rows
+            snapshot = writer.follow()
+            if snapshot.get("replaysOpen") != 1 or not snapshot.get("endpoint"):
+                return False
+            rows = pg.sql("pj_replays", "SELECT source FROM oe_projection_replay ORDER BY source").splitlines()
+            return snapshot["endpoint"] in rows
+
+        if not check(wait_for(recorded, 20), f"{tag}: current writer recorded its replay", repr(rows)):
+            return
+        if len(rows) != 1:
+            check(False, f"{tag}: stale replay row after writer change", repr(rows))
         else:
             check(True, f"{tag}: only the current writer's replay is recorded")
-        counts = writer.follow().get("counts", {})
+        counts = snapshot.get("counts", {})
         check("stopRequestsAnswered" not in counts and "orphanUnknown" not in counts,
               f"{tag}: no fabricated stop counters")
 
