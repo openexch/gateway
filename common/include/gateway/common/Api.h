@@ -25,6 +25,17 @@
 
 namespace openexchange { namespace gateway { namespace api {
 
+// The public API's version (interface gateway-api in the package manifest). oe-gateway's REST base and oe-stream's
+// user stream path end in it, checked at compile time, so the number the manifest carries is the one in the paths.
+inline constexpr int GATEWAY_API_VERSION = 2;
+inline constexpr std::string_view API_BASE = "/api/v2";
+inline constexpr std::string_view USER_STREAM_PATH = "/ws/v2";
+static_assert(GATEWAY_API_VERSION >= 1 && GATEWAY_API_VERSION <= 9 && API_BASE.substr(0, 6) == "/api/v"
+        && API_BASE.substr(6) == std::string_view("0123456789").substr(GATEWAY_API_VERSION, 1)
+        && USER_STREAM_PATH.substr(0, 5) == "/ws/v"
+        && USER_STREAM_PATH.substr(5) == std::string_view("0123456789").substr(GATEWAY_API_VERSION, 1),
+    "the paths end in GATEWAY_API_VERSION");
+
 namespace code {
 inline constexpr const char *VALIDATION = "VALIDATION";
 inline constexpr const char *UNAUTHORIZED = "UNAUTHORIZED";

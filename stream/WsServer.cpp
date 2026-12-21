@@ -449,9 +449,9 @@ private:
             httpPlain(status, std::move(body));
             return;
         }
-        if ("/ws/v2" != path)
+        if (api::USER_STREAM_PATH != path)
         {
-            httpError(404, api::code::NOT_FOUND, "not found", "the user stream is at /ws/v2");
+            httpError(404, api::code::NOT_FOUND, "not found", "the user stream is at " + std::string(api::USER_STREAM_PATH));
             return;
         }
         if (std::string_view::npos != q)

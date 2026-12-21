@@ -595,9 +595,10 @@ def footprint(ctx):
 
 
 def case_command_line(ctx):
-    """oe-gateway, oe-stream and oe-marketdata take no argument but exactly --version (oe-gateway also --describe):
-    anything else exits 64 (EX_USAGE)
-    before a setting is read, naming the argument (an empty environment, so a started process would exit 78)."""
+    """oe-gateway, oe-stream and oe-marketdata take no argument but exactly --version or exactly --describe: anything
+    else exits 64 (EX_USAGE) before a setting is read, naming the argument (an empty environment, so a started process
+    would exit 78). Every binary of the package, oe-projector included, answers --describe with the line its package
+    manifest is written from."""
     env = {"PATH": os.environ.get("PATH", "")}
     for name in ("oe-gateway", "oe-stream", "oe-marketdata"):
         binary = ctx.binary(name)
@@ -606,20 +607,19 @@ def case_command_line(ctx):
               f"{done.stdout!r} {done.stderr!r}")
         for argv, named in ((["--foo"], "--foo"), (["--version", "extra"], "extra"), (["--version", "--version"], "--version"),
                             (["-v"], "-v"), (["version"], "version"), (["--VERSION"], "--VERSION"),
-                            (["--version=1"], "--version=1"), ([""], ""), (["--rebuild"], "--rebuild")):
+                            (["--version=1"], "--version=1"), ([""], ""), (["--rebuild"], "--rebuild"),
+                            (["--describe", "x"], "--describe")):
             done = subprocess.run([binary] + argv, env=env, capture_output=True, text=True, timeout=10)
             check(done.returncode == 64 and f"argument '{named}' is not taken" in done.stderr and done.stdout == "",
                   f"{name} {argv}: exit {done.returncode}, expected 64 naming {named!r}: {done.stdout!r} {done.stderr!r}")
-        done = subprocess.run([binary, "--describe"], env=env, capture_output=True, text=True, timeout=10)
-        if name == "oe-gateway":
-            # the list its package manifest carries: the GATEWAY_ keys it accepts and its features
-            described = json.loads(done.stdout) if done.returncode == 0 else {}
-            check(done.returncode == 0 and sorted(described) == ["features", "settings"]
-                  and "GATEWAY_DRIVER_MODE" in described["settings"] and isinstance(described["features"], list),
-                  f"oe-gateway --describe: exit {done.returncode} {done.stdout!r} {done.stderr!r}")
-        else:
-            check(done.returncode == 64 and "argument '--describe' is not taken" in done.stderr,
-                  f"{name} --describe: exit {done.returncode}, expected 64: {done.stderr!r}")
+    for name, key in (("oe-gateway", "GATEWAY_DRIVER_MODE"), ("oe-stream", "STREAM_DRIVER_MODE"),
+                      ("oe-marketdata", "MD_DRIVER_MODE"), ("oe-projector", "HISTORY_PROJECTOR_DRIVER_MODE")):
+        done = subprocess.run([ctx.binary(name), "--describe"], env=env, capture_output=True, text=True, timeout=10)
+        described = json.loads(done.stdout) if done.returncode == 0 else {}
+        check(done.returncode == 0 and list(described) == ["settings", "provides", "requires"]
+              and key in described["settings"] and isinstance(described["provides"], dict) and described["provides"]
+              and isinstance(described["requires"], dict) and described["requires"],
+              f"{name} --describe: exit {done.returncode} {done.stdout!r} {done.stderr!r}")
 
 
 CASES = {"command_line": case_command_line}

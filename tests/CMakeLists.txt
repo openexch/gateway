@@ -4,8 +4,14 @@
 # builds and the test media driver, never published).
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-add_test(NAME package.catalog COMMAND Python3::Interpreter -I
-    "${PROJECT_SOURCE_DIR}/.github/scripts/test_catalog_package.py")
+add_test(NAME package.manifest COMMAND Python3::Interpreter -I
+    "${PROJECT_SOURCE_DIR}/.github/scripts/test_package_manifest.py")
+# The package's --describe lines, from the built binaries, against interfaces.json: every range a decoder holds in code
+# is the range interfaces.json publishes (the check the publish job's manifest step makes, on this build).
+add_test(NAME package.describe COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/.github/scripts/package.py"
+    describe --interfaces "${PROJECT_SOURCE_DIR}/interfaces.json"
+    "oe-gateway=$<TARGET_FILE:oe-gateway>" "oe-stream=$<TARGET_FILE:oe-stream>"
+    "oe-projector=$<TARGET_FILE:oe-projector>" "oe-marketdata=$<TARGET_FILE:oe-marketdata>")
 option(GW_PG_TESTS "Run the users-store tests against PostgreSQL in a docker container" OFF)
 set(GW_PG_TEST_IMAGE "postgres:16.9-alpine@sha256:7c688148e5e156d0e86df7ba8ae5a05a2386aaec1e2ad8e6d11bdf10504b1fb7"
     CACHE STRING "the PostgreSQL image of the users-store tests (pinned by digest)")
@@ -997,7 +1003,7 @@ if(GW_TEST_BUILDS)
     # oe-projector follow side against a real three-member core cluster (tests/projector/follow_it.py, T1, a heavy job),
     # both driver modes of the projector (the core members run their own embedded drivers), and the follow controls:
     # each test build compiles one rule off (PROJ_NC_*, in the projector source named) and runs the case it guards.
-    foreach(entry "PROJ_NC_NO_STOP_REPLAY|FollowDuty.cpp" "PROJ_NC_NO_BACKOFF|FollowRules.cpp"
+    foreach(entry "PROJ_NC_KEEP_REPLAY_ROWS|HistoryWork.cpp" "PROJ_NC_NO_BACKOFF|FollowRules.cpp"
             "PROJ_NC_READ_THE_LEADER|FollowRules.cpp"
             "PROJ_NC_NO_EPOCH_CHECK|FollowDuty.cpp,HistoryWork.cpp"
             "PROJ_NC_EPOCH_FROM_FIRST_RECORD|FollowDuty.cpp,HistoryWork.cpp" "PROJ_NC_NO_MTU_CHECK|FollowDuty.cpp"
@@ -1077,7 +1083,7 @@ if(GW_TEST_BUILDS)
                 "holes|oe-projector-tc-faults-nc-hole-marks-all|halted on a hole another source could fill|embedded"
                 "above_one|oe-projector-tc-faults-nc-start-at-first|projection started above 1|embedded"
                 "slow|oe-projector-tc-faults-nc-behind-silent-only|attached to a lagging source while another was current|embedded"
-                "replays|oe-projector-nc-no-stop-replay|replay left open on the source|embedded"
+                "replays|oe-projector-nc-keep-replay-rows|stale replay row after writer change|embedded"
                 "replay_cap|oe-projector-nc-no-backoff|replay requests flood the source archive|embedded"
                 "follow|oe-projector-nc-read-the-leader|the leader's archive read while a follower could be|embedded"
                 "epoch|oe-projector-nc-no-epoch-check|rows of two genesis ids in one projection|embedded"

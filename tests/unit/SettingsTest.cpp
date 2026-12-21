@@ -7,8 +7,12 @@
 #include <string>
 
 #include "Check.h"
+#include "gateway/common/Api.h"
+#include "gateway/common/Describe.h"
+#include "gateway/common/History.h"
 #include "gateway/common/ProcessShell.h"
 #include "gateway/common/Settings.h"
+#include "gateway/common/Wire.h"
 
 using namespace openexchange::gateway;
 namespace rt = cluster_tools::runtime;
@@ -427,62 +431,82 @@ TEST(auth_modes_and_the_keys_each_needs)
     }
 }
 
-// The list a published build carries (oe-gateway --describe): exactly the GATEWAY_ keys the settings pass reads,
-// whatever the environment (no key is read only on some path), and every one of them is accepted (not refused as
-// unknown) when set.
-std::vector<std::string> gatewayKnown(const ParseResult<GatewaySettings> &p)
+// What a published build says it accepts (`--describe`, gateway/common/Describe.h): exactly the keys its settings pass
+// reads, whatever the environment (no key is read only on some path, so the list read on an empty environment is the
+// whole table), every one of them accepted (not refused as unknown) when set.
+template<typename Parse>
+void checkSettingsList(const std::vector<std::string> &keys, const std::vector<std::map<std::string, std::string>> &envs,
+    Parse parse, const std::string &what)
 {
-    std::vector<std::string> out;
-    for (const std::string &k : p.known)
-    {
-        if (0 == k.rfind("GATEWAY_", 0))
-        {
-            out.push_back(k);
-        }
-    }
-    return out;
-}
-
-TEST(describe_lists_every_gateway_key_the_settings_pass_reads)
-{
-    const std::vector<std::string> keys = gatewaySettingKeys();
-    CHECK(std::is_sorted(keys.begin(), keys.end()) && std::adjacent_find(keys.begin(), keys.end()) == keys.end());
-    for (const char *k : { "GATEWAY_DRIVER_MODE", "GATEWAY_FAUCET_RATE", "GATEWAY_FAUCET_BURST", "GATEWAY_FAUCET_MAX_AMOUNT", "GATEWAY_TRUSTED_PROXIES",
-             "GATEWAY_HTTP_IDLE_TIMEOUT_MS", "GATEWAY_ALLOW_TREASURY_LANE", "GATEWAY_PG_URL" })
-    {
-        CHECK_MSG(std::find(keys.begin(), keys.end(), k) != keys.end(), std::string(k) + " is not in the list");
-    }
-    const std::string cred = "9:TREASURY:" + SECRET_HEX;
-    const std::vector<std::map<std::string, std::string>> envs = {
-        gatewayEnv(),
-        with(gatewayEnv(), { { "GATEWAY_DRIVER_MODE", "external" }, { "AERON_DIR", "/dev/shm/aeron-host" } }),
-        with(gatewayEnv(), { { "GATEWAY_ALLOW_TREASURY_LANE", "1" }, { "GATEWAY_TREASURY_CREDENTIAL", cred },
-                               { "GATEWAY_FAUCET_MAX_AMOUNT", "1:1000" }, { "GATEWAY_CORS_ORIGINS", "https://a.example" } }),
-    };
+    CHECK_MSG(!keys.empty() && std::is_sorted(keys.begin(), keys.end())
+            && std::adjacent_find(keys.begin(), keys.end()) == keys.end(), what + ": not sorted and unique");
     for (const auto &env : envs)
     {
-        const auto p = gw(env);
-        CHECK_MSG(gatewayKnown(p) == keys, "the keys read depend on the environment:" + joined(gatewayKnown(p)));
+        const auto p = parse(env);
+        CHECK_MSG(p.known == keys, what + ": the keys read depend on the environment:" + joined(p.known));
     }
-    // every listed key, set: none is refused as not a setting of this process
     std::map<std::string, std::string> all;
     for (const std::string &k : keys)
     {
         all[k] = "x";
     }
-    const auto p = gw(all);
-    for (const std::string &e : p.errors)
+    for (const std::string &e : parse(all).errors)
     {
-        CHECK_MSG(std::string::npos == e.find("is not a setting of this process"), e);
+        CHECK_MSG(std::string::npos == e.find("is not a setting of this process"), what + ": " + e);
     }
-    const std::string json = gatewayDescribeJson();
-    CHECK_MSG(0 == json.rfind("{\"settings\":[\"GATEWAY_", 0) && std::string::npos != json.find("],\"features\":["), json);
-    const std::vector<std::string> &features = gatewayFeatures();
-    CHECK(std::is_sorted(features.begin(), features.end()) && std::adjacent_find(features.begin(), features.end()) == features.end());
-    CHECK(features.end() != std::find(features.begin(), features.end(), "ready-edge"));
-    CHECK(features.end() != std::find(features.begin(), features.end(), "market-catalog-v1"));
-    CHECK_MSG(std::string::npos != json.find(
-        "\"features\":[\"funded-demo-balances\",\"manual-demo-balances\",\"market-catalog-v1\",\"ready-edge\",\"ready-edge-environment\"]"), json);
+}
+
+TEST(gateway_describe_lists_every_key_the_settings_pass_reads)
+{
+    const Description d = gatewayDescription();
+    for (const char *k : { "GATEWAY_DRIVER_MODE", "GATEWAY_FAUCET_RATE", "GATEWAY_FAUCET_BURST", "GATEWAY_FAUCET_MAX_AMOUNT",
+             "GATEWAY_TRUSTED_PROXIES", "GATEWAY_HTTP_IDLE_TIMEOUT_MS", "GATEWAY_ALLOW_TREASURY_LANE", "GATEWAY_PG_URL",
+             "AERON_DIR", "CORE_AUTH_CREDENTIAL" })
+    {
+        CHECK_MSG(std::find(d.settings.begin(), d.settings.end(), k) != d.settings.end(), std::string(k) + " is not in the list");
+    }
+    const std::string cred = "9:TREASURY:" + SECRET_HEX;
+    checkSettingsList(d.settings, {
+            gatewayEnv(),
+            with(gatewayEnv(), { { "GATEWAY_DRIVER_MODE", "external" }, { "AERON_DIR", "/dev/shm/aeron-host" } }),
+            with(gatewayEnv(), { { "GATEWAY_ALLOW_TREASURY_LANE", "1" }, { "GATEWAY_TREASURY_CREDENTIAL", cred },
+                                   { "GATEWAY_FAUCET_MAX_AMOUNT", "1:1000" }, { "GATEWAY_CORS_ORIGINS", "https://a.example" } }),
+        }, [](const auto &env) { return gw(env); }, "oe-gateway");
+}
+
+TEST(stream_describe_lists_every_key_the_settings_pass_reads)
+{
+    const Description d = streamDescription();
+    for (const char *k : { "STREAM_DRIVER_MODE", "STREAM_WS_BIND", "GATEWAY_API_KEYS_FILE", "AERON_DIR", "CORE_AUTH_CREDENTIAL" })
+    {
+        CHECK_MSG(std::find(d.settings.begin(), d.settings.end(), k) != d.settings.end(), std::string(k) + " is not in the list");
+    }
+    checkSettingsList(d.settings, {
+            streamEnv(),
+            with(streamEnv(), { { "STREAM_DRIVER_MODE", "embedded" }, { "STREAM_DRIVER_DIR", "/run/oe" } }, { "AERON_DIR" }),
+            with(streamEnv(), { { "STREAM_BALANCE_STREAM", "off" } }),
+        }, [](const auto &env) { return st(env); }, "oe-stream");
+}
+
+// The interfaces each binary describes are the constants its paths, decoders and readers are spelt from.
+TEST(describe_names_the_interfaces_from_the_code_constants)
+{
+    CHECK_MSG(gatewayDescribeJson() == describeJson(gatewayDescription()), gatewayDescribeJson());
+    const std::string gwJson = gatewayDescribeJson();
+    const std::string m = std::to_string(wire::MONEY_SCHEMA_VERSION);
+    const std::string r = std::to_string(history::MONEY_READ_CONTRACT_VERSION);
+    const std::string api = std::to_string(api::GATEWAY_API_VERSION);
+    CHECK_MSG(std::string::npos != gwJson.find("],\"provides\":{\"funded-demo-balances\":1,\"gateway-api\":" + api +
+        ",\"manual-demo-balances\":1,\"market-catalog\":1,\"ready-edge\":1,\"ready-edge-environment\":1},"
+        "\"requires\":{\"money-read-db\":[" + r + "," + r + "],\"money-wire\":[" + m + "," + m + "]}}"), gwJson);
+    CHECK_MSG(0 == gwJson.rfind("{\"settings\":[\"", 0), gwJson);
+    const std::string stJson = streamDescribeJson();
+    CHECK_MSG(std::string::npos != stJson.find("],\"provides\":{\"gateway-api\":" + api + "},\"requires\":{\"money-wire\":[" +
+        m + "," + m + "]}}"), stJson);
+    // the numbers behind them, as the decoders and paths use them
+    CHECK(12 == wire::MONEY_SCHEMA_VERSION && 2 == history::MONEY_READ_CONTRACT_VERSION && 2 == api::GATEWAY_API_VERSION);
+    CHECK("/api/v2" == api::API_BASE && "/ws/v2" == api::USER_STREAM_PATH);
+    CHECK("gateway_balance_movements_v2" == history::MOVEMENTS_RELATION);
 }
 
 TEST(manual_demo_transfers_require_a_scoped_environment_and_named_limits)

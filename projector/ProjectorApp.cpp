@@ -179,8 +179,7 @@ public:
             n(f.belowRange) + ",\"payloadConflicts\":" + a(m_stats.payloadConflicts) + ",\"schemaRefusals\":" +
             n(f.schemaRefusals) + ",\"mtuRefusals\":" + n(f.mtuRefusals) + ",\"behind\":" + n(f.behind) +
             ",\"leaderAvoided\":" + n(f.leaderAvoided) + ",\"budgetSkips\":" + n(f.budgetSkips) +
-            ",\"refusedReplays\":" + n(f.refusedReplays) + ",\"stopRequestsAnswered\":" + n(f.stopRequestsAnswered) +
-            ",\"orphanUnknown\":" + n(f.orphanUnknown) + ",\"epochZeroRecords\":" + n(f.epochZeroRecords) +
+            ",\"refusedReplays\":" + n(f.refusedReplays) + ",\"epochZeroRecords\":" + n(f.epochZeroRecords) +
             ",\"foreignEpochRecordings\":" + n(f.foreignEpochRecordings) + ",\"reReads\":" + n(f.reReads) +
             ",\"replaysStarted\":" + n(f.replaysStarted) + ",\"replayStops\":" + n(f.replayStops) +
             ",\"recordsApplied\":" + a(m_stats.recordsApplied) + ",\"skips\":" + a(m_stats.skips) +
@@ -243,10 +242,6 @@ public:
             std::to_string(f.foreignEpochRecordings));
         line("counter", "refused_replays_total", "Replay requests a source archive refused (its replay cap).",
             std::to_string(f.refusedReplays));
-        line("counter", "orphan_stop_requests_answered_total", "Recorded replays of an earlier writer whose stopReplay the "
-            "archive answered OK (it also answers OK for a session it no longer knows).",
-            std::to_string(f.stopRequestsAnswered));
-        line("counter", "orphan_unknown_total", "Recorded replays the archive no longer knew.", std::to_string(f.orphanUnknown));
         line("counter", "behind_total", "Sources left for BEHIND.", std::to_string(f.behind));
         line("counter", "leader_avoided_total", "Switches away from the leader's archive.", std::to_string(f.leaderAvoided));
         return out;
@@ -744,8 +739,8 @@ int projectorMain(int argc, char **argv, const ProjectorHooks &hooks)
         }
         else
         {
-            std::fprintf(stderr, "oe-projector: unknown argument '%s'\nusage: oe-projector [--rebuild | --version] (settings from "
-                "the environment, HISTORY_PROJECTOR_*)\n", argv[i]);
+            std::fprintf(stderr, "oe-projector: unknown argument '%s'\nusage: oe-projector [--rebuild | --version | "
+                "--describe] (settings from the environment, HISTORY_PROJECTOR_*)\n", argv[i]);
             return EXIT_USAGE;
         }
     }

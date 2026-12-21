@@ -1163,47 +1163,6 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
     return out;
 }
 
-std::vector<std::string> gatewaySettingKeys()
-{
-    // An empty environment: every read runs (a missing required key is a problem, never an early return), and no
-    // directory is probed.
-    const MapEnvironment none;
-    std::vector<std::string> out;
-    for (const std::string &name : parseGatewaySettings(none).known)
-    {
-        if (0 == name.rfind("GATEWAY_", 0))
-        {
-            out.push_back(name);
-        }
-    }
-    return out;
-}
-
-const std::vector<std::string> &gatewayFeatures()
-{
-    // Sorted and unique. "ready-edge": GET /ready/edge on the public
-    // listeners (GatewayFront, a load balancer's health check of one backend).
-    // "ready-edge-environment": its answer names <P>_ENVIRONMENT_ID, and the
-    // gateway's goes through the request counters and a per-source budget.
-    // "market-catalog-v1": the build accepts configured markets and their asset table.
-    static const std::vector<std::string> features{ "funded-demo-balances", "manual-demo-balances", "market-catalog-v1", "ready-edge", "ready-edge-environment" };
-    return features;
-}
-
-std::string gatewayDescribeJson()
-{
-    // Names are [A-Z0-9_] and [a-z0-9-]: nothing to escape.
-    const auto list = [](const std::vector<std::string> &items) {
-        std::string s = "[";
-        for (std::size_t i = 0; i < items.size(); ++i)
-        {
-            s += (0 == i ? "\"" : ",\"") + items[i] + "\"";
-        }
-        return s + "]";
-    };
-    return "{\"settings\":" + list(gatewaySettingKeys()) + ",\"features\":" + list(gatewayFeatures()) + "}";
-}
-
 std::optional<std::vector<NodeEndpoint>> parseNodeEndpoints(const std::string &text, std::string &error)
 {
     const std::optional<std::vector<std::string>> items = splitList(text);
@@ -1387,6 +1346,7 @@ ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt
     r.refuseUnknown({ "STREAM_", "GATEWAY_" });
     out.errors = r.errors();
     out.records = r.records();
+    out.known = r.known();
     return out;
 }
 
