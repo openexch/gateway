@@ -10,6 +10,7 @@
 #include "cluster_tools/client/Credentials.h"
 #include "cluster_tools/runtime/DirProbe.h"
 
+#include "gateway/common/Describe.h"
 #include "gateway/common/Environment.h"
 #include "gateway/common/Settings.h"
 #include "gateway/common/Status.h"
@@ -128,6 +129,11 @@ struct MarketDataSettings
 
 ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env,
     const cluster_tools::runtime::DirProbe &probe = cluster_tools::runtime::systemDirProbe());
+
+// `oe-marketdata --describe` (gateway/common/Describe.h): its settings, the market history database it provides, the
+// matching engine's journal and egress it reads.
+Description marketDataDescription();
+std::string marketDataDescribeJson();
 
 // The ME session settings these values make.
 cluster_tools::client::ClientSettings meClientSettings(const MarketDataSettings &settings);

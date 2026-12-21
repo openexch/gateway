@@ -9,6 +9,7 @@
 #include "cluster_tools/client/Credentials.h"
 #include "cluster_tools/runtime/DirProbe.h"
 
+#include "gateway/common/Describe.h"
 #include "gateway/common/Environment.h"
 #include "gateway/common/Settings.h"
 
@@ -129,6 +130,11 @@ struct ProjectorSettings
 
 ParseResult<ProjectorSettings> parseProjectorSettings(const Environment &env,
     const cluster_tools::runtime::DirProbe &probe = cluster_tools::runtime::systemDirProbe());
+
+// `oe-projector --describe` (gateway/common/Describe.h): its settings, the projection database it provides, the order
+// journal it reads.
+Description projectorDescription();
+std::string projectorDescribeJson();
 
 }}
 

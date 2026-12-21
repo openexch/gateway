@@ -231,7 +231,7 @@ namespace {
 Statement movementsStatement(const PageRequest &r)
 {
     Statement s;
-    s.sql = std::string("SELECT ") + MOVEMENT_COLUMNS + " FROM gateway_balance_movements_v2 WHERE ";
+    s.sql = std::string("SELECT ") + MOVEMENT_COLUMNS + " FROM " + std::string(MOVEMENTS_RELATION) + " WHERE ";
 #ifdef GW_NC_MOVEMENTS_NO_OWNER
     s.sql += "TRUE"; // test build only: no owner filter
 #else

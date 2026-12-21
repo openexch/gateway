@@ -1,6 +1,6 @@
 .PHONY: test fast full
 test fast:
-	python3 -I .github/scripts/test_catalog_package.py
+	python3 -I .github/scripts/test_package_manifest.py
 	python3 -I scripts/check-sbe-schema-ids.py --self-test
 	python3 -I scripts/check-sbe-schema-ids.py --root . --owner gateway \
 	  --lock-key dependencies.lock:money_schema_id=com.openexchange.core.infrastructure.generated \

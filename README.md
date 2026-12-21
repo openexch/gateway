@@ -50,8 +50,12 @@ unknown name with the process's own prefix is refused, and `oe-stream` also refu
 read (the shared auth keys `GATEWAY_ALLOW_DEV_AUTH`, `GATEWAY_API_KEYS_FILE`, `GATEWAY_JWT_SECRET_FILE`,
 `GATEWAY_PG_URL`, `GATEWAY_TOKEN_CACHE_TTL_MS` and `GATEWAY_TOKEN_STALE_MS`): an `oe-gateway` setting in its
 environment would be ignored. All binaries accept `--version`. The projector also accepts `--rebuild`.
-`oe-gateway --describe` reports the settings and features of that build. The package advertises
-`market-catalog-v1` only when every architecture describes it and each binary reports the package commit.
+Every binary also accepts `--describe`: one JSON line of the environment keys its settings pass reads, the
+interfaces it provides (the public API version, the history and market history database schemas, the capabilities
+such as `market-catalog`) and the version range each of its decoders accepts. The package manifest (contract 2) is
+written from these lines: `provides` and `settings` from the binaries, `requires` from `interfaces.json`, which the
+publish job refuses when it differs from a range a binary describes. The package provides `market-catalog` only when
+every architecture describes it and each binary reports the package commit.
 Other arguments exit 64 before a setting is read.
 `/health` lists every setting in force with its source, secrets redacted. Required settings for both
 binaries (`<P>` is `GATEWAY` or `STREAM`):

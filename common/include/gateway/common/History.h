@@ -74,6 +74,15 @@
 
 namespace openexchange { namespace gateway { namespace history {
 
+// The core money database's read contract the movements page reads (interface money-read-db in the package manifest).
+// The relation's name ends in it, checked at compile time, so the version the manifest names is the one read.
+inline constexpr int MONEY_READ_CONTRACT_VERSION = 2;
+inline constexpr std::string_view MOVEMENTS_RELATION = "gateway_balance_movements_v2";
+static_assert(MONEY_READ_CONTRACT_VERSION >= 1 && MONEY_READ_CONTRACT_VERSION <= 9
+        && MOVEMENTS_RELATION.substr(0, 27) == "gateway_balance_movements_v"
+        && MOVEMENTS_RELATION.substr(27) == std::string_view("0123456789").substr(MONEY_READ_CONTRACT_VERSION, 1),
+    "the relation's name ends in MONEY_READ_CONTRACT_VERSION");
+
 enum class Kind : std::uint8_t
 {
     ORDERS,

@@ -5,12 +5,14 @@
 #include <charconv>
 #include <cctype>
 
+#include "cluster_tools/adapters/sbe/ForwarderCodec.h"
 #include "cluster_tools/archive/FramePeek.h"
 #include "cluster_tools/client/IngressEndpoints.h"
 
 namespace openexchange { namespace gateway { namespace marketdata {
 
 namespace ar = cluster_tools::archive;
+namespace codec = cluster_tools::sbe_adapter::forwarder_codec;
 namespace cl = cluster_tools::client;
 namespace rt = cluster_tools::runtime;
 
@@ -545,7 +547,27 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
         out.errors.push_back(classify(e));
     }
     out.records = r.records();
+    out.known = r.known();
     return out;
+}
+
+Description marketDataDescription()
+{
+    Description d;
+    // an empty environment: every read runs and no directory is probed
+    d.settings = parseMarketDataSettings(MapEnvironment()).known;
+    d.provides.push_back({ "market-history-db", MARKET_HISTORY_SCHEMA_VERSION });
+    // the trade path follows the matching engine's journal at exactly this schema version (the archive profile
+    // ME_JOURNAL refuses any other), and the book side decodes the matching engine's egress at exactly this order
+    // schema version (BookCore.cpp)
+    d.required.push_back({ "me-journal", ar::JOURNAL_SCHEMA_VERSION, ar::JOURNAL_SCHEMA_VERSION });
+    d.required.push_back({ "order-wire", codec::MATCH_VERSION, codec::MATCH_VERSION });
+    return d;
+}
+
+std::string marketDataDescribeJson()
+{
+    return describeJson(marketDataDescription());
 }
 
 cl::ClientSettings meClientSettings(const MarketDataSettings &s)
