@@ -28,7 +28,8 @@
 //
 // Demo tokens. A lookup result is cached by token hash for GATEWAY_TOKEN_CACHE_TTL_MS. Past that the store is asked
 // again on a store worker (never on the calling I/O thread); when the store cannot answer (UNAVAILABLE, or its queue
-// is full) an entry that was valid is still served until it is GATEWAY_TOKEN_STALE_MS old, then the answer is 503
+// is full) an entry that was valid is still served until it is GATEWAY_TOKEN_STALE_MS old (30 s, at most 60 s: a logout
+// on another gateway cannot be seen meanwhile), then the answer is 503
 // AUTH_UNAVAILABLE (store down) or AUTH_BUSY (queue full), never 401. A token the store does not know is 401 and
 // leaves the cache. Login and register put the new token in the cache; logout and a rotation remove the old one here.
 // A logout or rotation through another gateway is seen here when the cached entry expires (at most the TTL). A lookup
@@ -91,7 +92,7 @@ struct AuthenticatorSettings
 {
     unsigned modes = 0;                 // auth_mode bits
     std::int64_t tokenCacheTtlMs = 5000;
-    std::int64_t tokenStaleMs = 600'000;
+    std::int64_t tokenStaleMs = TOKEN_STALE_DEFAULT_MS;
     std::int64_t unknownLookupInflight = 0; // store lookups of uncached tokens at once; 0 = no bound
 };
 

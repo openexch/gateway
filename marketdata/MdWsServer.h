@@ -142,6 +142,7 @@ public:
     bool stop(std::int64_t boundMs);
     bool accepting() const noexcept { return m_accepting.load(std::memory_order_acquire); }
     const MdWsCounters &counters() const noexcept;
+    TrustedProxyUse proxyUse() const noexcept;
     // clients_served: no frame has waited for a connected client longer than MD_SEND_STALL_MS, and no source input with
     // a subscriber went that long without a finished write after it.
     bool clientsServed(std::int64_t nowNs) const noexcept;

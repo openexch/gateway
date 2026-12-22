@@ -735,6 +735,10 @@ TEST(token_stale_key_is_never_silently_ignored)
     onlyProblem(st(with(streamEnv(), { { "GATEWAY_TOKEN_CACHE_STALE_MS", "1000" } })), "GATEWAY_TOKEN_CACHE_STALE_MS",
         "use GATEWAY_TOKEN_STALE_MS");
     const auto ok = st(with(streamEnv(), { { "GATEWAY_TOKEN_STALE_MS", "1000" } }));
+    // the bound is short by default and cannot be set long
+    CHECK(30'000 == st(streamEnv()).settings.common.tokenStaleMs && 30'000 == gw(gatewayEnv()).settings.common.tokenStaleMs);
+    onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_TOKEN_STALE_MS", "60001" } })), "GATEWAY_TOKEN_STALE_MS must be at most 60000");
+    CHECK(gw(with(gatewayEnv(), { { "GATEWAY_TOKEN_STALE_MS", "60000" } })).ok());
     CHECK_MSG(ok.ok() && 1000 == ok.settings.common.tokenStaleMs, joined(ok.errors));
 }
 

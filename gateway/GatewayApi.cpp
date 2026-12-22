@@ -649,11 +649,13 @@ void GatewayApi::registerReserved(const Ex &ex, const std::string &username, con
             const auto *balances = std::get_if<session::BalancesReply>(&o.reply);
             if (session::OutcomeKind::REPLY != o.kind || nullptr == balances)
             {
+                m_deps.store->returnUserId(userId);
                 finish(ex, route, coreFailure(o));
                 return;
             }
             if (balances->head.userId != userId)
             {
+                m_deps.store->returnUserId(userId);
                 frontLog(FrontLevel::ERROR, "identity check: asked for user %lld, the core answered for %lld",
                     static_cast<long long>(userId), static_cast<long long>(balances->head.userId));
                 finish(ex, route, api::error(500, api::code::INTERNAL, "internal error"));
@@ -670,12 +672,17 @@ void GatewayApi::registerReserved(const Ex &ex, const std::string &username, con
                     "registration is unavailable: the users store is behind the core", 60'000));
                 return;
             }
-            runStore(ex, route, [this, ex, username, passwordHash, userId](int w) {
-                registerInsert(ex, username, passwordHash, userId, w);
-            });
+            if (!m_deps.storePool->trySubmit([this, ex, username, passwordHash, userId](int w) {
+                    registerInsert(ex, username, passwordHash, userId, w);
+                }))
+            {
+                m_deps.store->returnUserId(userId);
+                finish(ex, route, unavailable(api::code::AUTH_BUSY, "the users store queue is full"));
+            }
         });
     if (!queued)
     {
+        m_deps.store->returnUserId(userId);
         finish(ex, route, unavailable(api::code::OVERLOADED, "the gateway is overloaded"));
     }
 }

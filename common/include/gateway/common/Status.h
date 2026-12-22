@@ -26,6 +26,17 @@ struct MdMarketStatus
     std::int64_t lastBookFrameNs = -1;  // monotonic ns of the last book frame the ladder applied; -1 = none this session
 };
 
+// What a process has seen of its <P>_TRUSTED_PROXIES list (RateLimit.h SourceAddress), shown by /ready and judged by no
+// condition: a fresh process, or one only local checks reach, is healthy with a list that has matched nothing.
+enum class TrustedProxyUse : std::uint8_t
+{
+    NONE,        // no list (`none`)
+    NO_REQUESTS, // a list, and no request whose client source was read yet
+    UNMATCHED,   // requests arrived and no peer was in the list: every client is counted under its socket peer
+    MATCHED      // a peer in the list was seen
+};
+const char *nameOf(TrustedProxyUse use) noexcept;
+
 struct Status
 {
     std::uint64_t sequence = 0;            // StatusBoardT stamps it
@@ -76,6 +87,8 @@ struct Status
     bool mdJournalFresh = false;
     bool mdHistoryWritable = false;
     bool mdHalted = false;
+
+    TrustedProxyUse proxyUse = TrustedProxyUse::NONE; // the public side (the admin thread copies it in)
 
     // process
     bool driverConnected = false;          // the Aeron client is connected and the process counter registered; set by

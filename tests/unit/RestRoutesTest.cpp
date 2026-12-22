@@ -766,9 +766,9 @@ TEST(routes_cancel_reoffer_rule)
     mode = 2;
     r = rig.call("DELETE", "/api/v2/orders/" + id, "", as(7));
     CHECK_MSG(200 == r.status && str(body(r), "reoffered") == "true", "successful cancel answered NOT_FOUND: " + what(r));
-    mode = 3; // NOT_OWNER stays 404 even after a re-offer
+    mode = 3; // another user's order is answered as an unknown one, after a re-offer too
     r = rig.call("DELETE", "/api/v2/orders/" + id, "", as(7));
-    CHECK_MSG(404 == r.status && str(body(r), "code") == "NOT_FOUND", what(r));
+    CHECK_MSG(200 == r.status && str(body(r), "status") == "NOT_OPEN", what(r));
     mode = 4; // a single-offer cancel of an unknown id is 404
     r = rig.call("DELETE", "/api/v2/orders/" + id, "", as(7));
     CHECK_MSG(404 == r.status, what(r));
@@ -1325,6 +1325,50 @@ TEST(routes_cancel_owner_binding)
             {
                 CHECK_MSG(8 == x->userId, "cancel of another user's order accepted (cancel sent as user " +
                     std::to_string(x->userId) + ")");
+            }
+        }
+    }
+}
+
+// Another user's order and an order that does not exist have one answer, byte for byte, on every route that takes an id.
+TEST(routes_unknown_and_not_owned_orders_answer_the_same)
+{
+    using R = money::CoreRejectReason;
+    Rig rig;
+    std::atomic<bool> owned{ false };
+    std::atomic<int> offers{ 1 };
+    rig.core.hook = [&](const session::Command &c) -> std::optional<session::Outcome> {
+        if (!std::holds_alternative<wire::CancelOrder>(c) && !std::holds_alternative<wire::AmendOrder>(c))
+        {
+            return std::nullopt;
+        }
+        return rejectOf(owned ? R::NOT_OWNER : R::UNKNOWN_ORDER, session::templateOf(c), offers.load());
+    };
+    rig.start();
+    for (const int n : { 1, 2 })
+    {
+        offers = n;
+        for (const char *key : { static_cast<const char *>(nullptr), "one-answer-key" })
+        {
+            const auto both = [&](const std::string &method, const std::string &path, const std::string &text) {
+                owned = false;
+                const HttpResult unknown = rig.call(method, path, text, as(7, key));
+                owned = true;
+                const HttpResult other = rig.call(method, path, text, as(7, key));
+                CHECK_MSG(unknown.status == other.status && unknown.body == other.body,
+                    method + " " + path + ": " + what(unknown) + " / " + what(other));
+                return other;
+            };
+            const HttpResult cancel = both("DELETE", "/api/v2/orders/5", "");
+            CHECK_MSG((1 == n || nullptr != key ? 404 : 200) == cancel.status, what(cancel));
+            if (nullptr == key)
+            {
+                both("POST", "/api/v2/orders/cancel", R"({"orderIds":["5"]})");
+            }
+            else
+            {
+                const HttpResult amend = both("PUT", "/api/v2/orders/5", R"({"price":"100"})");
+                CHECK_MSG(404 == amend.status, what(amend));
             }
         }
     }

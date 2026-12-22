@@ -312,7 +312,7 @@ rt::HttpResponse adminRoute(const rt::HttpRequest &request, const AdminView &vie
     {
         return readyResponse(readyConditions(view), Role::PROJECTOR == view.role
                 ? std::string(",\"role\":") + (view.status.leaseHeld ? "\"writer\"" : "\"standby\"")
-                : std::string());
+                : std::string(",\"trustedProxies\":\"") + nameOf(view.status.proxyUse) + "\"");
     }
     if ("/ready/session" == path)
     {

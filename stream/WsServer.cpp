@@ -2,6 +2,7 @@
 
 #include <pthread.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -192,7 +193,10 @@ struct WsServer::Impl
 {
     Impl(WsServerSettings s, Authenticator &a, CommandRing &c) :
         settings(std::move(s)), auth(a), commands(c), sources(settings.trustedProxies),
-        lookupBuckets(settings.tokenLookupRate, settings.tokenLookupBurst), acceptor(net::make_strand(ioc)),
+        lookupBuckets(settings.tokenLookupRate, settings.tokenLookupBurst),
+        resumeBuckets(Rate{ settings.userResumesPerSecond, 1000, "" },
+            std::max(settings.userResumeBurst, 4 * settings.userMaxConnections)),
+        acceptor(net::make_strand(ioc)),
         waker(static_cast<std::size_t>(settings.maxConnections) + 16)
     {
     }
@@ -309,6 +313,7 @@ struct WsServer::Impl
     CommandRing &commands;
     SourceAddress sources;
     KeyedRateLimiter lookupBuckets;
+    KeyedRateLimiter resumeBuckets; // by userId
     net::io_context ioc;
     tcp::acceptor acceptor;
     Waker waker;
@@ -355,6 +360,7 @@ public:
     // `peer` holds one STREAM_MAX_PENDING_HEADERS slot (Impl::reserveHead), released when its request head arrives
     WsConn(tcp::socket socket, WsServer::Impl &impl, net::ip::address peer) :
         m_ws(std::move(socket)), m_impl(impl), m_timer(m_ws.get_executor()), m_id(impl.nextConnId.fetch_add(1)),
+        m_userOps(impl.settings.userOpsPerSecond, 1000, impl.settings.userOpsBurst),
         m_peer(std::move(peer))
     {
     }
@@ -835,6 +841,10 @@ private:
                 ioFrame(std::make_shared<const std::string>("{\"type\":\"pong\",\"eventSeq\":null}"));
                 return;
             }
+            if (!takeOp())
+            {
+                return;
+            }
             StreamCommand c;
             c.kind = StreamCommand::Kind::PING;
             c.connId = m_id;
@@ -885,6 +895,10 @@ private:
                 sendError(api::code::RATE_LIMITED, "too many subscribe and unsubscribe ops on a signed-out connection");
                 return;
             }
+            if (!m_anonymous && !takeOp())
+            {
+                return;
+            }
             StreamCommand c;
             c.kind = sub ? StreamCommand::Kind::SUBSCRIBE : StreamCommand::Kind::UNSUBSCRIBE;
             c.connId = m_id;
@@ -899,6 +913,12 @@ private:
                     (seq->is_uint64() && seq->as_uint64() > static_cast<std::uint64_t>(INT64_MAX)))
                 {
                     sendError(api::code::VALIDATION, "resume is {\"eventSeq\": a non-negative integer}");
+                    return;
+                }
+                if (!m_impl.resumeBuckets.take(std::to_string(m_userId), monoNs() / 1'000'000).ok)
+                {
+                    m_impl.counters.userResumesLimited.fetch_add(1, std::memory_order_relaxed);
+                    closeWith(1013, "RATE_LIMITED");
                     return;
                 }
                 c.hasResume = true;
@@ -1025,6 +1045,18 @@ private:
                 self->open();
             });
         });
+    }
+
+    // One op of a signed-in connection, before it reaches the command ring; refused: an error frame, counted.
+    bool takeOp()
+    {
+        if (m_userOps.take(monoNs() / 1'000'000).ok)
+        {
+            return true;
+        }
+        m_impl.counters.userOpsLimited.fetch_add(1, std::memory_order_relaxed);
+        sendError(api::code::RATE_LIMITED, "too many ops on this connection");
+        return false;
     }
 
     void pushOp(StreamCommand c)
@@ -1355,6 +1387,7 @@ private:
     std::shared_ptr<WsOutlet> m_outlet;
     std::string m_authorization;
     std::string m_apiKey;
+    TokenBucketMs m_userOps; // the ring ops of a signed-in connection
     net::ip::address m_peer;
     std::string m_source; // the budget key of the client source, read from the request head
     bool m_headPending = true; // holds a STREAM_MAX_PENDING_HEADERS slot
@@ -1467,6 +1500,11 @@ WsServer::WsServer(WsServerSettings settings, Authenticator &auth, CommandRing &
 WsServer::~WsServer()
 {
     stop(2000);
+}
+
+TrustedProxyUse WsServer::proxyUse() const noexcept
+{
+    return m_impl->sources.use();
 }
 
 const WsCounters &WsServer::counters() const noexcept

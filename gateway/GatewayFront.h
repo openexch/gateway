@@ -35,6 +35,7 @@ public:
     void start() override;
     bool stop(std::int64_t boundMs) override;
     bool accepting() const override { return m_server->accepting(); }
+    void fillStatus(Status &status) const override { status.proxyUse = m_api->proxyUse(); }
     std::string healthJson() const override;
     std::string metrics(const std::string &prefix) const override;
     void setEdgeView(std::function<AdminView()> view) override { m_edgeView = std::move(view); }

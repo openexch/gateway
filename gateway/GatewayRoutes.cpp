@@ -54,8 +54,8 @@
 //
 // Cancel re-offer: an unkeyed cancel the session offered more than once (the session or leader changed while it was in
 // flight) that is answered UNKNOWN_ORDER or NOT_OPEN is 200 {orderId, status NOT_OPEN, duplicate true, reoffered
-// true}: the order is not open, and whether this request closed it is not known. NOT_OWNER stays 404; a single-offer
-// cancel keeps 404 and 409.
+// true}: the order is not open, and whether this request closed it is not known. A single-offer cancel keeps 404 and
+// 409. NOT_OWNER is answered as UNKNOWN_ORDER everywhere (rest::clientReason).
 //
 // Read cache: an identical open-orders or balances read of one user inside GATEWAY_QUERY_MIN_INTERVAL_MS is answered
 // from the last answer (its asOf says how old); the user's cached answers are dropped when this gateway completes a
@@ -373,7 +373,7 @@ ApiResponse GatewayApi::failure(const session::Outcome &o, Asked asked) const
     if (const auto *r = std::get_if<wire::OrderReject>(&o.reply))
     {
         m = rest::mapOrderReject(r->reason, 0 != r->refTemplateId ? r->refTemplateId : o.templateId);
-        reason = wire::money::CoreRejectReason::c_str(r->reason);
+        reason = wire::money::CoreRejectReason::c_str(rest::clientReason(r->reason));
     }
     else if (const auto *d = std::get_if<wire::DepositReject>(&o.reply))
     {
@@ -906,7 +906,7 @@ void GatewayApi::cancelOrder(const Ex &ex, std::int64_t orderId)
 #ifndef GW_NC_NO_CANCEL_REOFFER_RULE
                 const auto *reject = std::get_if<wire::OrderReject>(&o.reply);
                 if (!keyed && reoffered && nullptr != reject &&
-                    (wire::money::CoreRejectReason::UNKNOWN_ORDER == reject->reason ||
+                    (wire::money::CoreRejectReason::UNKNOWN_ORDER == rest::clientReason(reject->reason) ||
                         wire::money::CoreRejectReason::NOT_OPEN == reject->reason))
                 {
                     // offered more than once: the first offer may have closed the order
@@ -1079,12 +1079,13 @@ void GatewayApi::bulkCancel(const Ex &ex)
                         if (const auto *r = std::get_if<wire::OrderReject>(&o.reply))
                         {
                             using R = wire::money::CoreRejectReason;
-                            if (R::NOT_OPEN == r->reason || (reoffered && R::UNKNOWN_ORDER == r->reason))
+                            const R::Value why = rest::clientReason(r->reason);
+                            if (R::NOT_OPEN == why || (reoffered && R::UNKNOWN_ORDER == why))
                             {
                                 settle(i, head + "\"NOT_OPEN\"" + tail, false);
                                 return;
                             }
-                            if (R::UNKNOWN_ORDER == r->reason || R::NOT_OWNER == r->reason)
+                            if (R::UNKNOWN_ORDER == why)
                             {
                                 settle(i, head + "\"NOT_FOUND\"" + tail, false);
                                 return;

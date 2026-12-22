@@ -54,6 +54,7 @@ public:
     ~PgUserStore() override;
 
     StoreStatus reserveUserId(int worker, const std::string &username, std::int64_t &userId) override;
+    void returnUserId(std::int64_t userId) override;
     StoreStatus insertUser(int worker, std::int64_t userId, const std::string &username, const std::string &passwordHash,
         const std::string &tokenHash) override;
     StoreStatus findByUsername(int worker, const std::string &username, StoredUser &out) override;
@@ -81,6 +82,10 @@ private:
     std::atomic<std::uint64_t> m_connectAttempts{ 0 };
     std::atomic<std::int64_t> m_retryAtNs{ 0 };      // no connect before this (steady clock)
     pg::WarnLimiter m_warns;
+    // ids of refused registrations, taken before the sequence; at most one per registration in progress, and lost at a
+    // restart (the sequence goes on behind them)
+    std::mutex m_returnedMutex;
+    std::vector<std::int64_t> m_returned;
     mutable std::mutex m_stateMutex;
     std::string m_state = "not connected";
 };

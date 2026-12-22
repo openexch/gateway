@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "gateway/common/UserStore.h"
 
@@ -21,6 +22,7 @@ public:
     std::mutex mutex;
     std::map<std::int64_t, StoredUser> users;
     std::int64_t nextId = 100000;
+    std::vector<std::int64_t> returned; // ids of refused registrations, handed out first
     std::atomic<bool> down{ false };
     std::atomic<int> calls{ 0 };
     std::atomic<int> tokenDelayMs{ 0 }; // a slow token lookup (a PG round trip under load)
@@ -40,8 +42,19 @@ public:
                 return StoreStatus::CONFLICT;
             }
         }
+        if (!returned.empty())
+        {
+            userId = returned.back();
+            returned.pop_back();
+            return StoreStatus::OK;
+        }
         userId = nextId++;
         return StoreStatus::OK;
+    }
+    void returnUserId(std::int64_t userId) override
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        returned.push_back(userId);
     }
     StoreStatus insertUser(int, std::int64_t userId, const std::string &username, const std::string &passwordHash,
         const std::string &tokenHash) override
