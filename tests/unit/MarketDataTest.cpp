@@ -531,6 +531,17 @@ TEST(md_settings_environment_id)
         joined(bad.errors));
 }
 
+// An archive names a wrong credential 3 s after the proof: a shorter archive timeout reports a timeout instead.
+TEST(md_archive_timeout_leaves_room_for_a_refused_credential)
+{
+    const auto p = md(mdEnv());
+    CHECK_MSG(p.ok(), joined(p.errors));
+    CHECK(5000 == p.settings.archiveTimeoutMs && 10'000 == p.settings.common.dutyWatchdogMs);
+    auto env = mdEnv();
+    env["MD_DUTY_WATCHDOG_MS"] = "5000";
+    CHECK(hasLine(md(env).errors, "invalid setting: MD_ARCHIVE_TIMEOUT_MS: 5000 is not below MD_DUTY_WATCHDOG_MS (5000)"));
+}
+
 TEST(md_settings_required_keys)
 {
     const std::vector<std::string> required = { "MD_DRIVER_MODE", "MD_DRIVER_DIR", "MD_INSTANCE_ID",

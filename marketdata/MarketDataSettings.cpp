@@ -525,7 +525,7 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
     c.ioThreads = positive(r, "MD_IO_THREADS", c.ioThreads);
     c.idle = readIdleMode(r, "MD_IDLE");
     c.commandRing = positive(r, "MD_COMMAND_RING", c.commandRing);
-    c.dutyWatchdogMs = positive(r, "MD_DUTY_WATCHDOG_MS", c.dutyWatchdogMs);
+    c.dutyWatchdogMs = positive(r, "MD_DUTY_WATCHDOG_MS", 10'000);
     c.stopTimeoutMs = positive(r, "MD_STOP_TIMEOUT_MS", c.stopTimeoutMs);
     c.statusIntervalMs = positive(r, "MD_STATUS_INTERVAL_MS", c.statusIntervalMs);
     c.maxConnections = s.wsMaxConnections;

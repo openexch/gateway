@@ -52,7 +52,7 @@
 //   counted from the request head on), MD_SOURCE_MAX_PENDING 8 (of those, requests still being answered),
 //   MD_WS_QUEUE_BYTES 524288,
 //   MD_WS_UNWRITABLE_CLOSE_MS 30000, MD_WS_IDLE_MS 60000, MD_WS_MAX_FRAME 65536;
-//   the trade path's: MD_ARCHIVE_TIMEOUT_MS 3000 (an archive control call, a replay that never connects, an endpoint
+//   the trade path's: MD_ARCHIVE_TIMEOUT_MS 5000 (an archive control call, a replay that never connects, an endpoint
 //   that never resolves; below MD_DUTY_WATCHDOG_MS: such a call blocks the duty thread), MD_SOURCE_BACKOFF_MS 1000 (a
 //   journal source that faulted is asked again after this), MD_GAP_RESCAN_MS 5000 (a GAP re-reads every source from its
 //   chain start this often), MD_PG_STATEMENT_TIMEOUT_MS 3000 (every market history statement and connect),
@@ -66,7 +66,7 @@
 //   CIDR list, a peer inside it is a proxy and the source is read from MD_CLIENT_IP_HEADER, default X-Forwarded-For;
 //   or exactly `none`, the TCP peer is the client, refused when MD_PUBLIC_BIND is a loopback address),
 //   MD_SOURCE_IPV6_PREFIX 64 (an IPv6 source's budget is shared by its /64; 1 to 128);
-//   the process shell's: MD_IO_THREADS 2, MD_IDLE busy_spin|backoff|sleep (unset backoff), MD_COMMAND_RING 4096, MD_DUTY_WATCHDOG_MS 5000,
+//   the process shell's: MD_IO_THREADS 2, MD_IDLE busy_spin|backoff|sleep (unset backoff), MD_COMMAND_RING 4096, MD_DUTY_WATCHDOG_MS 10000,
 //   MD_STOP_TIMEOUT_MS 2000, MD_STATUS_INTERVAL_MS 100, MD_EMBEDDED_RETRY_MS 1000 (embedded only);
 //   the ME session's: MD_ME_RECONNECT_MS 1000 (a closed or failed session is replaced after this),
 //   MD_ME_INGRESS_CHANNEL aeron:udp?term-length=64k|mtu=1408 (a full aeron:udp URI naming term-length and mtu; the
@@ -116,7 +116,7 @@ struct MarketDataSettings
     std::int64_t wsUnwritableCloseMs = 30'000;
     std::int64_t wsIdleMs = 60'000;
     std::int64_t wsMaxFrame = 65'536;
-    std::int64_t archiveTimeoutMs = 3000;
+    std::int64_t archiveTimeoutMs = 5000; // above the 3 s in which an archive names a wrong credential
     std::int64_t sourceBackoffMs = 1000;
     std::int64_t gapRescanMs = 5000;
     std::int64_t pgStatementTimeoutMs = 3000;
