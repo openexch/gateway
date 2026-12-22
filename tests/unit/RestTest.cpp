@@ -206,7 +206,6 @@ TEST(rest_status_table)
         { R::UNSUPPORTED_TIF, 400, "VALIDATION", false, false },
         { R::UNAUTHORIZED_CLASS, 403, "FORBIDDEN", false, false },
         { R::UNKNOWN_ORDER, 404, "NOT_FOUND", false, false },
-        { R::NOT_OWNER, 404, "NOT_FOUND", false, false },
         { R::UNKNOWN_MARKET, 404, "NOT_FOUND", false, false },
         { R::REQUEST_ID_PAYLOAD_MISMATCH, 409, "CONFLICT", false, false },
         { R::DUPLICATE_CLIENT_ORDER_ID, 409, "CONFLICT", false, false },
@@ -248,6 +247,18 @@ TEST(rest_status_table)
         covered.insert(r.reason);
     }
     CHECK(rest::mapOrderReject(R::UNAUTHORIZED_CLASS, wire::tid::CREATE_ORDER).critical);
+    // NOT_OWNER is an unknown order for a command that names one, and a credential defect for any other
+    for (const std::uint16_t t : { wire::tid::CANCEL_ORDER, wire::tid::AMEND_ORDER })
+    {
+        const rest::Mapping m = rest::mapOrderReject(R::NOT_OWNER, t);
+        CHECK(404 == m.status && std::string("NOT_FOUND") == m.code && !m.critical && !m.keyFinal && !m.defect);
+    }
+    for (const std::uint16_t t : { wire::tid::CREATE_ORDER, wire::tid::REQUEST_ORDER_SNAPSHOT, wire::tid::REQUEST_USER_BALANCES })
+    {
+        const rest::Mapping m = rest::mapOrderReject(R::NOT_OWNER, t);
+        CHECK(403 == m.status && std::string("FORBIDDEN") == m.code && m.critical && !m.keyFinal && !m.defect);
+    }
+    covered.insert(R::NOT_OWNER);
     // INVALID on a query or a cancel is a gateway defect (the gateway sent a shape the core refused)
     CHECK(rest::mapOrderReject(R::INVALID, wire::tid::REQUEST_ORDER_SNAPSHOT).defect);
     CHECK(rest::mapOrderReject(R::INVALID, wire::tid::CANCEL_ORDER).defect);

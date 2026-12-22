@@ -734,12 +734,25 @@ TEST(token_stale_key_is_never_silently_ignored)
         "use GATEWAY_TOKEN_STALE_MS");
     onlyProblem(st(with(streamEnv(), { { "GATEWAY_TOKEN_CACHE_STALE_MS", "1000" } })), "GATEWAY_TOKEN_CACHE_STALE_MS",
         "use GATEWAY_TOKEN_STALE_MS");
-    const auto ok = st(with(streamEnv(), { { "GATEWAY_TOKEN_STALE_MS", "1000" } }));
+    const auto ok = st(with(streamEnv(), { { "GATEWAY_TOKEN_STALE_MS", "1000" }, { "GATEWAY_TOKEN_CACHE_TTL_MS", "1000" } }));
     // the bound is short by default and cannot be set long
     CHECK(30'000 == st(streamEnv()).settings.common.tokenStaleMs && 30'000 == gw(gatewayEnv()).settings.common.tokenStaleMs);
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_TOKEN_STALE_MS", "60001" } })), "GATEWAY_TOKEN_STALE_MS must be at most 60000");
     CHECK(gw(with(gatewayEnv(), { { "GATEWAY_TOKEN_STALE_MS", "60000" } })).ok());
     CHECK_MSG(ok.ok() && 1000 == ok.settings.common.tokenStaleMs, joined(ok.errors));
+}
+
+// The TTL serves a token without asking the store: above the stale bound it would undo that bound.
+TEST(token_cache_ttl_is_not_above_the_stale_bound)
+{
+    const auto ttl = [](const char *value) { return std::pair<std::string, std::string>("GATEWAY_TOKEN_CACHE_TTL_MS", value); };
+    const char *text = "GATEWAY_TOKEN_CACHE_TTL_MS (600000) must not be above GATEWAY_TOKEN_STALE_MS (30000)";
+    onlyProblem(gw(with(gatewayEnv(), { ttl("600000") })), text);
+    onlyProblem(st(with(streamEnv(), { ttl("600000") })), text);
+    onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_TOKEN_STALE_MS", "4000" } })), "GATEWAY_TOKEN_CACHE_TTL_MS (5000)",
+        "GATEWAY_TOKEN_STALE_MS (4000)");
+    CHECK(gw(with(gatewayEnv(), { ttl("30000") })).ok());
+    CHECK(gw(with(gatewayEnv(), { ttl("60000"), { "GATEWAY_TOKEN_STALE_MS", "60000" } })).ok());
 }
 
 TEST(cors_star_is_refused)

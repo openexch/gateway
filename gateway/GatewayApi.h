@@ -21,6 +21,7 @@
 #include "gateway/common/History.h"
 #include "gateway/common/HttpServer.h"
 #include "gateway/common/LatencyHistogram.h"
+#include "gateway/common/PgConn.h"
 #include "gateway/common/RateLimit.h"
 #include "gateway/common/SessionParts.h"
 #include "gateway/common/Settings.h"
@@ -205,7 +206,10 @@ private:
     bool takePrincipal(const Ex &ex, const char *route, std::int64_t userId, std::int64_t cost);
     bool ask(const Ex &ex, const char *route, bool treasury, session::Command command,
         std::function<void(const session::Outcome &)> done);
-    ApiResponse failure(const session::Outcome &o, Asked asked) const;
+    ApiResponse failure(const session::Outcome &o, Asked asked);
+    // Counts and logs a NOT_OWNER answer of the core, whatever the client is told; any other outcome is ignored. Called
+    // once per answer.
+    void noteNotOwner(const session::Outcome &o);
     std::shared_ptr<const session::CoreConfig> loadedConfig(const Ex &ex, const char *route);
     void readOpenOrders(std::int64_t userId, std::shared_ptr<OpenOrders> state,
         std::function<void(std::shared_ptr<OpenOrders>)> done);
@@ -287,6 +291,12 @@ private:
     std::atomic<std::uint64_t> m_cancelReoffered{ 0 };
     std::atomic<std::uint64_t> m_fundingDeposits{ 0 };
     std::atomic<std::uint64_t> m_userIdConflicts{ 0 };
+    // NOT_OWNER answers: to a command that names an order, and to any other (this gateway's credential is wrong). A log
+    // line each at most once a minute, held back separately, so the first kind never hides the second.
+    std::atomic<std::uint64_t> m_notOwnerOrder{ 0 };
+    std::atomic<std::uint64_t> m_notOwnerCredential{ 0 };
+    pg::WarnLimiter m_notOwnerOrderLog;
+    pg::WarnLimiter m_notOwnerCredentialLog;
     std::atomic<std::uint64_t> m_authRateLimited{ 0 };
     std::atomic<std::uint64_t> m_edgeRateLimited{ 0 };
     std::atomic<std::uint64_t> m_hashBusy{ 0 };
