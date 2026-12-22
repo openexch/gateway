@@ -13,6 +13,7 @@
 #include "cluster_tools/runtime/Supervisor.h"
 
 #include "gateway/common/ExitCodes.h"
+#include "gateway/common/JournalLine.h"
 
 #include "JournalSources.h"
 
@@ -94,7 +95,7 @@ public:
             m_followers.push_back(std::make_unique<aa::ChainFollower>(i, config, follow, m_memo, context.aeron,
                 monitor(), [this] { invokerStep(); }, &shared.archiveMetrics, this, aa::ArchiveSourceSeams{},
                 [](const std::string &message) {
-                    std::fprintf(stderr, "oe-marketdata: FATAL archive client: %s (exit 70)\n", message.c_str());
+                    stderrLine(Priority::CRITICAL, "oe-marketdata: FATAL archive client: %s (exit 70)\n", message.c_str());
                     std::fflush(stderr);
                     std::_Exit(exit_code::SOFTWARE);
                 }));
@@ -314,7 +315,7 @@ private:
                 ? std::string(" (re-scanned every ") + std::to_string(m_settings.gapRescanMs) + " ms)"
                 : std::string(" (the trade path is parked; the book path serves)")));
             // the log ring drains on the main thread; the halt line also goes straight to stderr for the operator
-            std::fprintf(stderr, "oe-marketdata: CRITICAL trade path halt %s: %s\n", nameOf(h), detail.c_str());
+            stderrLine(Priority::CRITICAL, "oe-marketdata: CRITICAL trade path halt %s: %s\n", nameOf(h), detail.c_str());
             std::fflush(stderr);
         }
     }

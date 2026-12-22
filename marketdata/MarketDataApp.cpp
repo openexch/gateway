@@ -14,6 +14,7 @@
 
 #include "gateway/common/Admin.h"
 #include "gateway/common/Environment.h"
+#include "gateway/common/JournalLine.h"
 #include "gateway/common/ProcessShell.h"
 
 #include "BookCore.h"
@@ -549,7 +550,7 @@ int marketDataMain()
     writer.arrivalClockUs = &wallClockUs;
     if (const int code = writer.startCheck(); 0 != code)
     {
-        std::fprintf(stderr, "oe-marketdata: refused to start (exit %d)\n", code);
+        stderrLine(Priority::ERROR, "oe-marketdata: refused to start (exit %d)\n", code);
         std::fflush(stderr);
         std::_Exit(code);
     }

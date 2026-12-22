@@ -18,6 +18,7 @@
 
 #include "gateway/common/CoreSession.h"
 #include "gateway/common/ExitCodes.h"
+#include "gateway/common/JournalLine.h"
 
 #include "EngineStatus.h"
 #include "EnginePoller.h"
@@ -373,7 +374,7 @@ private:
     aa::ExitAction exitAction()
     {
         return [](const std::string &message) {
-            std::fprintf(stderr, "oe-projector: FATAL archive client: %s (exit 70)\n", message.c_str());
+            stderrLine(Priority::CRITICAL, "oe-projector: FATAL archive client: %s (exit 70)\n", message.c_str());
             std::fflush(stderr);
             std::_Exit(exit_code::SOFTWARE);
         };

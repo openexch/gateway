@@ -1,6 +1,7 @@
 #include "HistoryWriter.h"
 
 #include <pthread.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <string>
 
 #include "gateway/common/ExitCodes.h"
+#include "gateway/common/JournalLine.h"
 
 namespace openexchange { namespace gateway { namespace marketdata {
 
@@ -28,7 +30,7 @@ int HistoryWriter::startCheck()
     std::string error;
     if (!connectHistory(m_conn, m_settings.pg, error))
     {
-        std::fprintf(stderr, "oe-marketdata: market history unreachable at start: %s: the trade path waits for it (retried "
+        stderrLine(Priority::INFO, "oe-marketdata: market history unreachable at start: %s: the trade path waits for it (retried "
             "every %lld ms); the book path serves\n", error.c_str(), static_cast<long long>(m_settings.retryMs));
         m_ledger.setError(error);
         return 0;
@@ -82,7 +84,7 @@ bool HistoryWriter::open()
             failed("reading the recent tape and candles: " + error);
             return false;
         }
-        std::fprintf(stderr, "oe-marketdata: market history: %s; writer lock held; md_state: %s\n", detail.c_str(),
+        stderrLine(Priority::INFO, "oe-marketdata: market history: %s; writer lock held; md_state: %s\n", detail.c_str(),
             stateText(state).c_str());
         m_ledger.publishState(state, std::move(seed));
         m_statePublished = true;
@@ -93,7 +95,7 @@ bool HistoryWriter::open()
 
 void HistoryWriter::fatal(int code, const std::string &text)
 {
-    std::fprintf(stderr, "oe-marketdata: CRITICAL %s (exit %d)\n", text.c_str(), code);
+    stderrLine(Priority::CRITICAL, "oe-marketdata: CRITICAL %s (exit %d)\n", text.c_str(), code);
     std::fflush(stderr);
     m_ledger.setError(text);
     m_ledger.writable.store(false, std::memory_order_release);
@@ -110,8 +112,9 @@ void HistoryWriter::failed(const std::string &what)
     std::uint64_t held = 0;
     if (m_warn.take(5'000'000'000LL, held))
     {
-        std::fprintf(stderr, "oe-marketdata: WARN market history: %s (%llu more held back); pending trades are kept and "
-            "committed when it returns\n", what.c_str(), static_cast<unsigned long long>(held));
+        stderrLine(Priority::WARNING, "oe-marketdata: %smarket history: %s (%llu more held back); pending trades are kept and "
+            "committed when it returns\n", journalStream(STDERR_FILENO) ? "" : "WARN ", what.c_str(),
+            static_cast<unsigned long long>(held));
     }
 }
 
@@ -128,7 +131,7 @@ std::function<void()> HistoryWriter::pauseHook(const CommitBatch &batch)
         const std::int64_t from = batch.fromSeq + 1;
         const std::int64_t to = batch.toSeq;
         return [ms, from, to] {
-            std::fprintf(stderr, "oe-marketdata: test build: commit of journalSeq %lld..%lld paused %lld ms before COMMIT\n",
+            stderrLine(Priority::INFO, "oe-marketdata: test build: commit of journalSeq %lld..%lld paused %lld ms before COMMIT\n",
                 static_cast<long long>(from), static_cast<long long>(to), ms);
             std::fflush(stderr);
             std::this_thread::sleep_for(std::chrono::milliseconds(ms));
@@ -232,7 +235,7 @@ void HistoryWriter::run()
                 {
                     m_wasDown = false;
                     m_ledger.recoveries.fetch_add(1, std::memory_order_relaxed);
-                    std::fprintf(stderr, "oe-marketdata: market history writable again at journalSeq %lld\n",
+                    stderrLine(Priority::INFO, "oe-marketdata: market history writable again at journalSeq %lld\n",
                         static_cast<long long>(batch.toSeq));
                 }
                 m_ledger.writable.store(true, std::memory_order_release);

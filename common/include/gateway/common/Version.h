@@ -6,6 +6,7 @@
 #include <string>
 
 #include "gateway/build_info.h"
+#include "gateway/common/JournalLine.h"
 
 namespace openexchange { namespace gateway {
 
@@ -57,7 +58,7 @@ inline int commandLine(int argc, char **argv, const char *processName, std::stri
         return printDescription(describe());
     }
     const char *refused = 0 == std::strcmp("--version", argv[1]) ? argv[2] : argv[1];
-    std::fprintf(stderr, "%s: argument '%s' is not taken\nusage: %s [--version] (settings from the environment)\n",
+    stderrLine(Priority::ERROR, "%s: argument '%s' is not taken\nusage: %s [--version] (settings from the environment)\n",
         processName, refused, processName);
     return 64;
 }

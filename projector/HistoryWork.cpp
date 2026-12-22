@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "gateway/common/JournalLine.h"
+
 namespace openexchange { namespace gateway { namespace projector {
 
 using pg::Exec;
@@ -647,7 +649,7 @@ void HistoryWork::committed(const StateAdvance &advance)
     m_stats.replayRows.fetch_add(m_outcome.replaysRecorded.size(), std::memory_order_relaxed);
     for (const Conflict &c : m_outcome.conflicts)
     {
-        std::fprintf(stderr, "oe-projector: CRITICAL payload conflict at journalSeq %lld from source %s: stored sha256 %s, "
+        stderrLine(Priority::CRITICAL, "oe-projector: CRITICAL payload conflict at journalSeq %lld from source %s: stored sha256 %s, "
             "read sha256 %s; nothing further is applied from that source\n", static_cast<long long>(c.seq),
             c.sourceName.c_str(), c.storedSha256.c_str(), c.readSha256.c_str());
     }
