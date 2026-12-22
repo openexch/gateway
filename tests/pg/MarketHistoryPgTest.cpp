@@ -468,6 +468,7 @@ TEST(md_candles_batch_splits)
 TEST(md_writer_outage)
 {
     const std::string url = gwtest::freshDatabase("md_outage");
+    gwtest::sql(url, marketHistorySchemaSql()); // not under the writer's short deadline
     const std::vector<PendingEntry> j = journal(23, 900);
     TradeLedger ledger(4096);
     HistoryWriterSettings s;

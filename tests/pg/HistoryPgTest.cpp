@@ -293,6 +293,7 @@ void walk(const std::string &url, history::Kind kind)
 struct HttpRig
 {
     GatewaySettings g;
+    std::unique_ptr<PgUserStore> setup; // the schema and the demo users, under a normal deadline
     std::unique_ptr<PgUserStore> users;
     std::unique_ptr<PgHistoryStore> history;
     std::unique_ptr<WorkPool> storePool;
@@ -333,6 +334,12 @@ struct HttpRig
         PgSettings ps;
         ps.url = url;
         ps.workers = 2;
+        // the case's deadline is for its own requests: a slow machine may need longer to create the schema
+        ps.statementTimeoutMs = 10'000;
+        setup = std::make_unique<PgUserStore>(ps);
+        StoredUser none;
+        CHECK_MSG(StoreStatus::NOT_FOUND == setup->findByToken(0, std::string(crypto::view(crypto::sha256("none"))), none),
+            setup->state());
         ps.statementTimeoutMs = timeoutMs;
         users = std::make_unique<PgUserStore>(ps);
         history = std::make_unique<PgHistoryStore>(historySettings(historyUrl.empty() ? url : historyUrl, historyWorkers,
@@ -411,8 +418,8 @@ struct HttpRig
     std::int64_t user(const std::string &name, const std::string &password)
     {
         std::int64_t id = 0;
-        CHECK(StoreStatus::OK == users->reserveUserId(0, name, id));
-        CHECK(StoreStatus::OK == users->insertUser(0, id, name, password::hash(password, 1000),
+        CHECK(StoreStatus::OK == setup->reserveUserId(0, name, id));
+        CHECK(StoreStatus::OK == setup->insertUser(0, id, name, password::hash(password, 1000),
             std::string(crypto::view(crypto::sha256("seed-token-" + name)))));
         return id;
     }
