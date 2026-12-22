@@ -351,7 +351,9 @@ always comes from that follower. The leader is the live node (`/health` 200) tha
 briefly read negative. The snapshot block reads `<prefix>snapshot_last_log_position` and
 `<prefix>snapshot_state_hash` (prefix `core_` or `match_`); the hash is a CRC32C of the snapshot payload, taken
 only when it is all digits, and nodes that report one hash at one position read `matched`. A node that cannot
-name its hash omits the series. `version` and `buildCommit` come from the `version=` and `build=` tokens at the
+name its hash omits the series. A core member in shadow mode writes a stub, which has no hash: there the images
+two producers wrote at one position are compared (`core_snapshot_images_position`, `core_snapshot_image_digest`).
+The last election's time is the leader's `<prefix>cluster_role_since_ms`. `version` and `buildCommit` come from the `version=` and `build=` tokens at the
 end of `/health` (`commit=` stays the commit log position); an engine build without them shows null, and a
 build without a release stamp shows `unknown`. Fields no node supplies are null and render as a dash: entries
 behind, election duration, first entry position, order entry reopened. Each instance

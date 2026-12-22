@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <set>
+#include <utility>
 
 #include "gateway/build_info.h"
 #include "gateway/common/Api.h"
@@ -15,6 +17,10 @@ constexpr std::int64_t MICROS_PER_SECOND = 1'000'000;
 // A snapshot's age is whole seconds and moves while the snapshot does not: two rounds name the same snapshot when
 // their derived times are within 2 s of each other (the age's truncation and the poll's jitter).
 constexpr std::int64_t AGE_SLACK_US = 1'999'000;
+// <prefix>cluster_role of a leader.
+constexpr std::int64_t LEADER_ROLE_CODE = 2;
+// How far a node's clock may be ahead of this process's before its time is no time.
+constexpr std::int64_t MAX_CLOCK_AHEAD_MS = 60'000;
 
 bool parseInt(std::string_view text, std::int64_t &out)
 {
@@ -209,6 +215,46 @@ std::map<std::string, std::string> parseMetrics(std::string_view body)
     return out;
 }
 
+std::vector<SnapshotImage> parseSnapshotImages(std::string_view body, std::string_view name)
+{
+    constexpr std::string_view PRODUCER = "producer=\"";
+    std::vector<SnapshotImage> out;
+    std::size_t start = 0;
+    while (start < body.size())
+    {
+        const std::size_t end = std::min(body.find('\n', start), body.size());
+        std::string_view line = body.substr(start, end - start);
+        start = end + 1;
+        if (!line.empty() && '\r' == line.back())
+        {
+            line.remove_suffix(1);
+        }
+        if (line.size() <= name.size() || line.substr(0, name.size()) != name || '{' != line[name.size()])
+        {
+            continue;
+        }
+        const std::size_t close = line.find("} ");
+        const std::string_view labels = line.substr(0, close);
+        const std::size_t at = labels.find(PRODUCER);
+        if (close == std::string_view::npos || at == std::string_view::npos)
+        {
+            return {};
+        }
+        std::string_view producer = labels.substr(at + PRODUCER.size());
+        producer = producer.substr(0, producer.find('"'));
+        SnapshotImage image;
+        image.digest = std::string(line.substr(close + 2));
+        if (producer.size() < 2 || ('F' != producer[0] && 'R' != producer[0]) ||
+            !parseInt(producer.substr(1), image.id) || image.id < 0 || !isDigits(image.digest))
+        {
+            return {};
+        }
+        image.kind = producer[0];
+        out.push_back(std::move(image));
+    }
+    return out;
+}
+
 std::optional<std::int64_t> metricInt(const std::map<std::string, std::string> &metrics, const std::string &name)
 {
     const auto it = metrics.find(name);
@@ -344,6 +390,25 @@ NodeView ClusterModel::readNode(const NodeEndpointSpec &spec, const NodeSample &
     if (hash != m.end() && isDigits(hash->second))
     {
         v.snapshot.stateHash = hash->second;
+        v.snapshot.kind = std::string("full");
+    }
+    else if (v.snapshot.position && 1 == metricInt(m, m_prefix + "snapshot_mode").value_or(0))
+    {
+        v.snapshot.kind = std::string("stub");
+    }
+    const std::optional<std::int64_t> images = metricInt(m, m_prefix + "snapshot_images_position");
+    if (images && *images >= 0)
+    {
+        v.imagesPosition = images;
+        v.imagesConflict = 0 != metricInt(m, m_prefix + "snapshot_images_conflict").value_or(0);
+        v.images = parseSnapshotImages(s.metricsBody, m_prefix + "snapshot_image_digest");
+    }
+    // role and time come from one answer: a node that has just lost the lead names no leadership
+    const std::optional<std::int64_t> since = metricInt(m, m_prefix + "cluster_role_since_ms");
+    if (LEADER_ROLE_CODE == metricInt(m, m_prefix + "cluster_role").value_or(-1) && since && *since > 0 &&
+        *since <= nowUs / MICROS_PER_MILLI + MAX_CLOCK_AHEAD_MS)
+    {
+        v.leaderSinceUs = *since * MICROS_PER_MILLI;
     }
     return v;
 }
@@ -399,6 +464,8 @@ void ClusterModel::deriveSnapshot()
 {
     m_snapshot = SnapshotView{};
     m_diverged.clear();
+    m_divergedReplicas.clear();
+    m_comparedPosition.reset();
     for (const NodeView &n : m_nodes)
     {
         if (n.snapshot.position && (!m_snapshot.position || *n.snapshot.position > *m_snapshot.position))
@@ -420,6 +487,12 @@ void ClusterModel::deriveSnapshot()
         return;
     }
     m_snapshot.agreement = snapshotAgreement(m_nodes, *m_snapshot.position, m_diverged);
+    if (!m_snapshot.agreement)
+    {
+        deriveImageAgreement();
+        return;
+    }
+    m_comparedPosition = m_snapshot.position;
     for (NodeView &n : m_nodes)
     {
         if (!m_snapshot.agreement || !n.snapshot.position || *n.snapshot.position != *m_snapshot.position ||
@@ -430,6 +503,104 @@ void ClusterModel::deriveSnapshot()
         const bool off = std::find(m_diverged.begin(), m_diverged.end(), n.id) != m_diverged.end();
         n.snapshot.agreement = std::string(off ? "diverged" : "matched");
     }
+}
+
+// Shadow mode: the members' snapshots are stubs, so the images their producers wrote are what can agree or differ.
+void ClusterModel::deriveImageAgreement()
+{
+    std::optional<std::int64_t> position;
+    for (const NodeView &n : m_nodes)
+    {
+        if (n.imagesPosition && !n.images.empty() && (!position || *n.imagesPosition > *position))
+        {
+            position = n.imagesPosition;
+        }
+    }
+    if (!position)
+    {
+        return;
+    }
+    using Producer = std::pair<char, std::int64_t>;
+    std::set<Producer> producers;
+    std::map<std::string, std::set<Producer>> byDigest;
+    bool conflict = false;
+    for (const NodeView &n : m_nodes)
+    {
+        if (n.imagesPosition != position)
+        {
+            continue;
+        }
+        conflict = conflict || n.imagesConflict;
+        for (const SnapshotImage &i : n.images)
+        {
+            producers.insert({ i.kind, i.id });
+            byDigest[i.digest].insert({ i.kind, i.id });
+        }
+    }
+    const bool matched = 1 == byDigest.size() && !conflict;
+    if (matched && producers.size() < 2)
+    {
+        return; // one producer's image proves nothing
+    }
+    m_comparedPosition = position;
+    m_snapshot.agreement = std::string(matched ? "matched" : "diverged");
+    std::set<Producer> diverged;
+    if (!matched)
+    {
+        std::size_t best = 0;
+        for (const auto &[digest, by] : byDigest)
+        {
+            best = std::max(best, by.size());
+        }
+        const auto holdsMost = [best](const auto &d) { return d.second.size() == best; };
+        // one digest here is a conflict in something else than the state: it does not say which image is wrong
+        const bool majority = byDigest.size() > 1 && 1 == std::count_if(byDigest.begin(), byDigest.end(), holdsMost);
+        for (const auto &[digest, by] : byDigest)
+        {
+            if (!majority || by.size() != best)
+            {
+                diverged.insert(by.begin(), by.end());
+            }
+        }
+    }
+    for (const auto &[kind, id] : diverged)
+    {
+        ('F' == kind ? m_diverged : m_divergedReplicas).push_back(id);
+    }
+    // the row of a node that wrote one of these images at its own snapshot's position
+    for (NodeView &n : m_nodes)
+    {
+        if (n.snapshot.position != position || n.snapshot.stateHash)
+        {
+            continue;
+        }
+        for (const auto &[digest, by] : byDigest)
+        {
+            if (0 != by.count({ 'F', n.id }))
+            {
+                n.snapshot.stateHash = digest;
+                n.snapshot.agreement = std::string(0 != diverged.count({ 'F', n.id }) ? "diverged" : "matched");
+            }
+        }
+    }
+}
+
+// The present leader's own account of when it took the lead. What this process saw of the change stays beside it.
+void ClusterModel::deriveLastElection(const NodeView &lead)
+{
+    if (!lead.leaderSinceUs || !m_term)
+    {
+        return;
+    }
+    if (!m_lastElection || m_lastElection->leaderId != m_leaderId || m_lastElection->term != m_term ||
+        m_lastElection->previousTerm == m_term) // the old leader came back in its own term: that elected nobody
+    {
+        m_lastElection = Election{};
+        m_lastElection->phase = "end";
+        m_lastElection->term = m_term;
+        m_lastElection->leaderId = m_leaderId;
+    }
+    m_lastElection->observedAtUs = *lead.leaderSinceUs;
 }
 
 std::vector<Election> ClusterModel::ingest(const std::vector<NodeSample> &round, std::int64_t nowUs)
@@ -524,6 +695,7 @@ std::vector<Election> ClusterModel::ingest(const std::vector<NodeSample> &round,
         m_knownTerm = m_term;
         m_knownLeaderCommit = nullptr != lead ? lead->commitPosition : std::nullopt;
         m_knownLeaderSeenUs = nowUs;
+        deriveLastElection(*lead);
     }
     else if (m_knownLeader && !m_electionOpen && !conflict)
     {
@@ -565,7 +737,7 @@ std::string ClusterModel::json() const
             num(n.commitPosition) + ",\"appliedPosition\":" + num(n.appliedPosition) + ",\"behindBytes\":" +
             num(n.behindBytes) + ",\"entriesBehind\":null,\"snapshot\":{\"position\":" + num(n.snapshot.position) +
             ",\"atUs\":" + num(n.snapshot.atUs) + ",\"stateHash\":" + str(n.snapshot.stateHash) + ",\"agreement\":" +
-            str(n.snapshot.agreement) + "},\"version\":" + str(n.version) + ",\"buildCommit\":" + str(n.buildCommit) +
+            str(n.snapshot.agreement) + ",\"kind\":" + str(n.snapshot.kind) + "},\"version\":" + str(n.version) + ",\"buildCommit\":" + str(n.buildCommit) +
             ",\"error\":" +
 #ifdef GW_NC_ENGINE_ERROR_TEXT
             str(n.errorDetail ? n.errorDetail : n.error) + "}"; // test-only control: the failure text in the frame
@@ -586,7 +758,8 @@ std::string ClusterModel::json() const
         out += "null";
     }
     out += ",\"snapshot\":{\"position\":" + num(m_snapshot.position) + ",\"atUs\":" + num(m_snapshot.atUs) +
-        ",\"agreement\":" + str(m_snapshot.agreement) + ",\"divergedNodes\":" + ids(m_diverged) + "}}";
+        ",\"agreement\":" + str(m_snapshot.agreement) + ",\"comparedPosition\":" + num(m_comparedPosition) +
+        ",\"divergedNodes\":" + ids(m_diverged) + ",\"divergedReplicas\":" + ids(m_divergedReplicas) + "}}";
     return out;
 }
 

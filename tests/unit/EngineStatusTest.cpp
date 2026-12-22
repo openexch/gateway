@@ -550,6 +550,137 @@ TEST(engine_election_events)
               .empty());
 }
 
+// The election that made the present leader leader comes from that leader: it is there for a cluster in its first term
+// and after a restart of oe-stream, and the previous leader is named only when this process saw the change.
+TEST(engine_last_election_from_the_leader)
+{
+    const std::int64_t nowUs = 1'800'000'000'000'000;
+    const std::int64_t sinceMs = nowUs / 1000 - 54 * 60'000;
+    const auto since = [](std::int64_t ms) { return "core_cluster_role_since_ms " + std::to_string(ms) + "\n"; };
+    // coreMetrics says core_cluster_role 2 on every node: a follower's answer names role 0
+    const auto follower = [&](std::int64_t member, std::int64_t ms) {
+        std::string body = coreMetrics(member, -1, -1, since(ms));
+        body.replace(body.find("core_cluster_role 2"), 19, "core_cluster_role 0");
+        return body;
+    };
+    en::ClusterModel core(en::Flavor::CORE, three());
+    const auto first = core.ingest({ answered(health("LEADER", 0, 10, 10), coreMetrics(0, -1, -1, since(sinceMs))),
+                                       answered(health("FOLLOWER", 0, 10, 10), follower(1, sinceMs - 5000)),
+                                       answered(health("FOLLOWER", 0, 10, 10), follower(2, sinceMs - 5000)) },
+        nowUs);
+    CHECK(first.empty()); // known, but not an event this process saw
+    CHECK_MSG(core.lastElection().has_value(), "no last election for a cluster in its first term");
+    const json::object f = parsed(en::engineFrame(core, en::ClusterModel(en::Flavor::MATCHING_ENGINE, {})));
+    const json::value &e = f.at("core").at("lastElection");
+    if (e.is_object())
+    {
+        CHECK(sinceMs * 1000 == e.at("atUs").as_int64() && 0 == e.at("term").as_int64() && 0 == e.at("leaderId").as_int64());
+        CHECK(e.at("previousLeaderId").is_null() && e.at("previousTerm").is_null() && e.at("observedGapMs").is_null());
+    }
+    // a change this process sees: the time is the new leader's own, the previous leader and the gap are what it saw
+    const std::int64_t laterMs = nowUs / 1000 + 1500;
+    core.ingest({ silent(), answered(health("LEADER", 1, 20, 20), coreMetrics(1, -1, -1, since(laterMs))),
+                    answered(health("FOLLOWER", 1, 20, 20), follower(2, sinceMs)) },
+        nowUs + 2'000'000);
+    CHECK(core.lastElection() && laterMs * 1000 == core.lastElection()->observedAtUs);
+    CHECK(core.lastElection() && 0 == core.lastElection()->previousLeaderId.value_or(-9) &&
+        0 == core.lastElection()->previousTerm.value_or(-9) && 2000 == core.lastElection()->observedGapMs.value_or(-9));
+    // it stays while that leader leads
+    core.ingest({ answered(health("FOLLOWER", 1, 30, 30), follower(0, laterMs)),
+                    answered(health("LEADER", 1, 30, 30), coreMetrics(1, -1, -1, since(laterMs))), silent() },
+        nowUs + 3'000'000);
+    CHECK(core.lastElection() && 0 == core.lastElection()->previousLeaderId.value_or(-9));
+    // no time from an engine without the series, from a node whose metrics say it does not lead, or from the future
+    for (const std::string &body : { coreMetrics(0), follower(0, sinceMs), coreMetrics(0, -1, -1, since(-1)),
+             coreMetrics(0, -1, -1, since(nowUs / 1000 + 120'000)), coreMetrics(0, -1, -1, since(INT64_MAX)) })
+    {
+        en::ClusterModel other(en::Flavor::CORE, three());
+        other.ingest({ answered(health("LEADER", 0, 10, 10), body), silent(), silent() }, nowUs);
+        CHECK_MSG(!other.lastElection(), "a last election was made up from: " + body.substr(body.size() - 60));
+    }
+}
+
+// Shadow mode: every member's snapshot is a stub without a hash; the images two producers wrote are compared.
+TEST(engine_shadow_images_agree_or_diverge)
+{
+    using Images = std::vector<std::pair<std::string, std::string>>; // producer, digest
+    const auto shadow = [](std::int64_t member, std::int64_t snapshot, std::int64_t position, const Images &images) {
+        std::string extra = "core_snapshot_mode 1\ncore_snapshot_images_position " + std::to_string(position) + "\n";
+        for (const auto &[producer, digest] : images)
+        {
+            extra += "core_snapshot_image_digest{producer=\"" + producer + "\",copy=\"0\"} " + digest + "\n";
+        }
+        return coreMetrics(member, snapshot, 5, extra);
+    };
+    const auto round = [&](const std::string &a, const std::string &b, const std::string &c) {
+        en::ClusterModel core(en::Flavor::CORE, three());
+        core.ingest({ answered(health("LEADER", 0, 9000, 9000), a), answered(health("FOLLOWER", 0, 9000, 9000), b),
+                        answered(health("FOLLOWER", 0, 9000, 9000), c) },
+            100'000'000);
+        return core;
+    };
+    const std::string big = "18446744073709551615"; // past int64: compared as text
+
+    // stubs alone, or one producer's image: no agreement
+    const en::ClusterModel stubs = round(shadow(0, 8192, -1, {}), shadow(1, 8192, -1, {}), shadow(2, 8192, -1, {}));
+    CHECK_MSG(!stubs.snapshot().agreement && !stubs.comparedPosition(), "three stubs read as an agreement");
+    CHECK("stub" == node(stubs, 1).snapshot.kind.value_or("") && !node(stubs, 1).snapshot.stateHash);
+    const en::ClusterModel one =
+        round(shadow(0, 8192, -1, {}), shadow(1, 8192, 8192, { { "F1", big } }), shadow(2, 8192, 8192, { { "F1", big } }));
+    CHECK_MSG(!one.snapshot().agreement, "one producer's image read as an agreement");
+
+    // two producers, one digest
+    const en::ClusterModel same = round(shadow(0, 8192, -1, {}), shadow(1, 8192, 8192, { { "F1", big }, { "R0", big } }),
+        shadow(2, 8192, 8192, { { "F1", big }, { "R0", big } }));
+    CHECK_MSG("matched" == same.snapshot().agreement.value_or(""), "two equal images are no agreement");
+    CHECK(8192 == same.comparedPosition().value_or(-9) && same.divergedNodes().empty() && same.divergedReplicas().empty());
+    CHECK(big == node(same, 1).snapshot.stateHash.value_or("")); // its own image; the others wrote none
+    CHECK(!node(same, 0).snapshot.stateHash && !node(same, 2).snapshot.stateHash);
+
+    // the newest snapshot has no pair yet: the older compared position is the one named
+    const en::ClusterModel older = round(shadow(0, 16384, -1, {}), shadow(1, 16384, 8192, { { "F1", "7" }, { "R0", "7" } }),
+        shadow(2, 16384, 4096, { { "F1", "6" }, { "R0", "5" } }));
+    CHECK(16384 == older.snapshot().position.value_or(-9) && 8192 == older.comparedPosition().value_or(-9));
+    CHECK("matched" == older.snapshot().agreement.value_or(""));
+    CHECK(!node(older, 1).snapshot.stateHash); // its image is of another position than its snapshot
+    const json::object f = parsed(en::engineFrame(older, en::ClusterModel(en::Flavor::MATCHING_ENGINE, {})));
+    CHECK(8192 == f.at("core").at("snapshot").at("comparedPosition").as_int64());
+    CHECK("stub" == f.at("core").at("nodes").at(1).at("snapshot").at("kind").as_string());
+
+    // one against one: both are named, nothing says which is wrong
+    const en::ClusterModel split =
+        round(shadow(0, 8192, -1, {}), shadow(1, 8192, 8192, { { "F1", "7" }, { "R0", "8" } }), shadow(2, 8192, -1, {}));
+    CHECK_MSG("diverged" == split.snapshot().agreement.value_or(""), "two different images are not a divergence");
+    CHECK(std::vector<std::int64_t>{ 1 } == split.divergedNodes() && std::vector<std::int64_t>{ 0 } == split.divergedReplicas());
+    CHECK("diverged" == node(split, 1).snapshot.agreement.value_or(""));
+    // two against one: the one
+    const en::ClusterModel odd = round(shadow(0, 8192, -1, {}),
+        shadow(1, 8192, 8192, { { "F1", "7" }, { "R0", "7" }, { "R1", "8" } }), shadow(2, 8192, -1, {}));
+    CHECK(odd.divergedNodes().empty() && std::vector<std::int64_t>{ 1 } == odd.divergedReplicas());
+    // equal digests the core itself calls a conflict
+    const en::ClusterModel conflict = round(shadow(0, 8192, -1, {}),
+        shadow(1, 8192, 8192, { { "F1", "7" }, { "R0", "7" } }) + "core_snapshot_images_conflict 1\n", shadow(2, 8192, -1, {}));
+    CHECK_MSG("diverged" == conflict.snapshot().agreement.value_or(""), "a conflict read as an agreement");
+    CHECK(std::vector<std::int64_t>{ 1 } == conflict.divergedNodes() &&
+        std::vector<std::int64_t>{ 0 } == conflict.divergedReplicas());
+    // two members that hold different images of one producer: a divergence too
+    const en::ClusterModel relayed =
+        round(shadow(0, 8192, -1, {}), shadow(1, 8192, 8192, { { "F1", "7" } }), shadow(2, 8192, 8192, { { "F1", "8" } }));
+    CHECK("diverged" == relayed.snapshot().agreement.value_or(""));
+
+    // a line that does not read as an image drops that node's images: a difference is never left out silently
+    for (const char *bad : { "-1", "NaN", "1e3", "" })
+    {
+        const en::ClusterModel broken = round(shadow(0, 8192, -1, {}),
+            shadow(1, 8192, 8192, { { "F1", "7" }, { "R0", "7" }, { "R1", bad } }), shadow(2, 8192, -1, {}));
+        CHECK_MSG(!broken.snapshot().agreement, std::string("matched beside an unreadable digest: ") + bad);
+    }
+    CHECK(en::parseSnapshotImages("x{producer=\"Q1\"} 7\n", "x").empty());
+    CHECK(en::parseSnapshotImages("x{copy=\"0\"} 7\n", "x").empty());
+    CHECK(en::parseSnapshotImages("xy{producer=\"F1\"} 7\n# TYPE x gauge\n", "x").empty());
+    CHECK(1 == en::parseSnapshotImages("x{producer=\"F1\",copy=\"0\"} 7\r\n", "x").size());
+}
+
 TEST(engine_rate_cap)
 {
     en::FrameGate gate(1000);
