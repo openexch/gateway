@@ -90,8 +90,9 @@ are refused on subscription, and an unexpected trade halts the tape before advan
 the same credential at connect to every archive of `MD_ME_JOURNAL_ARCHIVES`: the ME settlement journal archive admits
 only a reader whose GATEWAY key the member lists in `SETTLEMENT_JOURNAL_READER_KEY_IDS`, so add that key id there on
 every ME member. A credentialed reader sends no `stopReplay` (the archive refuses it from a reader); closing the
-replay subscription ends the replay. `oe-projector` reads the core's order journal archive, which has no
-authenticator, and presents no credentials.
+replay subscription ends the replay. `oe-projector` reads the core's order journal from the member archives and
+presents the GATEWAY key of `HISTORY_PROJECTOR_CLUSTER_KEY_FILE` at connect; list its key id in
+`CORE_ARCHIVE_READER_KEY_IDS` on every core member.
 
 Sizes, timeouts and cadences are settings with defaults, not limits; `/health` shows the value in force.
 `<P>_DRIVER_TIMEOUT_MS` (default 10000) must be 3000 to 60000: below that a driver hiccup reads as a
