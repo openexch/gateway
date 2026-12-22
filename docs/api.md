@@ -817,10 +817,20 @@ alone sends no snapshot; fills flow from the next event.
 
 `engine` frame fields: `core` and `matchingEngine` each hold `{configured, term, leaderId, nodes:[{id, role, live,
 recovery, term, commitPosition, appliedPosition, behindBytes, entriesBehind, snapshot:{position, atUs, stateHash,
-agreement}, version, buildCommit, error}], lastElection, snapshot:{position, atUs, agreement, divergedNodes}}`
+agreement, kind}, version, buildCommit, error}], lastElection, snapshot:{position, atUs, agreement, comparedPosition,
+divergedNodes, divergedReplicas}}`
 (`lastElection` is null or `{atUs, previousLeaderId, leaderId, previousTerm, term, durationMs, observedGapMs}`);
 `bridge` is `{consumedJournalSeq, meJournalSeq, entriesBehind}`; `stream` is `{version, buildCommit}`, the build of
 the oe-stream instance that sent the frame (the values its `--version` prints). Fields with no source are `null`.
+
+`lastElection` is the election that made the present leader leader. `atUs`, `term` and `leaderId` come from that leader,
+so they are there for a cluster in its first term and after a restart of oe-stream; `previousLeaderId`, `previousTerm`
+and `observedGapMs` are `null` unless this oe-stream saw the change.
+
+`snapshot.agreement` is `matched` or `diverged` for the state at `snapshot.comparedPosition`, and `null` when fewer than
+two hashes could be compared. A core in shadow mode writes stub snapshots (`kind` `stub`, no `stateHash`); there the images
+two producers wrote at one position are compared, and `comparedPosition` can be older than `position`. `divergedNodes` and
+`divergedReplicas` name the producers whose hash differs from the majority, or every one when there is no majority.
 
 A node's `error` is `null` or one code of a fixed set; the frame never carries the text behind it (that names hosts and
 addresses and stays in the oe-stream process log, one line each time a node's reason changes):

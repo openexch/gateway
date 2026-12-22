@@ -41,7 +41,11 @@
 //                            (epoch microseconds, like every time point of the frames; durations stay *Ms); null when
 //                            the age reaches before the epoch (no time, never an overflowed one)
 //   node.snapshot.stateHash  <p>snapshot_state_hash, taken only when it is all decimal digits; absent, negative or any
-//                            other text is null, so an engine that cannot name its hash never reads as "matched"
+//                            other text is null, so an engine that cannot name its hash never reads as "matched".
+//                            In shadow mode: the digest of the image this node wrote at that position, when it is the
+//                            position whose images were compared (cluster.snapshot below)
+//   node.snapshot.kind       "full" with a hash of its own, "stub" when the core says shadow mode (core_snapshot_mode 1)
+//                            and names a position without a hash: that snapshot holds no state; else null
 //   node.version             /health version= (the build's release version, as the engine wrote it; absent = null)
 //   node.buildCommit         /health build= (the build's commit sha; absent = null). Not commit=, which stays the
 //                            commit log position. Both tokens come after the existing ones and are optional: an
@@ -52,8 +56,22 @@
 //   cluster.snapshot         the highest snapshot position any node reports, with its time; agreement = "matched" when
 //                            every node that reports a hash for that position reports the same one, "diverged" (with
 //                            divergedNodes naming the nodes that differ from the majority) otherwise, null with fewer
-//                            than two hashes at that position
-//   cluster.lastElection     detected across rounds (below)
+//                            than two hashes at that position.
+//                            In shadow mode the members' snapshots are stubs and have no hash. What is compared then is
+//                            the images different producers wrote at one position, as the members report them
+//                            (core_snapshot_images_position, core_snapshot_image_digest{producer}): at the highest such
+//                            position, "matched" when at least two producers' digests are all equal, "diverged" when two
+//                            digests differ or a member calls them a conflict (core_snapshot_images_conflict 1: equal
+//                            digests can still differ in term or journal position). A stub or one producer's image is never an agreement
+//   cluster.snapshot.comparedPosition   the position the agreement speaks of (it can be older than `position`: the images
+//                            are written and copied after the snapshot); null without an agreement
+//   cluster.snapshot.divergedNodes, divergedReplicas   the members and the replicas whose hash differs. Images with no
+//                            majority (one against one) name every producer: nothing says which one is wrong
+//   cluster.lastElection     the election that made the present leader leader: its time is the leader's own
+//                            <p>cluster_role_since_ms, its term the leader's term, so it is there for a cluster in its
+//                            first term and after a restart of this process. The previous leader and term and
+//                            observedGapMs are known only when this process saw the change (below), else null. An engine
+//                            without the series: only what was detected across rounds
 //   bridge.consumedJournalSeq   the core leader's core_feed_cursor (lastAppliedJournalSeq of the ME feed)
 //   bridge.meJournalSeq         the matching-engine leader's match_engine_next_journal_seq minus one (0 = unbound -> null)
 //   bridge.entriesBehind        meJournalSeq - consumedJournalSeq, sampled from two processes in one round, not at one
@@ -139,12 +157,25 @@ enum class Flavor : std::uint8_t
     MATCHING_ENGINE,
 };
 
+// One state image a member compared: who wrote it (F<member id>, R<replica slot>) and its digest.
+struct SnapshotImage
+{
+    char kind = 0; // 'F' or 'R'
+    std::int64_t id = 0;
+    std::string digest;
+};
+
+// The `<name>{producer="F1",...} <digits>` lines of a Prometheus exposition. One line of the family that does not read
+// as that empties the result: a comparison with an image left out could hide a difference.
+std::vector<SnapshotImage> parseSnapshotImages(std::string_view body, std::string_view name);
+
 struct SnapshotView
 {
     std::optional<std::int64_t> position;
     std::optional<std::int64_t> atUs; // epoch microseconds
     std::optional<std::string> stateHash;
     std::optional<std::string> agreement; // matched, diverged
+    std::optional<std::string> kind;      // full, stub (a node's row only)
 };
 
 struct NodeView
@@ -165,6 +196,11 @@ struct NodeView
     // the series the bridge line reads (not rendered per node)
     std::optional<std::int64_t> feedCursor;
     std::optional<std::int64_t> nextJournalSeq;
+    // what the cluster's lines read (not rendered per node)
+    std::optional<std::int64_t> leaderSinceUs; // the node's own time of taking the leader role; null while it is not leader
+    std::optional<std::int64_t> imagesPosition;
+    std::vector<SnapshotImage> images;
+    bool imagesConflict = false; // the core's own verdict on them
 };
 
 struct Election
@@ -197,6 +233,8 @@ public:
     std::optional<std::int64_t> term() const noexcept { return m_term; }
     const SnapshotView &snapshot() const noexcept { return m_snapshot; }
     const std::vector<std::int64_t> &divergedNodes() const noexcept { return m_diverged; }
+    const std::vector<std::int64_t> &divergedReplicas() const noexcept { return m_divergedReplicas; }
+    const std::optional<std::int64_t> &comparedPosition() const noexcept { return m_comparedPosition; }
     const std::optional<Election> &lastElection() const noexcept { return m_lastElection; }
     const NodeView *leader() const noexcept;
 
@@ -205,6 +243,8 @@ public:
 private:
     NodeView readNode(const NodeEndpointSpec &spec, const NodeSample &sample, std::int64_t nowUs, const NodeView *before);
     void deriveSnapshot();
+    void deriveImageAgreement();
+    void deriveLastElection(const NodeView &lead);
 
     Flavor m_flavor;
     std::string m_prefix;
@@ -214,6 +254,8 @@ private:
     std::optional<std::int64_t> m_term;
     SnapshotView m_snapshot;
     std::vector<std::int64_t> m_diverged;
+    std::vector<std::int64_t> m_divergedReplicas;
+    std::optional<std::int64_t> m_comparedPosition;
     std::optional<Election> m_lastElection;
     // election tracking across rounds
     std::optional<std::int64_t> m_knownLeader;
