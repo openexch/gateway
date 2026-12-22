@@ -85,7 +85,7 @@ Every 429 and every 503 from `oe-gateway` carries `Retry-After` in whole seconds
 | 400 | `MISSING_IDEMPOTENCY_KEY` | A route that needs `Idempotency-Key` did not get one. |
 | 401 | `UNAUTHORIZED` | Missing, unknown, expired or malformed credential; credential of a mode that is off; two credentials. |
 | 403 | `FORBIDDEN` | The core refused this gateway's session class (`UNAUTHORIZED_CLASS`, a deployment error), or a CORS preflight from an unlisted origin. |
-| 404 | `NOT_FOUND` | No such route; an order that is unknown or not yours (one answer for both); core `UNKNOWN_ORDER`, `NOT_OWNER`, `UNKNOWN_MARKET`. |
+| 404 | `NOT_FOUND` | No such route; an order that is unknown or not yours (one answer for both, reason `UNKNOWN_ORDER`); core `UNKNOWN_MARKET`. |
 | 404 | `FEATURE_DISABLED` | Register and login without `demo` auth; logout of a non-demo credential; deposit and withdraw with the treasury lane off. |
 | 405 | `METHOD_NOT_ALLOWED` | The path exists with other methods. |
 | 409 | `CONFLICT` | Username taken; core `REQUEST_ID_PAYLOAD_MISMATCH`, `DUPLICATE_CLIENT_ORDER_ID`, `NOT_OPEN`, `AMEND_PENDING`, `EXPIRED`; money `REQUEST_ID_MISMATCH`. |
@@ -133,8 +133,9 @@ Rules:
 - Demo tokens are opaque (43 characters of base64url, 32 random bytes), stored only as their SHA-256, one per user.
   Login rotates the token, logout clears it. A looked-up token is cached for `GATEWAY_TOKEN_CACHE_TTL_MS` (5000); a
   logout through another gateway instance takes effect here when that cache entry expires. When the users store cannot
-  answer, a token that was valid keeps being served for up to `GATEWAY_TOKEN_STALE_MS` (600000), after which the answer
-  is 503 `AUTH_UNAVAILABLE`, never 401.
+  answer, a token that was valid keeps being served for up to `GATEWAY_TOKEN_STALE_MS` (30000, at most 60000) after
+  its last confirmation, then the answer is 503 `AUTH_UNAVAILABLE`, never 401. A token logged out on another
+  instance therefore stops working here within that time, also while the store cannot answer.
 - A bearer token the gateway has not cached costs a users-store lookup and takes a token of a per-source budget,
   `GATEWAY_TOKEN_LOOKUP_RATE` (60/min) with `GATEWAY_TOKEN_LOOKUP_BURST` (20); spent is 429 `RATE_LIMITED`. At most
   `GATEWAY_TOKEN_LOOKUP_INFLIGHT` (default half of `GATEWAY_PG_QUEUE`, so 32) such lookups wait at once; above that is
@@ -319,7 +320,7 @@ Base path `/api/v2`. Any other path (the old `/api/v1` included) is 404 `NOT_FOU
 |---|---|---|---|---|
 | `MISSING_REQUEST_ID`, `UNSUPPORTED_FLAGS`, `UNSUPPORTED_TIF` | 400 | `VALIDATION` | false | |
 | `UNAUTHORIZED_CLASS` | 403 | `FORBIDDEN` | false | |
-| `UNKNOWN_ORDER`, `NOT_OWNER`, `UNKNOWN_MARKET` | 404 | `NOT_FOUND` | false | |
+| `UNKNOWN_ORDER` (also for the core's `NOT_OWNER`, which is never shown), `UNKNOWN_MARKET` | 404 | `NOT_FOUND` | false | |
 | `REQUEST_ID_PAYLOAD_MISMATCH`, `DUPLICATE_CLIENT_ORDER_ID`, `NOT_OPEN`, `AMEND_PENDING`, `EXPIRED` | 409 | `CONFLICT` | false | |
 | `PRICE_OUT_OF_BAND`, `PRICE_OFF_TICK`, `QTY_OFF_LOT` | 422 | `REJECTED` | false | |
 | `INSUFFICIENT_FUNDS`, `SIZE_TOO_SMALL`, `SIZE_TOO_LARGE`, `NOTIONAL_TOO_SMALL`, `NOTIONAL_TOO_LARGE`, `PRICE_COLLAR`, `OPEN_ORDER_LIMIT`, `POSITION_LIMIT`, `NO_REFERENCE_PRICE`, `STOP_WOULD_TRIGGER_IMMEDIATELY` | 422 | `REJECTED` | **true** | |
@@ -540,7 +541,8 @@ Cancel. No body (a body is 400 `this request takes no body`). `Idempotency-Key` 
   `{"orderId":"1042","status":"NOT_OPEN","duplicate":true,"reoffered":true}`: the order is not open, and whether this
   request closed it is not known. An acknowledged cancel that was re-offered also carries `"reoffered":true`.
 - A single-offer cancel of an order that is no longer open answers 404 (`UNKNOWN_ORDER`; the core keeps no terminal
-  order) or 409 (`NOT_OPEN`). `NOT_OWNER` is always 404.
+  order) or 409 (`NOT_OPEN`). An order that is not yours is answered as an
+  unknown one in every case.
 
 Send an `Idempotency-Key` when you need the exact answer. A keyed cancel takes a slot of the per-user request cap.
 
@@ -778,6 +780,10 @@ frame is answered with an `error` frame and the connection stays open: not a JSO
 unknown key, a key named twice (`field op is given twice`), unknown channel, a bad `resume`, a second `auth`. A full internal command ring answers `error` with code
 `OVERLOADED` ("the stream is overloaded; send the op again").
 
+An authenticated connection may send 10 ops a second with a burst of 50, `ping` included; above that the op is not
+taken and is answered `error` with code `RATE_LIMITED` (the connection stays open). These rates are fixed, not
+settings; a client needs one `subscribe` per connection and a `ping` every 30 seconds or so.
+
 ### 5.3 Server frames
 
 Every server frame has `type`. Ids and money follow section 1; `eventSeq` is a JSON integer.
@@ -852,6 +858,11 @@ reconnect, subscribe with `"resume":{"eventSeq":N}`:
 - otherwise (N too old, or ahead of anything the core has): `resync` with reason `RESUME_TOO_OLD`, then a fresh
   snapshot.
 
+Resume once per connection. One user may resume 2 times a second over all its connections, with a burst of 32 (or four
+times `STREAM_USER_MAX_CONNECTIONS` when that is more); above that the connection is closed with code 1013
+`RATE_LIMITED`: reconnect after a delay and resume then. The rate is fixed, not a setting. Refusals are counted in
+`stream_ws_ops_limited_total{reason="op"|"resume"}`.
+
 `resync` reasons: `EVENT_GAP` (events were lost and could not be replayed), `LEADER_CHANGE` and `SESSION_LOST` (the
 stream's core session changed and the replay could not cover the hole), `RESUME_TOO_OLD`. After a `resync` the stream
 sends a new orders snapshot to connections subscribed to `orders`; a `fills`-only connection continues with the next
@@ -878,7 +889,7 @@ connection is closed with code 4001 (`RESYNC`): nothing is dropped silently. Rec
 | 1003 | a binary frame (text frames only) |
 | 1008 | first-frame auth failed (`UNAUTHORIZED`), timed out (`AUTH_TIMEOUT`), or the first frame was neither `{"op":"auth","token":"..."}` nor the anonymous `{"op":"subscribe","channels":["engine"]}` |
 | 1009 | a client frame above `STREAM_WS_MAX_MESSAGE_BYTES` |
-| 1013 | first-frame auth could not be checked (`AUTH_UNAVAILABLE`), the user is at `STREAM_USER_MAX_CONNECTIONS` (`USER_CAPACITY`), the stream could not open the connection (`OVERLOADED`), or anonymous connections are at `STREAM_ANON_MAX_CONNECTIONS` (`ANON_CAPACITY`) |
+| 1013 | first-frame auth could not be checked (`AUTH_UNAVAILABLE`), the user is at `STREAM_USER_MAX_CONNECTIONS` (`USER_CAPACITY`), the stream could not open the connection (`OVERLOADED`), the user resumed too often (`RATE_LIMITED`, 5.5), or anonymous connections are at `STREAM_ANON_MAX_CONNECTIONS` (`ANON_CAPACITY`) |
 | 4001 | `RESYNC`: the outbound bound was reached (5.6) |
 | 4003 | a client frame named a user |
 
@@ -1052,7 +1063,14 @@ of `config`, `storage` and `treasuryLane`. Secrets in `settings` are redacted.
 
 ### /ready
 
-200 `{"ready":true,"failing":[]}` or 503 `{"ready":false,"failing":["session_registered","gate_open"]}`.
+200 `{"ready":true,"trustedProxies":"matched","failing":[]}` or 503
+`{"ready":false,"trustedProxies":"matched","failing":["session_registered","gate_open"]}`.
+
+`trustedProxies` (`oe-gateway`, `oe-stream`, `oe-marketdata`) is information and never decides readiness: `none` (no
+list is configured), `no_requests` (no request whose client source was read has arrived yet), `unmatched` (such requests
+arrived and none came from an address in `<P>_TRUSTED_PROXIES`: the list is probably wrong, and all clients behind the
+proxy share one quota), `matched` (at least one did). `oe-gateway` reads the source on register, login, lookups of
+tokens it has not cached and `/ready/edge`.
 
 - `oe-gateway`: `driver_connected`, `storage_space`, `session_connected`, `session_registered`, `config_loaded`
   (core config version above 0), `gate_open` (global gate), `keepalive_fresh` (`GATEWAY_READY_STALE_MS` 3000),

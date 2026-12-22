@@ -100,7 +100,7 @@ public:
     virtual bool accepting() const = 0;
     virtual std::string healthJson() const = 0;                    // members appended to /health: ,"name":value...
     virtual std::string metrics(const std::string &prefix) const = 0; // Prometheus text, each name starting with prefix
-    virtual void fillStatus(Status &) const {}                        // oe-projector: the writer thread's readiness part
+    virtual void fillStatus(Status &) const {}                        // the public side's part (oe-projector: the writer thread's)
     // The view GET /ready/edge renders (Admin.h edgeRoute), given once before bind(): callable from the public
     // listener's I/O threads at request time (it reads the status board, the driver flag and accepting(), all
     // thread-safe). A front with no public listener ignores it.

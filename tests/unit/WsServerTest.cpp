@@ -1028,6 +1028,89 @@ TEST(ws_anonymous_op_rate)
     CHECK(refusedBefore == edge.server->counters().opsRefused.load());
 }
 
+// A signed-in connection's ops are bounded before the command ring: one that repeats unsubscribe and resume gets the
+// burst and then `error` RATE_LIMITED, and stays open. A client that subscribes once and pings is never refused.
+TEST(ws_user_op_rate)
+{
+    Edge edge;
+    WsClient steady;
+    CHECK(steady.connect(edge.port(), { { "Authorization", "Bearer dev:701" } }));
+    WsClient c;
+    CHECK(c.connect(edge.port(), { { "Authorization", "Bearer dev:702" } }));
+    edge.withCore([](FakeCore &core) { core.create(701); });
+    const auto resumes = [&] {
+        const st::StreamStats &s = edge.core.stats();
+        std::uint64_t n = s.windowResumes.load();
+        for (const auto &r : s.resyncs)
+        {
+            n += r.load();
+        }
+        return n;
+    };
+    for (int i = 0; i < 1000; ++i)
+    {
+        c.send(R"({"op":"subscribe","channels":["orders"],"resume":{"eventSeq":0}})");
+        c.send(R"({"op":"unsubscribe","channels":["orders"]})");
+    }
+    std::uint64_t before = 0;
+    for (int i = 0; i < 40 && (resumes() != before || 0 == before); ++i)
+    {
+        before = resumes();
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    CHECK_MSG(resumes() >= 10 && resumes() <= 64, "1000 resumes on one connection: " + std::to_string(resumes()) + " served");
+    const auto limited = c.until("error", 3000);
+    CHECK_MSG(limited && "RATE_LIMITED" == limited->at("code").as_string(), "an op above the rate is answered RATE_LIMITED");
+    CHECK(edge.server->counters().userOpsLimited.load() > 1000);
+
+    // another connection is untouched: the browser client's subscribe and 40 pings (20 minutes of them) at once
+    steady.send(R"({"op":"subscribe","channels":["orders"]})");
+    CHECK(steady.until("snapshot").has_value());
+    for (int i = 0; i < 40; ++i)
+    {
+        steady.send(R"({"op":"ping"})");
+        CHECK(steady.until("pong").has_value());
+    }
+}
+
+// The resumes of one user are bounded over all its connections, so reconnecting does not renew the budget; above it the
+// connection closes 1013 and the client comes back after its delay. All the connections a user may hold can reconnect
+// and resume at once, three times over, and another user is untouched.
+TEST(ws_user_resume_rate)
+{
+    Edge edge;
+    const char *RESUME = R"({"op":"subscribe","channels":["orders"],"resume":{"eventSeq":0}})";
+    const auto resumeOnce = [&](const char *user, std::uint16_t &closeCode) {
+        WsClient c;
+        CHECK(c.connect(edge.port(), { { "Authorization", std::string("Bearer dev:") + user } }));
+        c.send(RESUME);
+        const bool taken = c.until("subscribed").has_value();
+        closeCode = c.closeCode;
+        if (taken)
+        {
+            c.ws.close(websocket::close_code::normal);
+        }
+        CHECK(waitFor([&] { return 0 == edge.server->counters().connections.load(); }));
+        return taken;
+    };
+    int taken = 0;
+    std::uint16_t code = 0;
+    for (int i = 0; i < 24; ++i)
+    {
+        taken += resumeOnce("711", code) ? 1 : 0;
+    }
+    CHECK_MSG(24 == taken, "8 connections resuming three times over: " + std::to_string(taken));
+    bool refused = false;
+    for (int i = 0; i < 100 && !refused; ++i)
+    {
+        refused = !resumeOnce("711", code);
+    }
+    CHECK_MSG(refused && 1013 == code, "100 more resumes over new connections were all served, close code " +
+        std::to_string(code));
+    CHECK(1 == edge.server->counters().userResumesLimited.load());
+    CHECK_MSG(resumeOnce("712", code), "one user's resumes refused another user");
+}
+
 // A close the server starts while it handles a client frame (4003 a userId, 1013 the anonymous cap, 1008 a bad first
 // frame) releases the connection, and an anonymous slot, once the close handshake is done: well before
 // STREAM_WS_IDLE_MS (5000 here), while the peer keeps its socket open.

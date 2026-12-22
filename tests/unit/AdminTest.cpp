@@ -1,7 +1,9 @@
 // Readiness conditions by name, and the admin endpoints rendered from a view: /ready and /ready/session list the
 // failing conditions, /health follows the duty heartbeat against the watchdog bound and shows every setting,
 // /metrics carries the prefix of the binary.
+#include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Check.h"
@@ -182,6 +184,28 @@ TEST(ready_endpoints_answer_503_with_the_failing_names)
     CHECK(200 == get(good, "/ready").status);
     CHECK(200 == get(good, "/ready/session").status);
     CHECK(400 == get(good, "/ready?verbose=1").status); // a query string is refused, never dropped
+}
+
+// /ready of the three public processes says what became of the trusted proxy list; no value of it changes readiness.
+TEST(ready_shows_the_trusted_proxy_use)
+{
+    for (const Role role : { Role::GATEWAY, Role::STREAM, Role::MARKETDATA })
+    {
+        std::vector<int> statuses;
+        for (const auto &[use, name] : std::vector<std::pair<TrustedProxyUse, std::string>>{
+                 { TrustedProxyUse::NONE, "none" }, { TrustedProxyUse::NO_REQUESTS, "no_requests" },
+                 { TrustedProxyUse::UNMATCHED, "unmatched" }, { TrustedProxyUse::MATCHED, "matched" } })
+        {
+            AdminView v = view(role, nullptr);
+            v.status = allGood(v.nowNs);
+            v.status.proxyUse = use;
+            const auto r = get(v, "/ready");
+            CHECK_MSG(r.body.find("\"trustedProxies\":\"" + name + "\"") != std::string::npos, r.body);
+            statuses.push_back(r.status);
+        }
+        CHECK(std::count(statuses.begin(), statuses.end(), statuses[0]) == 4);
+        CHECK(Role::GATEWAY != role || 200 == statuses[0]);
+    }
 }
 
 TEST(stream_has_no_session_route_and_its_own_conditions)

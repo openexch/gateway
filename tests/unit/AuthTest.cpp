@@ -480,6 +480,15 @@ TEST(source_address_rule)
     CHECK(trusted.resolve(proxy, { "10.0.0.7, 10.0.0.8" }) == "10.0.0.7"); // all trusted: the left-most
     CHECK(trusted.resolve(proxy, { "garbage, 10.0.0.8" }) == "10.0.0.8"); // a bad entry ends the walk
     CHECK(trusted.resolve(proxy, {}) == "10.1.2.3");
+
+    // what /ready shows of the list: nothing seen yet, no peer in it, a peer in it (which later ones do not undo)
+    SourceAddress seen({ "10.0.0.0/8" });
+    CHECK(TrustedProxyUse::NONE == none.use() && TrustedProxyUse::NO_REQUESTS == seen.use());
+    seen.resolve(peer, {});
+    CHECK(TrustedProxyUse::UNMATCHED == seen.use());
+    seen.resolve(proxy, {});
+    seen.resolve(peer, {});
+    CHECK(TrustedProxyUse::MATCHED == seen.use());
     CHECK(trusted.resolve(ip::make_address("::ffff:10.1.2.3"), { "198.51.100.2" }) == "198.51.100.2"); // v4-mapped
     CHECK(trusted.resolve(ip::make_address("fd00::1"), { "2001:db8::5" }) == "2001:db8::5");
     CHECK(trusted.resolve(ip::make_address("fe80::1"), { "2001:db8::5" }) == "fe80::1");
@@ -589,6 +598,41 @@ TEST(auth_demo_cache_stale_and_store_down)
     jwtOnly.modes = auth_mode::JWT;
     Authenticator b(jwtOnly, material(), &store, &pool);
     CHECK(AuthOutcome::UNAUTHORIZED == resolveNow(b, "Bearer " + token, std::nullopt).outcome);
+    pool.stop(2000);
+}
+
+// A token logged out on another gateway while this one cannot reach the users store: served from the cache for at most
+// the default bound, then 503, whatever the request rate (serving it does not extend it).
+TEST(auth_logout_elsewhere_with_the_store_down_ends_at_the_bound)
+{
+    MemoryStore store;
+    WorkPool pool("t-pg", 1, 4);
+    pool.start();
+    std::atomic<std::int64_t> clock{ 1'000'000 };
+    AuthenticatorSettings s;
+    s.modes = auth_mode::DEMO; // the default bounds
+    Authenticator a(s, AuthMaterial{}, &store, &pool, [&] { return clock.load(); });
+    Authenticator b(s, AuthMaterial{}, &store, &pool, [&] { return clock.load(); });
+    const std::string token = newDemoToken();
+    const std::string hash(crypto::view(crypto::sha256(token)));
+    store.users[100001] = StoredUser{ 100001, "alice", "pbkdf2$x", hash };
+    CHECK(AuthOutcome::OK == resolveNow(b, "Bearer " + token, std::nullopt).outcome);
+
+    store.users[100001].tokenHash.reset(); // the logout through gateway a
+    a.forget(hash);
+    store.down = true;
+    std::int64_t servedMs = 0;
+    for (std::int64_t at = 1000; at <= 120'000; at += 1000)
+    {
+        clock = 1'000'000 + at;
+        if (AuthOutcome::OK == resolveNow(b, "Bearer " + token, std::nullopt).outcome)
+        {
+            servedMs = at;
+        }
+    }
+    CHECK_MSG(servedMs >= 10'000 && servedMs <= 30'000,
+        "a token logged out elsewhere was served for " + std::to_string(servedMs) + " ms with the store down");
+    CHECK(AuthOutcome::UNAVAILABLE == resolveNow(b, "Bearer " + token, std::nullopt).outcome);
     pool.stop(2000);
 }
 

@@ -2,6 +2,7 @@
 #define GATEWAY_COMMON_RATE_LIMIT_H
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -13,6 +14,7 @@
 #include <boost/asio/ip/address.hpp>
 
 #include "gateway/common/SettingsReader.h"
+#include "gateway/common/Status.h"
 
 // RateLimit - the request budgets of the I/O threads (never the duty thread): token buckets with the settings' rate
 // syntax (<n>/s, <n>/min) and a burst, one shared bucket (RateBucket) or one per key (KeyedRateLimiter, e.g. per
@@ -91,6 +93,8 @@ public:
     bool trusted(const boost::asio::ip::address &a) const;
     std::string resolve(const boost::asio::ip::address &peer, const std::vector<std::string_view> &headerValues) const;
     bool enabled() const noexcept { return !m_v4.empty() || !m_v6.empty(); }
+    // Whether a peer of any resolve() so far was in the list.
+    TrustedProxyUse use() const noexcept;
 
 private:
     struct Net4
@@ -105,6 +109,7 @@ private:
     };
     std::vector<Net4> m_v4;
     std::vector<Net6> m_v6;
+    mutable std::atomic<TrustedProxyUse> m_use{ TrustedProxyUse::NO_REQUESTS }; // only ever rises
 };
 
 // The budget key of a source address: an IPv4 address as is; an IPv6 address cut to its first `v6PrefixBits` bits

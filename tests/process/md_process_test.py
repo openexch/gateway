@@ -236,7 +236,8 @@ def expect_serving(ctx, proc, env, mode):
     check(settings["MD_WS_QUEUE_BYTES"] == {"value": "524288", "source": "default"}, "a default is not shown in /health")
     check(SECRET not in body, "/health leaks the credential secret")
     status, body = http(admin, "/ready")
-    check(status == 503 and json.loads(body) == {"ready": False, "failing": NOT_READY}, f"/ready {status} {body}")
+    check(status == 503 and json.loads(body) == {"ready": False, "trustedProxies": "no_requests", "failing": NOT_READY},
+          f"/ready {status} {body}")
     status, body = http(admin, "/ready/book")
     check(status == 503 and json.loads(body)["failing"] == ["me_session", "book_fresh"], f"/ready/book {status} {body}")
     status, body = http(admin, "/ready/session")
@@ -255,6 +256,8 @@ def expect_serving(ctx, proc, env, mode):
     status, body = http(public, "/ready/edge")
     check(status == 503 and json.loads(body) == {"ready": False, "failing": ["me_session"]},
           f"public /ready/edge {status}: {body}")
+    # that request came from 127.0.0.1, the listed proxy
+    check(json.loads(http(admin, "/ready")[1])["trustedProxies"] == "matched", "/ready does not show the listed proxy as seen")
     status, _ = http(public, "/ready/edge", "POST")
     check(status == 405, f"POST public /ready/edge {status}")
     ws = Ws(public)

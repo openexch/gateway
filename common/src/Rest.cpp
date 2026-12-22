@@ -456,6 +456,11 @@ std::string gateReasonsJson(std::uint32_t bits)
     return out + "]";
 }
 
+money::CoreRejectReason::Value clientReason(money::CoreRejectReason::Value reason) noexcept
+{
+    return money::CoreRejectReason::NOT_OWNER == reason ? money::CoreRejectReason::UNKNOWN_ORDER : reason;
+}
+
 Mapping mapOrderReject(money::CoreRejectReason::Value reason, std::uint16_t refTemplateId)
 {
     using R = money::CoreRejectReason;

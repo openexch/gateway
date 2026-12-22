@@ -56,10 +56,12 @@
 // asks the core for that user's balances: `known` true means the core already holds an account under the id (the users
 // database was reset or restored behind a continuing core). Then nothing is written and nothing is funded: the answer
 // is 503 IDENTITY_STORE_INCONSISTENT, a CRITICAL line is logged and gateway_user_id_conflict_total rises. Only
-// `known` false lets the row be inserted. The id comes from nextval outside any transaction, so each refused attempt
-// still uses up one sequence value: repeated attempts walk the sequence past the ids the core knows and the refusals
-// stop on their own. Nobody gets an old account either way, but the counter is the signal that the runbook step
-// (set demo_user_seq above the highest userId the core knows) was skipped: alert on any rise.
+// `known` false lets the row be inserted. An id the core knows can never be handed out, so such an attempt uses up its
+// sequence value: repeated attempts walk the sequence past the ids the core knows and the refusals stop on their own. A
+// registration refused for any other reason before its row is written (the core cannot answer, a full queue, a username
+// taken meanwhile) gives its id back, and the next registration takes it (UserStore::returnUserId). Nobody gets an
+// old account either way, but the counter is the signal that the runbook step (set demo_user_seq above the highest
+// userId the core knows) was skipped: alert on any rise.
 //
 // CORS: an Origin listed in GATEWAY_CORS_ORIGINS gets Access-Control-Allow-Origin and Access-Control-Expose-Headers:
 // Retry-After on every answer; a preflight
@@ -159,6 +161,7 @@ public:
 
     std::string healthJson() const;
     std::string metrics(const std::string &prefix) const;
+    TrustedProxyUse proxyUse() const noexcept { return m_sources.use(); }
     std::uint64_t userIdConflicts() const noexcept { return m_userIdConflicts.load(std::memory_order_relaxed); }
 
 private:

@@ -237,7 +237,8 @@ def expect_serving(ctx, role, proc, env, mode):
     status, body = http(port, "/ready")
     check(status == 503, f"/ready {status}: {body}")
     want = GATEWAY_NOT_READY if role == "gateway" else STREAM_NOT_READY
-    check(json.loads(body) == {"ready": False, "failing": want}, f"/ready body {body}")
+    check(json.loads(body) == {"ready": False, "trustedProxies": "no_requests", "failing": want},
+          f"/ready body {body}")
     status, body = http(port, "/ready/session")
     if role == "gateway":
         check(status == 503 and json.loads(body)["failing"] == ["session_connected", "session_registered"],
@@ -256,6 +257,8 @@ def expect_serving(ctx, role, proc, env, mode):
     want_edge = [n for n in want if n != "gate_open"]
     check(status == 503 and json.loads(body) == {"ready": False, "failing": want_edge},
           f"public /ready/edge {status}: {body}")
+    # that request came from 127.0.0.1, the listed proxy
+    check(json.loads(http(port, "/ready")[1])["trustedProxies"] == "matched", "/ready does not show the listed proxy as seen")
     status, _ = http(public_port, "/ready/edge?x=1")
     check(status == 400, f"public /ready/edge with a query {status}")
     status, _ = http(public_port, "/ready")

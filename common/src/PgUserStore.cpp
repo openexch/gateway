@@ -247,21 +247,43 @@ StoreStatus PgUserStore::reserveUserId(int worker, const std::string &username, 
     {
         return StoreStatus::UNAVAILABLE;
     }
+    std::int64_t returned = 0; // an id of a refused registration goes first: the sequence is not advanced
+    {
+        std::lock_guard<std::mutex> lock(m_returnedMutex);
+        if (!m_returned.empty())
+        {
+            returned = m_returned.back();
+            m_returned.pop_back();
+        }
+    }
     Result r;
     std::string error;
+    const std::string next = 0 != returned ? std::to_string(returned) + "::bigint" : "nextval('demo_user_seq')";
     if (Exec::OK != c->exec("SELECT CASE WHEN EXISTS (SELECT 1 FROM users WHERE username = $1) THEN NULL "
-                            "ELSE nextval('demo_user_seq') END",
+                            "ELSE " + next + " END",
                         { username }, m_settings.statementTimeoutMs, r, error, false))
     {
+        returnUserId(returned);
         note("reserve user id", error);
         return StoreStatus::UNAVAILABLE;
     }
     if (PQgetisnull(r.get(), 0, 0))
     {
+        returnUserId(returned);
         return StoreStatus::CONFLICT;
     }
     userId = std::atoll(PQgetvalue(r.get(), 0, 0));
     return StoreStatus::OK;
+}
+
+void PgUserStore::returnUserId(std::int64_t userId)
+{
+    if (userId <= 0)
+    {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_returnedMutex);
+    m_returned.push_back(userId);
 }
 
 StoreStatus PgUserStore::insertUser(int worker, std::int64_t userId, const std::string &username,
@@ -270,22 +292,28 @@ StoreStatus PgUserStore::insertUser(int worker, std::int64_t userId, const std::
     PgConn *c = ready(worker);
     if (nullptr == c)
     {
+        returnUserId(userId); // no connection: the insert was never sent
         return StoreStatus::UNAVAILABLE;
     }
     Result r;
     std::string error;
     const Exec e = c->exec("INSERT INTO users (user_id, username, password_hash, token_hash, token_issued_at) "
-                           "VALUES ($1, $2, $3, decode($4, 'hex'), now())",
+                           "VALUES ($1, $2, $3, decode($4, 'hex'), now()) ON CONFLICT (username) DO NOTHING",
         { std::to_string(userId), username, passwordHash, crypto::hex(tokenHash) }, m_settings.statementTimeoutMs, r,
         error, false);
     if (Exec::UNIQUE == e)
     {
-        return StoreStatus::CONFLICT;
+        return StoreStatus::CONFLICT; // the id itself has a row: it is not free
     }
     if (Exec::OK != e)
     {
-        note("insert user", error);
+        note("insert user", error); // the row may have been written: the id stays used
         return StoreStatus::UNAVAILABLE;
+    }
+    if (0 != std::strcmp("1", PQcmdTuples(r.get())))
+    {
+        returnUserId(userId); // the username was taken meanwhile: no row, the id is free
+        return StoreStatus::CONFLICT;
     }
     return StoreStatus::OK;
 }

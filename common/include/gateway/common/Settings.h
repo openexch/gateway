@@ -84,6 +84,11 @@ inline constexpr unsigned JWT = 4u;
 inline constexpr unsigned DEV = 8u;
 }
 
+// How long a token the users store confirmed is served while the store cannot answer: long enough for a database restart
+// or a reconnect, short enough that a token logged out on another gateway soon stops working here.
+inline constexpr std::int64_t TOKEN_STALE_DEFAULT_MS = 30'000;
+inline constexpr std::int64_t TOKEN_STALE_MAX_MS = 60'000;
+
 struct Bind
 {
     std::string host;
@@ -123,7 +128,7 @@ struct CommonSettings
     std::optional<std::string> jwtSecretFile;
     std::optional<std::string> pgUrl;
     std::int64_t tokenCacheTtlMs = 5000;
-    std::int64_t tokenStaleMs = 600'000;
+    std::int64_t tokenStaleMs = TOKEN_STALE_DEFAULT_MS;
 };
 
 struct FaucetCap
