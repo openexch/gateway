@@ -44,7 +44,8 @@ enum class CoreMode
     RING_FULL,    // askCore refuses (the command ring is full)
     UNAVAILABLE,  // CORE_UNAVAILABLE
     UNKNOWN,      // OUTCOME_UNKNOWN
-    WRONG_CLASS   // an OrderReject UNAUTHORIZED_CLASS
+    WRONG_CLASS,  // an OrderReject UNAUTHORIZED_CLASS
+    NOT_OWNER     // an OrderReject NOT_OWNER: the credential may not act for the user
 };
 
 struct Rig
@@ -113,9 +114,11 @@ struct Rig
                     case CoreMode::UNAVAILABLE: o.kind = session::OutcomeKind::CORE_UNAVAILABLE; break;
                     case CoreMode::UNKNOWN: o.kind = session::OutcomeKind::OUTCOME_UNKNOWN; break;
                     case CoreMode::WRONG_CLASS:
+                    case CoreMode::NOT_OWNER:
                     {
                         wire::OrderReject r;
-                        r.reason = wire::money::CoreRejectReason::UNAUTHORIZED_CLASS;
+                        r.reason = CoreMode::NOT_OWNER == coreMode.load() ? wire::money::CoreRejectReason::NOT_OWNER
+                            : wire::money::CoreRejectReason::UNAUTHORIZED_CLASS;
                         o.reply = r;
                         break;
                     }
@@ -445,6 +448,7 @@ TEST(api_core_outcomes_never_write)
         { CoreMode::UNAVAILABLE, 503, "CORE_UNAVAILABLE" },
         { CoreMode::UNKNOWN, 504, "OUTCOME_UNKNOWN" },
         { CoreMode::WRONG_CLASS, 403, "FORBIDDEN" },
+        { CoreMode::NOT_OWNER, 403, "FORBIDDEN" },
     };
     int i = 0;
     for (const auto &[mode, status, code] : cases)
@@ -454,6 +458,7 @@ TEST(api_core_outcomes_never_write)
         CHECK_MSG(status == r.status && code == codeOf(r), code + " -> " + what(r));
         CHECK(0 == rig.rows());
     }
+    CHECK(rig.api->metrics("gateway_").find("gateway_core_not_owner_total{cause=\"credential\"} 1\n") != std::string::npos);
 }
 
 // A registration refused before its row is written gives its id back: the refusals use up none of the ids left.

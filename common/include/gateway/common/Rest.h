@@ -118,9 +118,13 @@ struct Mapping
 // (createShapeProblem, and the amend's own shape), so an INVALID that still arrives is the one the core remembers
 // (the position overflow of a create, the leg quantity of an amend). INVALID on a query or a cancel is a gateway defect.
 Mapping mapOrderReject(money::CoreRejectReason::Value reason, std::uint16_t refTemplateId);
-// The reason a client is told: NOT_OWNER reads UNKNOWN_ORDER, so an order that is not the caller's and an order that does
-// not exist have one answer on every route.
-money::CoreRejectReason::Value clientReason(money::CoreRejectReason::Value reason) noexcept;
+// NOT_OWNER has two causes the reply does not tell apart: the order is another user's, or the core credential of this
+// gateway may not act for the user. A command that names an order (cancel, amend) is answered as for an unknown order;
+// for any other only the credential can be the cause: 403, critical.
+bool namesOrder(std::uint16_t templateId) noexcept;
+// The reason a client is told: NOT_OWNER to a command that names an order reads UNKNOWN_ORDER, so an order that is not
+// the caller's and an order that does not exist have one answer on every route.
+money::CoreRejectReason::Value clientReason(money::CoreRejectReason::Value reason, std::uint16_t refTemplateId) noexcept;
 // A DepositReject or WithdrawReject (RejectReason).
 Mapping mapMoneyReject(money::RejectReason::Value reason);
 

@@ -133,6 +133,7 @@ def main():
             "GATEWAY_PG_STATEMENT_TIMEOUT_MS": "1000",
             "GATEWAY_PBKDF2_ITERATIONS": "20000",
             "GATEWAY_TOKEN_CACHE_TTL_MS": "60000",
+            "GATEWAY_TOKEN_STALE_MS": "60000",
         }
         if args.mode == "external":
             env["AERON_DIR"] = driver_dir

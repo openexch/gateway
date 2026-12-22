@@ -456,9 +456,15 @@ std::string gateReasonsJson(std::uint32_t bits)
     return out + "]";
 }
 
-money::CoreRejectReason::Value clientReason(money::CoreRejectReason::Value reason) noexcept
+bool namesOrder(std::uint16_t templateId) noexcept
 {
-    return money::CoreRejectReason::NOT_OWNER == reason ? money::CoreRejectReason::UNKNOWN_ORDER : reason;
+    return wire::tid::CANCEL_ORDER == templateId || wire::tid::AMEND_ORDER == templateId;
+}
+
+money::CoreRejectReason::Value clientReason(money::CoreRejectReason::Value reason, std::uint16_t refTemplateId) noexcept
+{
+    return money::CoreRejectReason::NOT_OWNER == reason && namesOrder(refTemplateId)
+        ? money::CoreRejectReason::UNKNOWN_ORDER : reason;
 }
 
 Mapping mapOrderReject(money::CoreRejectReason::Value reason, std::uint16_t refTemplateId)
@@ -482,8 +488,11 @@ Mapping mapOrderReject(money::CoreRejectReason::Value reason, std::uint16_t refT
             set(403, api::code::FORBIDDEN, false);
             m.critical = true;
             break;
-        case R::UNKNOWN_ORDER:
         case R::NOT_OWNER:
+            m.critical = !namesOrder(refTemplateId);
+            set(m.critical ? 403 : 404, m.critical ? api::code::FORBIDDEN : api::code::NOT_FOUND, false);
+            break;
+        case R::UNKNOWN_ORDER:
         case R::UNKNOWN_MARKET:
             set(404, api::code::NOT_FOUND, false);
             break;

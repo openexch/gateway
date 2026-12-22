@@ -15,6 +15,8 @@
 #include <thread>
 #include <tuple>
 
+#include <unistd.h>
+
 #include <boost/json.hpp>
 
 #include "Check.h"
@@ -1372,6 +1374,64 @@ TEST(routes_unknown_and_not_owned_orders_answer_the_same)
             }
         }
     }
+}
+
+// NOT_OWNER to a request that names no order can only mean that this gateway's core credential may not act for the user:
+// 403, not an unknown order. Every NOT_OWNER is counted, and logged at most once a minute per kind without user data.
+TEST(routes_not_owner_without_an_order_is_a_credential_defect)
+{
+    using R = money::CoreRejectReason;
+    constexpr std::int64_t USER = 918273645;
+    Rig rig;
+    rig.core.hook = [](const session::Command &c) -> std::optional<session::Outcome> {
+        return rejectOf(R::NOT_OWNER, session::templateOf(c));
+    };
+    rig.start();
+    std::FILE *captured = std::tmpfile();
+    std::fflush(stderr);
+    const int saved = ::dup(2);
+    ::dup2(::fileno(captured), 2);
+    std::vector<HttpResult> refused;
+    std::vector<HttpResult> unknown;
+    for (int i = 0; i < 3; ++i)
+    {
+        refused.push_back(rig.call("POST", "/api/v2/orders", LIMIT_BUY, as(USER, KEY_A)));
+        unknown.push_back(rig.call("DELETE", "/api/v2/orders/5", "", as(USER)));
+    }
+    refused.push_back(rig.call("GET", "/api/v2/orders", "", as(USER)));
+    refused.push_back(rig.call("GET", "/api/v2/orders/5", "", as(USER)));
+    refused.push_back(rig.call("GET", "/api/v2/balances", "", as(USER)));
+    const HttpResult bulk = rig.call("POST", "/api/v2/orders/cancel", R"({"orderIds":["5","6"]})", as(USER));
+    std::fflush(stderr);
+    ::dup2(saved, 2);
+    ::close(saved);
+    std::rewind(captured);
+    std::string log(65536, '\0');
+    log.resize(std::fread(log.data(), 1, log.size(), captured));
+    std::fclose(captured);
+
+    for (const HttpResult &r : refused)
+    {
+        CHECK_MSG(403 == r.status && str(body(r), "code") == "FORBIDDEN" && str(body(r), "reason") == "NOT_OWNER" &&
+                str(body(r), "keyFinal") == "false", what(r));
+    }
+    for (const HttpResult &r : unknown)
+    {
+        CHECK_MSG(404 == r.status && str(body(r), "reason") == "UNKNOWN_ORDER", what(r));
+    }
+    CHECK_MSG(200 == bulk.status && bulk.body.find("NOT_FOUND") != std::string::npos, what(bulk));
+    const std::string m = rig.api->metrics("gateway_");
+    CHECK(m.find("gateway_core_not_owner_total{cause=\"credential\"} 6\n") != std::string::npos);
+    CHECK(m.find("gateway_core_not_owner_total{cause=\"order\"} 5\n") != std::string::npos);
+    const auto count = [&log](const std::string &text) {
+        std::size_t n = 0;
+        for (std::size_t at = log.find(text); std::string::npos != at; at = log.find(text, at + 1))
+        {
+            n++;
+        }
+        return n;
+    };
+    CHECK_MSG(2 == count("NOT_OWNER") && 1 == count("CRITICAL") && 0 == count(std::to_string(USER)), log);
 }
 
 // keyFinal is about a key: an unkeyed cancel's reject never says keyFinal true (there is no key to replay); a keyed one

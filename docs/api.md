@@ -84,7 +84,7 @@ Every 429 and every 503 from `oe-gateway` carries `Retry-After` in whole seconds
 | 400 | `VALIDATION` | Shape errors: bad JSON, unknown field or parameter, bad money or id form, order shape, bad cursor, unknown `assetId` on deposit or withdraw. Also core rejects `MISSING_REQUEST_ID`, `UNSUPPORTED_FLAGS`, `UNSUPPORTED_TIF`. |
 | 400 | `MISSING_IDEMPOTENCY_KEY` | A route that needs `Idempotency-Key` did not get one. |
 | 401 | `UNAUTHORIZED` | Missing, unknown, expired or malformed credential; credential of a mode that is off; two credentials. |
-| 403 | `FORBIDDEN` | The core refused this gateway's session class (`UNAUTHORIZED_CLASS`, a deployment error), or a CORS preflight from an unlisted origin. |
+| 403 | `FORBIDDEN` | The core refused this gateway's session class (`UNAUTHORIZED_CLASS`), or its credential may not act for the user (`NOT_OWNER` to a request that names no order); both are deployment errors, or a CORS preflight from an unlisted origin. |
 | 404 | `NOT_FOUND` | No such route; an order that is unknown or not yours (one answer for both, reason `UNKNOWN_ORDER`); core `UNKNOWN_MARKET`. |
 | 404 | `FEATURE_DISABLED` | Register and login without `demo` auth; logout of a non-demo credential; deposit and withdraw with the treasury lane off. |
 | 405 | `METHOD_NOT_ALLOWED` | The path exists with other methods. |
@@ -131,9 +131,9 @@ Rules:
   string holding a positive decimal integer (no leading zero, at most int64). A member named twice in the header or the
   payload is `MALFORMED`.
 - Demo tokens are opaque (43 characters of base64url, 32 random bytes), stored only as their SHA-256, one per user.
-  Login rotates the token, logout clears it. A looked-up token is cached for `GATEWAY_TOKEN_CACHE_TTL_MS` (5000); a
-  logout through another gateway instance takes effect here when that cache entry expires. When the users store cannot
-  answer, a token that was valid keeps being served for up to `GATEWAY_TOKEN_STALE_MS` (30000, at most 60000) after
+  Login rotates the token, logout clears it. A looked-up token is cached for `GATEWAY_TOKEN_CACHE_TTL_MS` (5000, never
+  above `GATEWAY_TOKEN_STALE_MS`: refused at start); a logout through another gateway instance takes effect here when
+  that cache entry expires. When the users store cannot answer, a token that was valid keeps being served for up to `GATEWAY_TOKEN_STALE_MS` (30000, at most 60000) after
   its last confirmation, then the answer is 503 `AUTH_UNAVAILABLE`, never 401. A token logged out on another
   instance therefore stops working here within that time, also while the store cannot answer.
 - A bearer token the gateway has not cached costs a users-store lookup and takes a token of a per-source budget,
@@ -319,8 +319,8 @@ Base path `/api/v2`. Any other path (the old `/api/v1` included) is 404 `NOT_FOU
 | Core reason | HTTP | code | keyFinal (keyed request) | Retry-After |
 |---|---|---|---|---|
 | `MISSING_REQUEST_ID`, `UNSUPPORTED_FLAGS`, `UNSUPPORTED_TIF` | 400 | `VALIDATION` | false | |
-| `UNAUTHORIZED_CLASS` | 403 | `FORBIDDEN` | false | |
-| `UNKNOWN_ORDER` (also for the core's `NOT_OWNER`, which is never shown), `UNKNOWN_MARKET` | 404 | `NOT_FOUND` | false | |
+| `UNAUTHORIZED_CLASS`, `NOT_OWNER` to a request that names no order | 403 | `FORBIDDEN` | false | |
+| `UNKNOWN_ORDER` (also shown for `NOT_OWNER` to a cancel or an amend), `UNKNOWN_MARKET` | 404 | `NOT_FOUND` | false | |
 | `REQUEST_ID_PAYLOAD_MISMATCH`, `DUPLICATE_CLIENT_ORDER_ID`, `NOT_OPEN`, `AMEND_PENDING`, `EXPIRED` | 409 | `CONFLICT` | false | |
 | `PRICE_OUT_OF_BAND`, `PRICE_OFF_TICK`, `QTY_OFF_LOT` | 422 | `REJECTED` | false | |
 | `INSUFFICIENT_FUNDS`, `SIZE_TOO_SMALL`, `SIZE_TOO_LARGE`, `NOTIONAL_TOO_SMALL`, `NOTIONAL_TOO_LARGE`, `PRICE_COLLAR`, `OPEN_ORDER_LIMIT`, `POSITION_LIMIT`, `NO_REFERENCE_PRICE`, `STOP_WOULD_TRIGGER_IMMEDIATELY` | 422 | `REJECTED` | **true** | |
@@ -1098,7 +1098,7 @@ balancer's health check of one backend. Same answer shape as `/ready`, plus `"en
 
 Prometheus text, prefix `gateway_` or `stream_`. Among them: `requests_total{route,code}`, `principal_rate_limited_total`,
 `read_cache_hits_total`, `cancel_reoffered_not_open_total`, `outcome_unknown_total`, `reoffers_total`,
-`late_replies_total`, `snapshot_count_mismatch_total`, `history_reads_total{query,result,cause}` (query adds `trail` and `movements`; causes add `epoch`, `stale`), `history_age_ms`, `user_id_conflict_total`, `inflight`, `ready`,
+`late_replies_total`, `snapshot_count_mismatch_total`, `history_reads_total{query,result,cause}` (query adds `trail` and `movements`; causes add `epoch`, `stale`), `history_age_ms`, `user_id_conflict_total`, `core_not_owner_total{cause}` (`order`, `credential`; any rise of `credential` means the gateway's core credential may not act for its users), `inflight`, `ready`,
 `ready_condition{name}`; for the stream `resync_total{reason}`, `ws_closed_total{code}`, `ws_closed_at_bound_total`,
 `ws_queue_high_water`, `watermark`, `window_first_seq`, `users_cached`.
 

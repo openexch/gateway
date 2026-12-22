@@ -36,7 +36,7 @@ enum class Exec : std::uint8_t
 };
 
 // A WARN line at most once per interval, with the count of lines held back since the last one (lock-free; the
-// stores' failure log).
+// stores' failure log, and the gateway's log of repeated core refusals).
 class WarnLimiter
 {
 public:
