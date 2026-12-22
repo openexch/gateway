@@ -36,6 +36,10 @@ public:
     virtual ~UserStore() = default;
     // The next userId for a new account, or CONFLICT when the username is taken (no id is consumed then).
     virtual StoreStatus reserveUserId(int worker, const std::string &username, std::int64_t &userId) = 0;
+    // Gives back an id reserveUserId returned when the registration is refused before its row could be written: the next
+    // reservation takes it. Never for an id the core knows, nor after an insert whose outcome is not known. insertUser
+    // gives the id back itself when the username is taken or the insert was never sent.
+    virtual void returnUserId(std::int64_t userId) = 0;
     virtual StoreStatus insertUser(int worker, std::int64_t userId, const std::string &username,
         const std::string &passwordHash, const std::string &tokenHash) = 0;
     virtual StoreStatus findByUsername(int worker, const std::string &username, StoredUser &out) = 0;

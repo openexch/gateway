@@ -93,10 +93,14 @@ ApiResponse coreFailure(const session::Outcome &o)
     if (const auto *reject = std::get_if<wire::OrderReject>(&o.reply))
     {
         const char *reason = wire::money::CoreRejectReason::c_str(reject->reason);
-        if (wire::money::CoreRejectReason::UNAUTHORIZED_CLASS == reject->reason)
+        const bool notOwner = wire::money::CoreRejectReason::NOT_OWNER == reject->reason; // logged by noteNotOwner
+        if (notOwner || wire::money::CoreRejectReason::UNAUTHORIZED_CLASS == reject->reason)
         {
-            frontLog(FrontLevel::CRITICAL, "the core refused this gateway's session class for a balances read "
-                "(UNAUTHORIZED_CLASS): a deployment error");
+            if (!notOwner)
+            {
+                frontLog(FrontLevel::CRITICAL, "the core refused this gateway's session class for a balances read "
+                    "(UNAUTHORIZED_CLASS): a deployment error");
+            }
             api::ErrorSpec s;
             s.status = 403;
             s.code = api::code::FORBIDDEN;
@@ -649,11 +653,14 @@ void GatewayApi::registerReserved(const Ex &ex, const std::string &username, con
             const auto *balances = std::get_if<session::BalancesReply>(&o.reply);
             if (session::OutcomeKind::REPLY != o.kind || nullptr == balances)
             {
+                m_deps.store->returnUserId(userId);
+                noteNotOwner(o);
                 finish(ex, route, coreFailure(o));
                 return;
             }
             if (balances->head.userId != userId)
             {
+                m_deps.store->returnUserId(userId);
                 frontLog(FrontLevel::ERROR, "identity check: asked for user %lld, the core answered for %lld",
                     static_cast<long long>(userId), static_cast<long long>(balances->head.userId));
                 finish(ex, route, api::error(500, api::code::INTERNAL, "internal error"));
@@ -670,12 +677,17 @@ void GatewayApi::registerReserved(const Ex &ex, const std::string &username, con
                     "registration is unavailable: the users store is behind the core", 60'000));
                 return;
             }
-            runStore(ex, route, [this, ex, username, passwordHash, userId](int w) {
-                registerInsert(ex, username, passwordHash, userId, w);
-            });
+            if (!m_deps.storePool->trySubmit([this, ex, username, passwordHash, userId](int w) {
+                    registerInsert(ex, username, passwordHash, userId, w);
+                }))
+            {
+                m_deps.store->returnUserId(userId);
+                finish(ex, route, unavailable(api::code::AUTH_BUSY, "the users store queue is full"));
+            }
         });
     if (!queued)
     {
+        m_deps.store->returnUserId(userId);
         finish(ex, route, unavailable(api::code::OVERLOADED, "the gateway is overloaded"));
     }
 }
@@ -885,6 +897,12 @@ std::string GatewayApi::metrics(const std::string &p) const
     out += "# HELP " + p + "user_id_conflict_total Registrations refused because the core already knew the new userId.\n"
         "# TYPE " + p + "user_id_conflict_total counter\n" + p + "user_id_conflict_total " +
         std::to_string(userIdConflicts()) + "\n";
+    out += "# HELP " + p + "core_not_owner_total NOT_OWNER answers of the core: to a cancel or amend (order: another "
+        "user's order, or the core credential may not act for the user), to anything else (credential: it may not).\n"
+        "# TYPE " + p + "core_not_owner_total counter\n" + p + "core_not_owner_total{cause=\"order\"} " +
+        std::to_string(m_notOwnerOrder.load(std::memory_order_relaxed)) + "\n" + p +
+        "core_not_owner_total{cause=\"credential\"} " +
+        std::to_string(m_notOwnerCredential.load(std::memory_order_relaxed)) + "\n";
     out += "# HELP " + p + "auth_rate_limited_total Register and login requests refused by their rate budgets.\n"
         "# TYPE " + p + "auth_rate_limited_total counter\n" + p + "auth_rate_limited_total " +
         std::to_string(m_authRateLimited.load(std::memory_order_relaxed)) + "\n";

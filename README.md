@@ -90,8 +90,9 @@ are refused on subscription, and an unexpected trade halts the tape before advan
 the same credential at connect to every archive of `MD_ME_JOURNAL_ARCHIVES`: the ME settlement journal archive admits
 only a reader whose GATEWAY key the member lists in `SETTLEMENT_JOURNAL_READER_KEY_IDS`, so add that key id there on
 every ME member. A credentialed reader sends no `stopReplay` (the archive refuses it from a reader); closing the
-replay subscription ends the replay. `oe-projector` reads the core's order journal archive, which has no
-authenticator, and presents no credentials.
+replay subscription ends the replay. `oe-projector` reads the core's order journal from the member archives and
+presents the GATEWAY key of `HISTORY_PROJECTOR_CLUSTER_KEY_FILE` at connect; list its key id in
+`CORE_ARCHIVE_READER_KEY_IDS` on every core member.
 
 Sizes, timeouts and cadences are settings with defaults, not limits; `/health` shows the value in force.
 `<P>_DRIVER_TIMEOUT_MS` (default 10000) must be 3000 to 60000: below that a driver hiccup reads as a
@@ -178,16 +179,18 @@ no request can name a user. Password hashing (PBKDF2-SHA256, `GATEWAY_PBKDF2_ITE
 (`GATEWAY_HASH_THREADS`, `GATEWAY_HASH_QUEUE`; a full queue is 503 AUTH_BUSY). Users-store calls run on
 `gw-pg-auth`. Register and login are rate limited globally and per source address (`<n>/s` or `<n>/min` plus a
 burst; `GATEWAY_TRUSTED_PROXIES` decides the source; IPv6 sources share a budget per
-`GATEWAY_SOURCE_IPV6_PREFIX`, default 64). Registration asks the core whether the new userId already exists and
+`GATEWAY_SOURCE_IPV6_PREFIX`, default 64; `/ready` shows in
+`trustedProxies` whether any request came through the list). Registration asks the core whether the new userId already exists and
 refuses with 503 IDENTITY_STORE_INCONSISTENT when it does.
 
 Bearer tokens the gateway has not cached cost a users-database lookup, with their own budget per source:
 `GATEWAY_TOKEN_LOOKUP_RATE` (60/min) and `GATEWAY_TOKEN_LOOKUP_BURST` (20), above it 429 RATE_LIMITED. At most
 `GATEWAY_TOKEN_LOOKUP_INFLIGHT` such lookups wait at once (default half of `GATEWAY_PG_QUEUE`), so random tokens
 cannot starve login or register. After a failed database connect, calls fail at once for `GATEWAY_PG_RETRY_MS`
-(1000); cached tokens are still served stale during that time.
+(1000); a cached token is still served until `GATEWAY_TOKEN_STALE_MS` (30000, at most 60000) after its last confirmation.
 
-Runbook: every refused registration (`gateway_user_id_conflict_total`) still uses up one `demo_user_seq` value.
+Runbook: a registration refused because the core knows the id (`gateway_user_id_conflict_total`) uses up that
+`demo_user_seq` value; one refused for another reason gives its id to the next registration (until a restart).
 Alert on any rise, and after a restore set the sequence above the highest userId the core knows.
 
 ## REST API
@@ -307,10 +310,11 @@ applies the same admission with `MD_MAX_PENDING_HEADERS` (256), `MD_SOURCE_MAX_C
 `MD_SOURCE_MAX_PENDING` (8, requests of one source still being answered).
 
 A query string is refused with 400. Any `userId` in a client frame closes the connection with 4003. Other
-close codes: 1008 auth failure or timeout, 1013 users store unavailable, ring full, user cap or the anonymous cap, 1001 idle.
+close codes: 1008 auth failure or timeout, 1013 users store unavailable, ring full, user cap, the resume rate or the anonymous cap, 1001 idle.
 
 Client frames: `subscribe` `{channels: orders|fills|balances|engine, resume:{eventSeq}?}`, `unsubscribe`, `ping`,
-each with exactly these keys; another key or a key named twice is an `error` frame.
+each with exactly these keys; another key or a key named twice is an `error` frame. A signed-in connection may send 10 ops
+a second (burst 50; above: `error` RATE_LIMITED) and one user resume 2 times a second (burst 32; above: close 1013).
 Server frames: `subscribed`, `snapshot`, `order`, `fill`, `balance`, `admission`, `heartbeat` `{eventSeq}`,
 `pong`, `resync` `{reason}`, `error`, `engine`, `election`.
 

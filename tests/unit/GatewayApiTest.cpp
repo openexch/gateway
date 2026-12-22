@@ -44,7 +44,8 @@ enum class CoreMode
     RING_FULL,    // askCore refuses (the command ring is full)
     UNAVAILABLE,  // CORE_UNAVAILABLE
     UNKNOWN,      // OUTCOME_UNKNOWN
-    WRONG_CLASS   // an OrderReject UNAUTHORIZED_CLASS
+    WRONG_CLASS,  // an OrderReject UNAUTHORIZED_CLASS
+    NOT_OWNER     // an OrderReject NOT_OWNER: the credential may not act for the user
 };
 
 struct Rig
@@ -113,9 +114,11 @@ struct Rig
                     case CoreMode::UNAVAILABLE: o.kind = session::OutcomeKind::CORE_UNAVAILABLE; break;
                     case CoreMode::UNKNOWN: o.kind = session::OutcomeKind::OUTCOME_UNKNOWN; break;
                     case CoreMode::WRONG_CLASS:
+                    case CoreMode::NOT_OWNER:
                     {
                         wire::OrderReject r;
-                        r.reason = wire::money::CoreRejectReason::UNAUTHORIZED_CLASS;
+                        r.reason = CoreMode::NOT_OWNER == coreMode.load() ? wire::money::CoreRejectReason::NOT_OWNER
+                            : wire::money::CoreRejectReason::UNAUTHORIZED_CLASS;
                         o.reply = r;
                         break;
                     }
@@ -445,6 +448,7 @@ TEST(api_core_outcomes_never_write)
         { CoreMode::UNAVAILABLE, 503, "CORE_UNAVAILABLE" },
         { CoreMode::UNKNOWN, 504, "OUTCOME_UNKNOWN" },
         { CoreMode::WRONG_CLASS, 403, "FORBIDDEN" },
+        { CoreMode::NOT_OWNER, 403, "FORBIDDEN" },
     };
     int i = 0;
     for (const auto &[mode, status, code] : cases)
@@ -454,6 +458,37 @@ TEST(api_core_outcomes_never_write)
         CHECK_MSG(status == r.status && code == codeOf(r), code + " -> " + what(r));
         CHECK(0 == rig.rows());
     }
+    CHECK(rig.api->metrics("gateway_").find("gateway_core_not_owner_total{cause=\"credential\"} 1\n") != std::string::npos);
+}
+
+// A registration refused before its row is written gives its id back: the refusals use up none of the ids left.
+TEST(api_refused_registrations_use_no_id)
+{
+    Rig rig;
+    rig.start();
+    int n = 0;
+    for (const CoreMode mode : { CoreMode::UNAVAILABLE, CoreMode::UNKNOWN, CoreMode::WRONG_CLASS, CoreMode::RING_FULL })
+    {
+        rig.coreMode = mode;
+        for (int i = 0; i < 5; ++i)
+        {
+            const HttpResult r = rig.post("/api/v2/auth/register", creds("refused" + std::to_string(++n), "secret-1"));
+            CHECK_MSG(r.status >= 400, what(r));
+        }
+    }
+    CHECK(0 == rig.rows());
+    rig.coreMode = CoreMode::ANSWER;
+    HttpResult r = rig.post("/api/v2/auth/register", creds("alice", "secret-1"));
+    CHECK_MSG(201 == r.status && str(body(r), "userId") == "100000", "20 refused registrations used up ids: " + what(r));
+
+    // an id the core knows is not free: it is not handed out again
+    {
+        std::lock_guard<std::mutex> l(rig.coreMutex);
+        rig.known.insert(100001);
+    }
+    CHECK(503 == rig.post("/api/v2/auth/register", creds("bob", "secret-1")).status);
+    r = rig.post("/api/v2/auth/register", creds("bob", "secret-1"));
+    CHECK_MSG(201 == r.status && str(body(r), "userId") == "100002", what(r));
 }
 
 TEST(api_backend_failures_are_never_client_errors)

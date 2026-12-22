@@ -323,6 +323,21 @@ class Archive:
     def append(self, frame):
         return self.cmd("HEX " + frame.hex())
 
+    def purge(self, position, timeout=20):
+        """Purges below position once the stopped reader's replay has ended.
+
+        A reader with a credential sends no StopReplay (a journal archive refuses it): its replay ends when the archive
+        misses the subscriber, about 5 s after the stop. Until then the archive refuses the purge.
+        """
+        start = time.monotonic()
+        while True:
+            try:
+                return f"{self.cmd(f'PURGE {position}')} after {time.monotonic() - start:.1f} s"
+            except Failure as e:
+                if "replay in progress" not in str(e) or time.monotonic() - start > timeout:
+                    raise
+                time.sleep(0.25)
+
     def close(self):
         if self.proc.poll() is None:
             try:
@@ -367,7 +382,7 @@ class Md:
             "MD_PG_PASSWORD_FILE": pg.password_file,
             "MD_CORS_ORIGINS": "none",
             "MD_EXPECTED_MARKETS": "1,2,3",
-            "MD_ARCHIVE_TIMEOUT_MS": "2000",
+            "MD_ARCHIVE_TIMEOUT_MS": "5000",
             "MD_SOURCE_PROBE_MS": "1000",
             "MD_GAP_RESCAN_MS": "1000",
             "MD_COMMIT_INTERVAL_MS": "50",
@@ -614,7 +629,7 @@ def case_purged(ctx):
     md.wait_committed(100)
     md.stop()
     a.cmd(f"SYNTH 101 9000 {EPOCH_A}")
-    purged = a.cmd("PURGE 1048576")
+    purged = a.purge(1048576)
     print(f"archive: {purged}")
     md = ctx.md("purged", a)
     md.wait_started()

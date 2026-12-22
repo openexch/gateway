@@ -62,6 +62,10 @@
 // {"op":"ping"}; anything else (an unknown op, an unknown key, a bad channel) is an `error` frame, code VALIDATION. A
 // frame above STREAM_WS_MAX_MESSAGE_BYTES closes 1009. Every accepted op goes to the duty thread through the bounded
 // command ring (STREAM_COMMAND_RING); a full ring refuses the op (`error` OVERLOADED, or close 1013 for the open itself).
+// Before the ring, a signed-in connection's ops take a token of the connection's rate (10/s, burst 50; above it `error`
+// RATE_LIMITED, the connection stays open) and a subscribe with a resume one of its user's (2/s, burst 32 or four per
+// allowed connection; above it close 1013 RATE_LIMITED, so the client reconnects after its delay instead of staying
+// connected without the subscription). stream_ws_ops_limited_total{reason="op"|"resume"}.
 //
 // Duty -> I/O: per connection a WsOutlet, a small lock-free handover ring the duty thread fills from the connection's
 // bounded queue (StreamCore) and the connection's strand drains in order, one write at a time. The duty thread wakes a
@@ -121,6 +125,15 @@ struct WsServerSettings
     // subscribes once; pings are answered on the I/O side)
     std::int64_t anonOpsPerSecond = 1;
     std::int64_t anonOpsBurst = 4;
+    // The ops one signed-in connection may put on the command ring (subscribe, unsubscribe, ping). Protocol bounds, not
+    // settings: a client subscribes once per connection and pings every 30 s or slower.
+    std::int64_t userOpsPerSecond = 10;
+    std::int64_t userOpsBurst = 50;
+    // The resumes one user may ask for, over all its connections: each reads the event window on the duty thread. A
+    // client resumes once per connection. The burst is at least four resumes for every connection the user may hold, so
+    // all of them can reconnect at once.
+    std::int64_t userResumesPerSecond = 2;
+    std::int64_t userResumeBurst = 32;
     std::int64_t authTimeoutMs = 5000;
     std::int64_t demoRevalidateMs = 5000; // normally GATEWAY_TOKEN_CACHE_TTL_MS
     std::int64_t pingMs = 15'000;
@@ -150,6 +163,8 @@ struct WsCounters
     std::atomic<std::uint64_t> anonRefusedCapacity{ 0 };  // anonymous first frames closed 1013 above the anonymous cap
     std::atomic<std::uint64_t> anonRefusedOps{ 0 };       // ops refused on an anonymous connection (error VALIDATION)
     std::atomic<std::uint64_t> opsRefused{ 0 };     // client ops refused because the command ring was full
+    std::atomic<std::uint64_t> userOpsLimited{ 0 };     // ops of a signed-in connection above its rate
+    std::atomic<std::uint64_t> userResumesLimited{ 0 }; // connections closed 1013 above their user's resume rate
     std::atomic<std::uint64_t> framesSent{ 0 };     // frames written to clients (stream_ws_frames_sent_total)
     std::array<std::atomic<std::uint64_t>, COUNTED_CLOSE_CODES.size() + 1> closed{}; // by COUNTED_CLOSE_CODES, then other
 };
@@ -168,6 +183,7 @@ public:
     bool stop(std::int64_t boundMs);
     bool accepting() const noexcept { return m_accepting.load(std::memory_order_acquire); }
     const WsCounters &counters() const noexcept;
+    TrustedProxyUse proxyUse() const noexcept;
     // GET /ready/edge (Admin.h edgeRoute): answered over HTTP before any upgrade, status and JSON body from `edge`
     // (method, target). Set once before start(); unset, the path is a 404 like any other.
     using EdgeAnswer = std::function<std::pair<unsigned, std::string>(std::string_view method, std::string_view target)>;

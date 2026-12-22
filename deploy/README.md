@@ -25,6 +25,33 @@ The external media driver unit, `aeronmd@.service`, ships with cluster-tools (`d
    in the files the settings name.
 4. `systemctl enable --now oe-worker@oe-gateway.service` (enabling links it into `aeronmd@oe-gateway.service.wants/`).
 
+## Network and trust
+
+The cluster network and every host with access to a cluster's ingress are trusted, the gateway hosts included. Aeron
+traffic is neither encrypted nor signed per message, by design, for latency. Login to the clusters is authenticated
+([trust model](https://github.com/openexch/cluster-kit/blob/main/docs/auth.md#trust-model)). The engines stay on a private network; of the
+whole deployment only the gateway faces users.
+
+Open to users:
+
+- `oe-gateway` and `oe-stream` listen on loopback only; a TLS terminator on the same host serves HTTPS and WSS.
+- `oe-marketdata` serves public market data on `MD_PUBLIC_BIND`, in plaintext and with no credential. Put a TLS
+  terminator in front of it.
+
+Kept private: every `<P>_ADMIN_BIND` (`/health`, `/ready`, `/metrics`, no credential; for monitoring), and
+PostgreSQL.
+
+What each process must reach (port offsets: [matching engine](https://github.com/openexch/match/blob/main/deploy/README.md#network-and-trust),
+[core](https://github.com/openexch/core/blob/main/deploy/README.md#ports)). The members send UDP back to the response and replay addresses the process
+names, so they must reach those too.
+
+| Process | Connects to |
+|---|---|
+| `oe-gateway` | core ingress |
+| `oe-stream` | core ingress; core and ME node HTTP endpoints, when engine status is configured |
+| `oe-marketdata` | ME ingress, ME journal archive |
+| `oe-projector` | core ingress, core member archives, core node HTTP endpoints |
+
 ## Restarts
 
 `Restart=on-failure`, backoff 2 s to 60 s, `RestartPreventExitStatus=78` (a refused setting is fixed by an operator,

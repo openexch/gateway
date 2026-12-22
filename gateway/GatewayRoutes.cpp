@@ -54,8 +54,8 @@
 //
 // Cancel re-offer: an unkeyed cancel the session offered more than once (the session or leader changed while it was in
 // flight) that is answered UNKNOWN_ORDER or NOT_OPEN is 200 {orderId, status NOT_OPEN, duplicate true, reoffered
-// true}: the order is not open, and whether this request closed it is not known. NOT_OWNER stays 404; a single-offer
-// cancel keeps 404 and 409.
+// true}: the order is not open, and whether this request closed it is not known. A single-offer cancel keeps 404 and
+// 409. NOT_OWNER to a cancel or an amend is answered as UNKNOWN_ORDER (rest::clientReason).
 //
 // Read cache: an identical open-orders or balances read of one user inside GATEWAY_QUERY_MIN_INTERVAL_MS is answered
 // from the last answer (its asOf says how old); the user's cached answers are dropped when this gateway completes a
@@ -328,8 +328,39 @@ std::shared_ptr<const session::CoreConfig> GatewayApi::loadedConfig(const Ex &ex
     return config;
 }
 
-ApiResponse GatewayApi::failure(const session::Outcome &o, Asked asked) const
+void GatewayApi::noteNotOwner(const session::Outcome &o)
 {
+    constexpr std::int64_t LOG_INTERVAL_NS = 60'000'000'000;
+    const auto *r = session::OutcomeKind::REPLY == o.kind ? std::get_if<wire::OrderReject>(&o.reply) : nullptr;
+    if (nullptr == r || wire::money::CoreRejectReason::NOT_OWNER != r->reason)
+    {
+        return;
+    }
+    const std::uint16_t templateId = 0 != r->refTemplateId ? r->refTemplateId : o.templateId;
+    std::uint64_t held = 0;
+    if (rest::namesOrder(templateId))
+    {
+        m_notOwnerOrder.fetch_add(1, std::memory_order_relaxed);
+        if (m_notOwnerOrderLog.take(LOG_INTERVAL_NS, held))
+        {
+            frontLog(FrontLevel::WARN, "the core answered NOT_OWNER to %s: another user's order, or this gateway's core "
+                "credential may not act for the user (%llu more since the last line)", wire::templateName(templateId),
+                static_cast<unsigned long long>(held));
+        }
+        return;
+    }
+    m_notOwnerCredential.fetch_add(1, std::memory_order_relaxed);
+    if (m_notOwnerCredentialLog.take(LOG_INTERVAL_NS, held))
+    {
+        frontLog(FrontLevel::CRITICAL, "the core answered NOT_OWNER to %s: this gateway's core credential may not act for "
+            "the user (a deployment error; %llu more since the last line)", wire::templateName(templateId),
+            static_cast<unsigned long long>(held));
+    }
+}
+
+ApiResponse GatewayApi::failure(const session::Outcome &o, Asked asked)
+{
+    noteNotOwner(o);
     switch (o.kind)
     {
         case session::OutcomeKind::OUTCOME_UNKNOWN:
@@ -370,10 +401,13 @@ ApiResponse GatewayApi::failure(const session::Outcome &o, Asked asked) const
     }
     rest::Mapping m;
     std::string reason;
+    bool logged = false; // by noteNotOwner
     if (const auto *r = std::get_if<wire::OrderReject>(&o.reply))
     {
-        m = rest::mapOrderReject(r->reason, 0 != r->refTemplateId ? r->refTemplateId : o.templateId);
-        reason = wire::money::CoreRejectReason::c_str(r->reason);
+        const std::uint16_t templateId = 0 != r->refTemplateId ? r->refTemplateId : o.templateId;
+        m = rest::mapOrderReject(r->reason, templateId);
+        reason = wire::money::CoreRejectReason::c_str(rest::clientReason(r->reason, templateId));
+        logged = wire::money::CoreRejectReason::NOT_OWNER == r->reason;
     }
     else if (const auto *d = std::get_if<wire::DepositReject>(&o.reply))
     {
@@ -391,7 +425,7 @@ ApiResponse GatewayApi::failure(const session::Outcome &o, Asked asked) const
             static_cast<unsigned>(o.templateId));
         return api::error(500, api::code::INTERNAL, "internal error");
     }
-    if (m.critical)
+    if (m.critical && !logged)
     {
         frontLog(FrontLevel::CRITICAL, "the core answered %s to %s: this gateway's core credential may not send it (a "
             "deployment error)", reason.c_str(), wire::templateName(o.templateId));
@@ -906,11 +940,12 @@ void GatewayApi::cancelOrder(const Ex &ex, std::int64_t orderId)
 #ifndef GW_NC_NO_CANCEL_REOFFER_RULE
                 const auto *reject = std::get_if<wire::OrderReject>(&o.reply);
                 if (!keyed && reoffered && nullptr != reject &&
-                    (wire::money::CoreRejectReason::UNKNOWN_ORDER == reject->reason ||
+                    (wire::money::CoreRejectReason::UNKNOWN_ORDER == rest::clientReason(reject->reason, wire::tid::CANCEL_ORDER) ||
                         wire::money::CoreRejectReason::NOT_OPEN == reject->reason))
                 {
                     // offered more than once: the first offer may have closed the order
                     m_cancelReoffered.fetch_add(1, std::memory_order_relaxed);
+                    noteNotOwner(o);
                     finishCore(ex, route, OrderRoute::CANCEL, o, api::jsonBody(200, "{\"orderId\":" + idJson(orderId) +
                         ",\"status\":\"NOT_OPEN\",\"duplicate\":true,\"reoffered\":true}"));
                     return;
@@ -1065,7 +1100,8 @@ void GatewayApi::bulkCancel(const Ex &ex)
                 wire::CancelOrder c; // unkeyed: a bulk cancel takes no requestId slot of the user
                 c.userId = userId;
                 c.orderId = orderId;
-                const bool queued = m_deps.askCore(session::Command{ c }, [settle, i, orderId](const session::Outcome &o) {
+                const bool queued = m_deps.askCore(session::Command{ c }, [this, settle, i, orderId](const session::Outcome &o) {
+                    noteNotOwner(o);
                     const bool reoffered = o.offers > 1;
                     std::string head = "{\"orderId\":" + idJson(orderId) + ",\"state\":";
                     const std::string tail = reoffered ? ",\"reoffered\":true}" : "}";
@@ -1079,12 +1115,13 @@ void GatewayApi::bulkCancel(const Ex &ex)
                         if (const auto *r = std::get_if<wire::OrderReject>(&o.reply))
                         {
                             using R = wire::money::CoreRejectReason;
-                            if (R::NOT_OPEN == r->reason || (reoffered && R::UNKNOWN_ORDER == r->reason))
+                            const R::Value why = rest::clientReason(r->reason, wire::tid::CANCEL_ORDER);
+                            if (R::NOT_OPEN == why || (reoffered && R::UNKNOWN_ORDER == why))
                             {
                                 settle(i, head + "\"NOT_OPEN\"" + tail, false);
                                 return;
                             }
-                            if (R::UNKNOWN_ORDER == r->reason || R::NOT_OWNER == r->reason)
+                            if (R::UNKNOWN_ORDER == why)
                             {
                                 settle(i, head + "\"NOT_FOUND\"" + tail, false);
                                 return;
@@ -1958,6 +1995,7 @@ void GatewayApi::fundOne(std::int64_t userId, std::int32_t assetId, std::int64_t
                 done(false);
                 return;
             }
+            noteNotOwner(o);
             frontLog(FrontLevel::WARN, "register funding of user %lld asset %d not acked (%s): funded false",
                 static_cast<long long>(userId), assetId, session::nameOf(o.kind));
             done(false);

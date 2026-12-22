@@ -540,6 +540,19 @@ void parseCommon(SettingsReader &r, Role role, const rt::DirProbe &probe, Common
     }
     c.tokenCacheTtlMs = r.positive("GATEWAY_TOKEN_CACHE_TTL_MS", c.tokenCacheTtlMs);
     c.tokenStaleMs = r.positive("GATEWAY_TOKEN_STALE_MS", c.tokenStaleMs);
+    if (c.tokenStaleMs > TOKEN_STALE_MAX_MS)
+    {
+        r.problem("GATEWAY_TOKEN_STALE_MS must be at most " + std::to_string(TOKEN_STALE_MAX_MS) + ", got " +
+            std::to_string(c.tokenStaleMs) + ": while the users store cannot answer, a token logged out on another "
+            "gateway is served this long");
+    }
+    // Within the TTL a token is served without asking the store, so a longer TTL would undo the stale bound.
+    if (c.tokenCacheTtlMs > c.tokenStaleMs)
+    {
+        r.problem("GATEWAY_TOKEN_CACHE_TTL_MS (" + std::to_string(c.tokenCacheTtlMs) + ") must not be above "
+            "GATEWAY_TOKEN_STALE_MS (" + std::to_string(c.tokenStaleMs) + "): a cached token is served that long without "
+            "asking the users store");
+    }
     // A second spelling of the stale bound is refused by name, with the name to use, in both binaries.
     if (r.isSet("GATEWAY_TOKEN_CACHE_STALE_MS"))
     {

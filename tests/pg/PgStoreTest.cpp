@@ -100,8 +100,9 @@ TEST(pg_users_round_trip)
     CHECK(StoreStatus::NOT_FOUND == s.findByToken(0, t2, u));
     CHECK(StoreStatus::OK == s.findByUsername(0, "alice", u) && !u.tokenHash);
     CHECK(StoreStatus::NOT_FOUND == s.setToken(0, 999999, t2));
-    // the sequence decides the next account; an operator moving it is followed exactly
+    // the id the refused insert gave back goes first, then the sequence decides; an operator moving it is followed exactly
     sql(url, "SELECT setval('demo_user_seq', 123456)");
+    CHECK(StoreStatus::OK == s.reserveUserId(0, "carol", id) && 100002 == id);
     CHECK(StoreStatus::OK == s.reserveUserId(0, "carol", id) && 123457 == id);
     // the database refuses what the gateway would refuse
     PGconn *c = PQconnectdb(url.c_str());
@@ -109,6 +110,33 @@ TEST(pg_users_round_trip)
     CHECK(PGRES_FATAL_ERROR == PQresultStatus(r));
     PQclear(r);
     PQfinish(c);
+}
+
+// The id of a refused registration goes to the next one and the sequence stays where it is.
+TEST(pg_refused_registration_gives_its_id_back)
+{
+    const std::string url = freshDatabase("gw_ids");
+    PgUserStore s(settingsFor(url));
+    std::int64_t a = 0;
+    std::int64_t b = 0;
+    CHECK(StoreStatus::OK == s.reserveUserId(0, "alice", a) && StoreStatus::OK == s.reserveUserId(0, "alice", b));
+    CHECK(100000 == a && 100001 == b); // both asked before either row was written
+    CHECK(StoreStatus::OK == s.insertUser(0, a, "alice", "pbkdf2$1000$AAAA$BBBB", hashOf("a")));
+    CHECK(StoreStatus::CONFLICT == s.insertUser(1, b, "alice", "pbkdf2$1000$AAAA$BBBB", hashOf("b")));
+    for (int i = 0; i < 20; ++i)
+    {
+        std::int64_t id = 0;
+        CHECK(StoreStatus::CONFLICT == s.reserveUserId(0, "alice", id)); // taken: the returned id stays returned
+        CHECK_MSG(StoreStatus::OK == s.reserveUserId(i % 2, "bob", id) && b == id, std::to_string(id));
+        s.returnUserId(id);
+    }
+    CHECK(sql(url, "SELECT last_value FROM demo_user_seq") == "100001");
+    std::int64_t id = 0;
+    CHECK(StoreStatus::OK == s.reserveUserId(0, "bob", id) && b == id);
+    CHECK(StoreStatus::OK == s.insertUser(0, id, "bob", "pbkdf2$1000$AAAA$BBBB", hashOf("c")));
+    // an id that has a row is not free
+    CHECK(StoreStatus::CONFLICT == s.insertUser(0, a, "carol", "pbkdf2$1000$AAAA$BBBB", hashOf("d")));
+    CHECK(StoreStatus::OK == s.reserveUserId(0, "carol", id) && 100002 == id);
 }
 
 TEST(pg_verify_only_and_mismatch)

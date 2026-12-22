@@ -21,6 +21,7 @@
 #include "gateway/common/History.h"
 #include "gateway/common/HttpServer.h"
 #include "gateway/common/LatencyHistogram.h"
+#include "gateway/common/PgConn.h"
 #include "gateway/common/RateLimit.h"
 #include "gateway/common/SessionParts.h"
 #include "gateway/common/Settings.h"
@@ -56,10 +57,12 @@
 // asks the core for that user's balances: `known` true means the core already holds an account under the id (the users
 // database was reset or restored behind a continuing core). Then nothing is written and nothing is funded: the answer
 // is 503 IDENTITY_STORE_INCONSISTENT, a CRITICAL line is logged and gateway_user_id_conflict_total rises. Only
-// `known` false lets the row be inserted. The id comes from nextval outside any transaction, so each refused attempt
-// still uses up one sequence value: repeated attempts walk the sequence past the ids the core knows and the refusals
-// stop on their own. Nobody gets an old account either way, but the counter is the signal that the runbook step
-// (set demo_user_seq above the highest userId the core knows) was skipped: alert on any rise.
+// `known` false lets the row be inserted. An id the core knows can never be handed out, so such an attempt uses up its
+// sequence value: repeated attempts walk the sequence past the ids the core knows and the refusals stop on their own. A
+// registration refused for any other reason before its row is written (the core cannot answer, a full queue, a username
+// taken meanwhile) gives its id back, and the next registration takes it (UserStore::returnUserId). Nobody gets an
+// old account either way, but the counter is the signal that the runbook step (set demo_user_seq above the highest
+// userId the core knows) was skipped: alert on any rise.
 //
 // CORS: an Origin listed in GATEWAY_CORS_ORIGINS gets Access-Control-Allow-Origin and Access-Control-Expose-Headers:
 // Retry-After on every answer; a preflight
@@ -159,6 +162,7 @@ public:
 
     std::string healthJson() const;
     std::string metrics(const std::string &prefix) const;
+    TrustedProxyUse proxyUse() const noexcept { return m_sources.use(); }
     std::uint64_t userIdConflicts() const noexcept { return m_userIdConflicts.load(std::memory_order_relaxed); }
 
 private:
@@ -202,7 +206,10 @@ private:
     bool takePrincipal(const Ex &ex, const char *route, std::int64_t userId, std::int64_t cost);
     bool ask(const Ex &ex, const char *route, bool treasury, session::Command command,
         std::function<void(const session::Outcome &)> done);
-    ApiResponse failure(const session::Outcome &o, Asked asked) const;
+    ApiResponse failure(const session::Outcome &o, Asked asked);
+    // Counts and logs a NOT_OWNER answer of the core, whatever the client is told; any other outcome is ignored. Called
+    // once per answer.
+    void noteNotOwner(const session::Outcome &o);
     std::shared_ptr<const session::CoreConfig> loadedConfig(const Ex &ex, const char *route);
     void readOpenOrders(std::int64_t userId, std::shared_ptr<OpenOrders> state,
         std::function<void(std::shared_ptr<OpenOrders>)> done);
@@ -284,6 +291,12 @@ private:
     std::atomic<std::uint64_t> m_cancelReoffered{ 0 };
     std::atomic<std::uint64_t> m_fundingDeposits{ 0 };
     std::atomic<std::uint64_t> m_userIdConflicts{ 0 };
+    // NOT_OWNER answers: to a command that names an order, and to any other (this gateway's credential is wrong). A log
+    // line each at most once a minute, held back separately, so the first kind never hides the second.
+    std::atomic<std::uint64_t> m_notOwnerOrder{ 0 };
+    std::atomic<std::uint64_t> m_notOwnerCredential{ 0 };
+    pg::WarnLimiter m_notOwnerOrderLog;
+    pg::WarnLimiter m_notOwnerCredentialLog;
     std::atomic<std::uint64_t> m_authRateLimited{ 0 };
     std::atomic<std::uint64_t> m_edgeRateLimited{ 0 };
     std::atomic<std::uint64_t> m_hashBusy{ 0 };

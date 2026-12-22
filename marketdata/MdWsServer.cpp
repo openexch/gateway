@@ -888,6 +888,11 @@ std::uint16_t MdWsServer::boundPort() const noexcept
     return m_impl->port;
 }
 
+TrustedProxyUse MdWsServer::proxyUse() const noexcept
+{
+    return m_impl->sources.use();
+}
+
 const MdWsCounters &MdWsServer::counters() const noexcept
 {
     return m_impl->counters;

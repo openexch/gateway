@@ -199,12 +199,39 @@ bool SourceAddress::trusted(const ip::address &raw) const
     return false;
 }
 
+const char *nameOf(TrustedProxyUse use) noexcept
+{
+    switch (use)
+    {
+        case TrustedProxyUse::NONE: return "none";
+        case TrustedProxyUse::NO_REQUESTS: return "no_requests";
+        case TrustedProxyUse::UNMATCHED: return "unmatched";
+        case TrustedProxyUse::MATCHED: break;
+    }
+    return "matched";
+}
+
+TrustedProxyUse SourceAddress::use() const noexcept
+{
+    return enabled() ? m_use.load(std::memory_order_relaxed) : TrustedProxyUse::NONE;
+}
+
 std::string SourceAddress::resolve(const ip::address &peerRaw, const std::vector<std::string_view> &headerValues) const
 {
     const ip::address peer = normalized(peerRaw);
-    if (!enabled() || !trusted(peer))
+    if (!enabled())
     {
         return peer.to_string();
+    }
+    if (!trusted(peer))
+    {
+        TrustedProxyUse none = TrustedProxyUse::NO_REQUESTS;
+        m_use.compare_exchange_strong(none, TrustedProxyUse::UNMATCHED, std::memory_order_relaxed);
+        return peer.to_string();
+    }
+    if (TrustedProxyUse::MATCHED != m_use.load(std::memory_order_relaxed))
+    {
+        m_use.store(TrustedProxyUse::MATCHED, std::memory_order_relaxed);
     }
     std::vector<std::string_view> hops;
     for (std::string_view value : headerValues)

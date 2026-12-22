@@ -330,6 +330,7 @@ public:
     {
         status.wsListenerAccepting = m_server->accepting();
         status.mdClientsServed = m_server->clientsServed(rt::Supervisor::monotonicNs());
+        status.proxyUse = m_server->proxyUse();
     }
 
     std::string healthJson() const override

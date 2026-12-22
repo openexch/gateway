@@ -300,6 +300,8 @@ public:
         });
     }
 
+    void fillStatus(Status &status) const override { status.proxyUse = m_server->proxyUse(); }
+
     std::string healthJson() const override
     {
         const st::WsCounters &w = m_server->counters();
@@ -359,6 +361,11 @@ public:
             std::to_string(w.anonRefusedOps.load()) + "\n";
         line("counter", "ws_ops_refused_total", "Client ops refused because the command ring was full.",
             std::to_string(w.opsRefused.load()));
+        out += "# HELP " + p + "ws_ops_limited_total Refusals of signed-in clients: ops above a connection's rate (op), "
+            "connections closed 1013 above their user's resume rate (resume).\n# TYPE " + p +
+            "ws_ops_limited_total counter\n" + p + "ws_ops_limited_total{reason=\"op\"} " +
+            std::to_string(w.userOpsLimited.load()) + "\n" + p + "ws_ops_limited_total{reason=\"resume\"} " +
+            std::to_string(w.userResumesLimited.load()) + "\n";
         line("counter", "ws_frames_sent_total", "Frames written to clients (a finished WebSocket write).",
             std::to_string(w.framesSent.load()));
         out += "# HELP " + p + "ws_closed_total Connections closed, by close code.\n# TYPE " + p + "ws_closed_total counter\n";
