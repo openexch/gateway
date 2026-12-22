@@ -1,4 +1,4 @@
-# Run quick PR checks and the full suite on main, nightly, on dispatch and for full-ci PRs. No secrets and no signing keys: every input is public
+# Run quick checks on pull requests and main, and the full suite daily, on dispatch and for full-ci PRs. No secrets and no signing keys: every input is public
 # and pinned by sha256 in dependencies.lock (cluster-tools by commit and source tarball, the money schema by core
 # commit, Boost, OpenSSL and libpq by source tarball), and scripts/fetch-cluster-tools.sh and scripts/build-deps.sh
 # refuse anything else before it is built.
@@ -24,7 +24,7 @@ jobs:
   # cluster_tools_ref here (scripts/repin-cluster-tools.sh refuses another too); core_jar_ref is checked in t1-build.
   pins:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 5 || 10 }}
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -43,18 +43,24 @@ jobs:
 
   # Preserve the existing required check on both paths.
   build-test:
-    needs: [fast, full-build]
+    needs: [pins, fast, sanitizers, t1-build, full-build, t1]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 1
     steps:
       - name: Check the selected test suite
         env:
-          RESULT: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.fast.result || needs.full-build.result }}
-        run: test "$RESULT" = success
+          FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          if [ "$FULL" = true ]; then skipped='["fast"]'; else skipped='["full-build", "t1"]'; fi
+          jq -e --argjson skipped "$skipped" 'to_entries | all(.[]; (.key | IN($skipped[])) as $s |
+            .value.result == (if $s then "skipped" else "success" end))' <<< "$RESULTS" > /dev/null
 
   fast:
-    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: ${{ !(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -62,7 +68,7 @@ jobs:
       - run: time make test
 
   full-build:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     # The build, the unit and integration tests and the negative-control builds together take about 45 minutes on a
     # warm cache; the bound leaves room for them and for a cold cache.
@@ -178,7 +184,6 @@ jobs:
   # The unit tests (the wire codec cases and its fuzz case included) under AddressSanitizer and UndefinedBehavior
   # Sanitizer. The cluster-tools package comes from the same lock, cache and verified tree as build-test.
   sanitizers:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -282,7 +287,6 @@ jobs:
   # probe_source_sha256. The jar is built here, cached by its ref and sha256 so that it runs once per pin. Every case is RUN_SERIAL (a core cluster takes the host), so the cases
   # are split over runners (t1), never run side by side on one.
   t1-build:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -290,6 +294,7 @@ jobs:
       packages: read # the core build resolves cluster-kit and match-common from GitHub Packages
     env:
       T1_SHARDS: 6
+      FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
     steps:
@@ -480,10 +485,31 @@ jobs:
           -DGW_IT_PROBE_JAR="${GITHUB_WORKSPACE}/build/t1-inputs/CoreProbe.jar" -DGW_IT_REQUIRE_T1=ON
 
       - name: Build the T1 programs
-        run: cmake --build build --target gw_t1_programs
+        # a quick run builds the shipped programs and the helpers its two cases start, not the negative-control builds
+        run: |
+          if [ "$FULL" = true ]; then
+            cmake --build build --target gw_t1_programs
+          else
+            cmake --build build --target oe-gateway oe-stream oe-projector oe-marketdata \
+              gw_test_media_driver gw_session_it gw_stream_it_bridge
+          fi
+
+      # The two shortest cases that place orders through the real gateway and core: REST orders, and a client that lost
+      # fills and must get them back. The full suite runs these and every other case in the t1 job.
+      - name: Critical T1 cases
+        if: env.FULL != 'true'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo sysctl -w net.core.rmem_max=16777216 net.core.wmem_max=16777216
+          printf '%s\n' it.rest.embedded it.fills_gap.external > "${RUNNER_TEMP}/critical.txt"
+          ctest --test-dir build --tests-from-file "${RUNNER_TEMP}/critical.txt" \
+            --no-tests=error --output-on-failure --output-junit "${RUNNER_TEMP}/critical.xml"
+          python3 -I tests/it/t1_shards.py check --plan "${RUNNER_TEMP}/critical.txt" --junit "${RUNNER_TEMP}/critical.xml"
 
       - name: Plan the shards
         id: plan
+        if: env.FULL == 'true'
         run: |
           set -euo pipefail
           python3 -I tests/it/t1_shards.py plan --build build --shards "$T1_SHARDS" --costs tests/it/t1_costs.txt \
@@ -491,6 +517,7 @@ jobs:
           echo "shards=$(python3 -I -c 'import json,sys; print(json.dumps(list(range(1, int(sys.argv[1]) + 1))))' "$T1_SHARDS")" >> "$GITHUB_OUTPUT"
 
       - name: Pack the T1 build
+        if: env.FULL == 'true'
         # the programs, the jars, the plan and the ctest files; tar keeps the executable bits
         run: |
           set -euo pipefail
@@ -500,6 +527,7 @@ jobs:
           ls -l "${RUNNER_TEMP}/t1-build.tar.zst"
 
       - uses: actions/upload-artifact@v4
+        if: env.FULL == 'true'
         with:
           name: t1-build
           path: ${{ runner.temp }}/t1-build.tar.zst
@@ -510,6 +538,7 @@ jobs:
   t1:
     name: t1 (shard ${{ matrix.shard }})
     needs: t1-build
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
@@ -580,3 +609,20 @@ jobs:
           name: t1-work-${{ matrix.shard }}
           path: build/tests/it-work
           retention-days: 14
+
+  # The full suite runs once a day, so nobody watches it: a red run on main opens an issue, the next green one closes it.
+  daily-issue:
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [build-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open, update or close the issue
+        run: .github/scripts/daily-issue.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: ${{ toJSON(needs) }}
