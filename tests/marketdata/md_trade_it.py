@@ -367,7 +367,7 @@ class Md:
             "MD_PG_PASSWORD_FILE": pg.password_file,
             "MD_CORS_ORIGINS": "none",
             "MD_EXPECTED_MARKETS": "1,2,3",
-            "MD_ARCHIVE_TIMEOUT_MS": "2000",
+            "MD_ARCHIVE_TIMEOUT_MS": "5000",
             "MD_SOURCE_PROBE_MS": "1000",
             "MD_GAP_RESCAN_MS": "1000",
             "MD_COMMIT_INTERVAL_MS": "50",
