@@ -604,6 +604,8 @@ TEST(md_settings_invalid_forms)
         { { "MD_ME_INGRESS_CHANNEL", "aeron:udp?term-length=64k" }, "invalid setting: MD_ME_INGRESS_CHANNEL" },
         { { "MD_CORS_ORIGINS", "example.com" }, "invalid setting: MD_CORS_ORIGINS" },
         { { "MD_PG_URL", "mysql://x/y" }, "invalid setting: MD_PG_URL" },
+        { { "MD_PG_URL", "postgresql://db:54x2/y" }, "invalid setting: MD_PG_URL" },
+        { { "MD_PG_STATEMENT_TIMEOUT_MS", "715827883" }, "invalid setting: MD_PG_STATEMENT_TIMEOUT_MS" },
         { { "MD_PG_PASSWORD_FILE", "relative/path" }, "invalid setting: MD_PG_PASSWORD_FILE" },
         { { "MD_WS_QUEUE_BYTES", "0" }, "invalid setting: MD_WS_QUEUE_BYTES" },
         { { "MD_BOOK_STALE_MS", "15s" }, "invalid setting: MD_BOOK_STALE_MS" },

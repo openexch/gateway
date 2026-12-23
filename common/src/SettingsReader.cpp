@@ -2,6 +2,8 @@
 
 #include <charconv>
 
+#include "gateway/common/PgConn.h"
+
 namespace openexchange { namespace gateway {
 
 namespace {
@@ -11,6 +13,24 @@ const char *const DEFAULT = "default";
 const char *const UNSET = "unset";
 const char *const REDACTED = "(redacted)";
 
+}
+
+void checkPgUrl(SettingsReader &r, const std::string &name, const std::string &url, const std::string &prefix)
+{
+    if (!pg::validUrl(url))
+    {
+        r.problem(prefix + name + " must be a postgresql:// or postgres:// URL (user@host:port/database; in a name or "
+            "password, '@', '/', ':' and '%' are written percent-encoded)");
+    }
+}
+
+void checkAtMost(SettingsReader &r, const std::string &name, std::int64_t value, std::int64_t max, const std::string &why,
+    const std::string &prefix)
+{
+    if (value > max)
+    {
+        r.problem(prefix + name + " (" + std::to_string(value) + ") must be at most " + std::to_string(max) + ": " + why);
+    }
 }
 
 bool parsePositiveDecimal(const std::string &text, std::int64_t &out)

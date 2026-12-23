@@ -80,6 +80,13 @@ private:
     std::vector<SettingRecord> m_records;
 };
 
+// A PostgreSQL URL that was read: a problem naming the variable, never the value, unless it is one (pg::validUrl).
+void checkPgUrl(SettingsReader &r, const std::string &name, const std::string &url, const std::string &prefix = "");
+constexpr const char *PG_TIMEOUT_WHY = "PostgreSQL takes no longer timeout";
+// `value` of `name` above `max` is a problem.
+void checkAtMost(SettingsReader &r, const std::string &name, std::int64_t value, std::int64_t max, const std::string &why,
+    const std::string &prefix = "");
+
 // Helpers shared by the parsers and the tests.
 bool parsePositiveDecimal(const std::string &text, std::int64_t &out);
 std::optional<Rate> parseRate(const std::string &text);

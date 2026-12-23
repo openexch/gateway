@@ -421,6 +421,14 @@ TEST(settings_token_lookup_budget_and_pg_retry)
     env["GATEWAY_PG_SCHEMA_TIMEOUT_MS"] = "2000";
     p = parseGatewaySettings(MapEnvironment(env), probe);
     CHECK(p.ok() && 2000 == p.settings.pgSchemaTimeoutMs);
+    // PostgreSQL's own bound of a timeout: the last value it takes, and one above
+    env["GATEWAY_PG_SCHEMA_TIMEOUT_MS"] = env["GATEWAY_PG_STATEMENT_TIMEOUT_MS"] = "2147483647";
+    CHECK(parseGatewaySettings(MapEnvironment(env), probe).ok());
+    env["GATEWAY_PG_SCHEMA_TIMEOUT_MS"] = env["GATEWAY_PG_STATEMENT_TIMEOUT_MS"] = "2147483648";
+    p = parseGatewaySettings(MapEnvironment(env), probe);
+    CHECK(2 == p.errors.size() && 0 == p.errors[0].find("GATEWAY_PG_STATEMENT_TIMEOUT_MS (2147483648) must be at most") &&
+        0 == p.errors[1].find("GATEWAY_PG_SCHEMA_TIMEOUT_MS (2147483648) must be at most"));
+    env.erase("GATEWAY_PG_STATEMENT_TIMEOUT_MS");
     env.erase("GATEWAY_PG_SCHEMA_TIMEOUT_MS");
     env["GATEWAY_PG_QUEUE"] = "10";
     p = parseGatewaySettings(MapEnvironment(env), probe);

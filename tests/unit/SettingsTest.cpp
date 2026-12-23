@@ -420,6 +420,21 @@ TEST(auth_modes_and_the_keys_each_needs)
     CHECK_MSG(demo.ok(), joined(demo.errors));
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_PG_URL", "mysql://x" } })), "GATEWAY_PG_URL");
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_MONEY_PG_URL", "mysql://x" } })), "GATEWAY_MONEY_PG_URL");
+    // a URL that cannot be read: the variable is named, no part of the value is
+    for (const char *url : { "postgresql://gw:s3cret%zz@db/gw", "postgresql://gw:s3/cret@db/gw", "postgresql://gw:s3cret/gw" })
+    {
+        for (const char *name : { "GATEWAY_PG_URL", "GATEWAY_MONEY_PG_URL" })
+        {
+            const auto p = gw(with(gatewayEnv(), { { name, url } }));
+            onlyProblem(p, name);
+            CHECK(p.errors.empty() || std::string::npos == p.errors[0].find("s3"));
+            const SettingRecord *shown = recordOf(p, name);
+            CHECK(nullptr == shown || std::string::npos == shown->value.find("s3"));
+        }
+        onlyProblem(st(with(streamEnv(), { { "GATEWAY_PG_URL", url } })), "GATEWAY_PG_URL");
+    }
+    onlyProblem(st(with(streamEnv(), { { "STREAM_PG_STATEMENT_TIMEOUT_MS", "2147483648" } })), "STREAM_PG_STATEMENT_TIMEOUT_MS",
+        "at most 2147483647");
     {
         // the money database is its own setting: never GATEWAY_PG_URL standing in for it, and secret in /health
         const auto r = gw(with(gatewayEnv(), { { "GATEWAY_PG_URL", "postgresql://gw:pw@db:5432/gateway" } }));

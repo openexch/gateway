@@ -25,8 +25,8 @@
 //   `migrate` (oe-gateway): startSchema() runs one thread with a connection of its own. It verifies the schema and
 //   applies every missing migration in order, each in one transaction with its record, under a session advisory lock (N
 //   gateways may start at once: one applies, the others try again and then verify). A migration has GATEWAY_PG_SCHEMA_
-//   TIMEOUT_MS; any failure is tried again after GATEWAY_PG_RETRY_MS, for ever, with a WARN only when the failing step
-//   changes. Until the schema is verified every call is UNAVAILABLE at once: a call never applies a migration, and
+//   TIMEOUT_MS; any failure is tried again after GATEWAY_PG_RETRY_MS, for ever, with a WARN only when the cause
+//   changes (pg::CauseLog). Until the schema is verified every call is UNAVAILABLE at once: a call never applies a migration, and
 //   neither the process start nor the core session waits for this.
 //   without it (oe-stream): never applies anything; each call verifies until the schema is there.
 // A recorded migration whose sha256 differs from the embedded one, or a recorded version this build does not know, is a
@@ -74,6 +74,7 @@ public:
     // Starts the schema thread (`migrate` only; once). Returns at once.
     void startSchema();
     // Ends it, a migration in progress included, inside `boundMs`; false when it did not end (the caller exits).
+    // True as well when only a host name lookup keeps it: libpq cannot leave that call, and the thread holds nothing.
     bool stopSchema(std::int64_t boundMs);
     bool schemaReady() const noexcept { return m_schemaVerified.load(std::memory_order_acquire); }
 
@@ -117,6 +118,7 @@ private:
     std::string m_state;
     std::atomic<bool> m_schemaStarted{ false };
     std::atomic<bool> m_schemaStop{ false };
+    std::atomic<bool> m_schemaConnecting{ false }; // inside the connect: no session, no lock
     WorkPool m_schemaPool; // the schema thread
 };
 

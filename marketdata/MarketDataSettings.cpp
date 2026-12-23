@@ -8,6 +8,7 @@
 #include "cluster_tools/adapters/sbe/ForwarderCodec.h"
 #include "cluster_tools/archive/FramePeek.h"
 #include "cluster_tools/client/IngressEndpoints.h"
+#include "gateway/common/PgConn.h"
 
 namespace openexchange { namespace gateway { namespace marketdata {
 
@@ -364,9 +365,9 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
 
     // the market history database (the trade path)
     s.pgUrl = r.requiredString("MD_PG_URL", "postgresql://... of the market history database", true);
-    if (!s.pgUrl.empty() && 0 != s.pgUrl.rfind("postgresql://", 0) && 0 != s.pgUrl.rfind("postgres://", 0))
+    if (!s.pgUrl.empty())
     {
-        r.problem(INVALID + std::string("MD_PG_URL: must be a postgresql:// or postgres:// URL"));
+        checkPgUrl(r, "MD_PG_URL", s.pgUrl, INVALID);
     }
     s.pgUser = r.requiredString("MD_PG_USER", "the writer role of the market history database");
     s.pgPasswordFile = r.requiredString("MD_PG_PASSWORD_FILE", "the absolute path of the file holding that role's password");
@@ -490,6 +491,8 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
     s.sourceBackoffMs = positive(r, "MD_SOURCE_BACKOFF_MS", s.sourceBackoffMs);
     s.gapRescanMs = positive(r, "MD_GAP_RESCAN_MS", s.gapRescanMs);
     s.pgStatementTimeoutMs = positive(r, "MD_PG_STATEMENT_TIMEOUT_MS", s.pgStatementTimeoutMs);
+    // three times this value is the session's idle_in_transaction_session_timeout (MarketHistory.cpp)
+    checkAtMost(r, "MD_PG_STATEMENT_TIMEOUT_MS", s.pgStatementTimeoutMs, pg::TIMEOUT_MAX_MS / 3, PG_TIMEOUT_WHY, INVALID);
     s.pgRetryMs = positive(r, "MD_PG_RETRY_MS", s.pgRetryMs);
     s.candlesQueue = positive(r, "MD_CANDLES_QUEUE", s.candlesQueue);
     s.connectRate = r.rate("MD_RATE_CONNECT", "10/s");

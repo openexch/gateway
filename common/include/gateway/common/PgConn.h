@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -47,6 +48,27 @@ private:
     std::atomic<std::int64_t> m_lastNs{ 0 };
     std::atomic<std::uint64_t> m_held{ 0 };
 };
+
+// Whether a cause is worth a WARN line in a loop that fails the same way for a long time: a cause not logged before is
+// logged at once, one logged before only when it is not the last one logged and that line is a minute old. Numbers in
+// the text (ports, process ids, durations) do not make a new cause. One thread.
+class CauseLog
+{
+public:
+    bool take(const std::string &cause, std::int64_t atNs);
+
+private:
+    std::set<std::string> m_seen;
+    std::string m_last;
+    std::int64_t m_lastNs = 0;
+};
+
+// The largest value of PostgreSQL's millisecond settings (statement_timeout); above it every connect fails.
+constexpr std::int64_t TIMEOUT_MAX_MS = 2'147'483'647;
+
+// A postgresql:// or postgres:// URL libpq can parse, whose ports are ports, and with '@' only where the user part ends
+// (libpq reads a name or password holding a plain '@', '/' or ':' as another part of the URL).
+bool validUrl(const std::string &url);
 
 }
 

@@ -235,7 +235,7 @@ void PgUserStore::runSchema()
 {
     PgConn c;
     c.cancelWith(&m_schemaStop);
-    std::string warned; // the step of the last WARN
+    pg::CauseLog causes;
     while (!m_schemaStop.load(std::memory_order_acquire))
     {
         const char *step = "connect failed";
@@ -243,10 +243,16 @@ void PgUserStore::runSchema()
         Schema s = Schema::FAILED;
         m_connectAttempts.fetch_add(1, std::memory_order_relaxed);
         // statement_timeout of the session: the migration's; the client's deadline bounds the connect and every other
-        // statement. The keepalives end the wait for a server that is gone.
-        if (c.connect(m_settings.url, m_settings.schemaTimeoutMs, error, {}, m_settings.statementTimeoutMs,
-                { { "keepalives", "1" }, { "keepalives_idle", "5" }, { "keepalives_interval", "2" },
-                    { "keepalives_count", "3" } }))
+        // statement. The keepalives end the wait for a server that is gone; the server's own (about a minute) end this
+        // session, and with it the advisory lock, when this host is gone.
+        m_schemaConnecting.store(true, std::memory_order_seq_cst);
+        const bool connected = c.connect(m_settings.url, m_settings.schemaTimeoutMs, error,
+            { "SET tcp_keepalives_idle = 30", "SET tcp_keepalives_interval = 10", "SET tcp_keepalives_count = 3" },
+            m_settings.statementTimeoutMs,
+            { { "keepalives", "1" }, { "keepalives_idle", "5" }, { "keepalives_interval", "2" },
+                { "keepalives_count", "3" } });
+        m_schemaConnecting.store(false, std::memory_order_seq_cst);
+        if (connected && !m_schemaStop.load(std::memory_order_seq_cst))
         {
             s = apply(c, step, error);
         }
@@ -267,9 +273,8 @@ void PgUserStore::runSchema()
             std::lock_guard<std::mutex> lock(m_stateMutex);
             m_state = std::string("schema not applied, retrying: ") + step + ": " + error;
         }
-        if (warned != step)
+        if (causes.take(std::string(step) + ": " + error, nowNs()))
         {
-            warned = step;
             frontLog(FrontLevel::WARN, "users store: schema not applied, retrying every %lld ms: %s: %s",
                 static_cast<long long>(m_settings.retryMs), step, error.c_str());
         }
@@ -292,8 +297,10 @@ void PgUserStore::startSchema()
 
 bool PgUserStore::stopSchema(std::int64_t boundMs)
 {
-    m_schemaStop.store(true, std::memory_order_release);
-    return m_schemaPool.stop(boundMs);
+    m_schemaStop.store(true, std::memory_order_seq_cst);
+    // Past the bound only a host name lookup keeps a connect: libpq waits for the resolver in the call. That thread has
+    // no session and no lock, and it touches the database no more once it sees the stop.
+    return m_schemaPool.stop(boundMs) || m_schemaConnecting.load(std::memory_order_seq_cst);
 }
 
 PgConn *PgUserStore::ready(int worker)

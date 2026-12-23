@@ -9,6 +9,7 @@
 
 #include "cluster_tools/client/IngressEndpoints.h"
 #include "cluster_tools/runtime/DriverTimeout.h"
+#include "gateway/common/PgConn.h"
 #include "gateway/common/Rest.h"
 
 // oe-gateway only (defaults from the settings table; none is a limit in code):
@@ -536,9 +537,9 @@ void parseCommon(SettingsReader &r, Role role, const rt::DirProbe &probe, Common
     c.apiKeysFile = r.optionalString("GATEWAY_API_KEYS_FILE", "the path of the key:userId file");
     c.jwtSecretFile = r.optionalString("GATEWAY_JWT_SECRET_FILE", "the path of the HS256 secret file");
     c.pgUrl = r.optionalString("GATEWAY_PG_URL", "postgresql://...", true);
-    if (c.pgUrl && 0 != c.pgUrl->rfind("postgresql://", 0) && 0 != c.pgUrl->rfind("postgres://", 0))
+    if (c.pgUrl)
     {
-        r.problem("GATEWAY_PG_URL must be a postgresql:// or postgres:// URL");
+        checkPgUrl(r, "GATEWAY_PG_URL", *c.pgUrl);
     }
     c.tokenCacheTtlMs = r.positive("GATEWAY_TOKEN_CACHE_TTL_MS", c.tokenCacheTtlMs);
     c.tokenStaleMs = r.positive("GATEWAY_TOKEN_STALE_MS", c.tokenStaleMs);
@@ -995,15 +996,17 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
     g.pgHistoryPool = r.positive("GATEWAY_PG_HISTORY_POOL", g.pgHistoryPool);
     g.pgAuthPool = r.positive("GATEWAY_PG_AUTH_POOL", g.pgAuthPool);
     g.moneyPgUrl = r.optionalString("GATEWAY_MONEY_PG_URL", "postgresql://...", true);
-    if (g.moneyPgUrl && 0 != g.moneyPgUrl->rfind("postgresql://", 0) && 0 != g.moneyPgUrl->rfind("postgres://", 0))
+    if (g.moneyPgUrl)
     {
-        r.problem("GATEWAY_MONEY_PG_URL must be a postgresql:// or postgres:// URL");
+        checkPgUrl(r, "GATEWAY_MONEY_PG_URL", *g.moneyPgUrl);
     }
     g.pgMoneyPool = r.positive("GATEWAY_PG_MONEY_POOL", g.pgMoneyPool);
     g.pgStatementTimeoutMs = r.positive("GATEWAY_PG_STATEMENT_TIMEOUT_MS", g.pgStatementTimeoutMs);
+    checkAtMost(r, "GATEWAY_PG_STATEMENT_TIMEOUT_MS", g.pgStatementTimeoutMs, pg::TIMEOUT_MAX_MS, PG_TIMEOUT_WHY);
     g.pgQueue = r.positive("GATEWAY_PG_QUEUE", g.pgQueue);
     g.pgRetryMs = r.positive("GATEWAY_PG_RETRY_MS", g.pgRetryMs);
     g.pgSchemaTimeoutMs = r.positive("GATEWAY_PG_SCHEMA_TIMEOUT_MS", g.pgSchemaTimeoutMs);
+    checkAtMost(r, "GATEWAY_PG_SCHEMA_TIMEOUT_MS", g.pgSchemaTimeoutMs, pg::TIMEOUT_MAX_MS, PG_TIMEOUT_WHY);
     if (g.pgSchemaTimeoutMs < g.pgStatementTimeoutMs)
     {
         r.problem("GATEWAY_PG_SCHEMA_TIMEOUT_MS (" + std::to_string(g.pgSchemaTimeoutMs) + ") must be at least "
@@ -1279,6 +1282,7 @@ ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt
     s.wsMaxMessageBytes = r.positive("STREAM_WS_MAX_MESSAGE_BYTES", s.wsMaxMessageBytes);
     s.pgQueue = r.positive("STREAM_PG_QUEUE", s.pgQueue);
     s.pgStatementTimeoutMs = r.positive("STREAM_PG_STATEMENT_TIMEOUT_MS", s.pgStatementTimeoutMs);
+    checkAtMost(r, "STREAM_PG_STATEMENT_TIMEOUT_MS", s.pgStatementTimeoutMs, pg::TIMEOUT_MAX_MS, PG_TIMEOUT_WHY);
     s.pgRetryMs = r.positive("STREAM_PG_RETRY_MS", s.pgRetryMs);
     if (s.readyStaleMs <= s.headProbeMs)
     {
