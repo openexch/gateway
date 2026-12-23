@@ -515,10 +515,12 @@ class Flow:
         self.running = False
         self.thread = None
         self.latencies = []
+        self.sent = []
         self.errors = []
 
     def create(self, user, side, qty=10):
         t0 = time.time()
+        self.sent.append(t0)
         status, body = http(self.gw.public, "/api/v2/orders", "POST",
                             {"marketId": "1", "side": side, "type": "LIMIT", "timeInForce": "GTC", "price": str(PRICE),
                              "quantity": str(qty)}, user=user, key=str(uuid.uuid4()))
@@ -1015,6 +1017,7 @@ def run(args, cluster, procs):
     samples = []
     log_times = []
     gw_late = []
+    gw_sent = []
     leader = leader_of(args, cluster)
     stop_sampling = threading.Event()
 
@@ -1030,12 +1033,15 @@ def run(args, cluster, procs):
 
     def sample_log():
         while not stop_sampling.is_set():
-            log_times.append(core_log_time(args, leader))
+            asked = time.time()
+            position = core_log_time(args, leader)
+            log_times.append((asked - t_resync, time.time() - t_resync, position))
             time.sleep(0.1)
 
     def gateway_orders():
         while not stop_sampling.is_set():
             t1 = time.time()
+            gw_sent.append(t1 - t_resync)
             s_, _ = http(gw.public, "/api/v2/orders", "POST",
                          {"marketId": "1", "side": "BUY", "type": "LIMIT", "timeInForce": "GTC", "price": str(PRICE),
                           "quantity": "1"}, user=buyers[5], key=str(uuid.uuid4()), timeout=10)
@@ -1065,10 +1071,17 @@ def run(args, cluster, procs):
           f"re-snapshot ({total:.0f} in {took:.1f} s), bound {QUERY_RATE * 1.2:.0f}/s", str([round(x, 1) for x in samples]))
     check(done and took <= bound,
           f"storm: every client converged in {took:.1f} s (bound users / rate + 20 = {bound:.0f} s)")
-    positions = [x for x in log_times if x is not None]
-    stalls = sum(1 for a, b in zip(positions, positions[1:]) if b <= a)
-    check(len(positions) > 10 and stalls == 0, f"storm: the leader's log position advanced in every 100 ms sample "
-          f"({len(positions)} samples, {stalls} without progress)")
+    # A sample without progress is reported with what else was going on: whether the stream had its core session (it
+    # loses it while it is stopped and sends no query until it is back) and whether this program sent orders just then.
+    positions = [x for x in log_times if x[2] is not None]
+    stalls = [(a, b) for a, b in zip(positions, positions[1:]) if b[2] <= a[2]]
+    first_query = next((i + 1 for i, x in enumerate(samples) if x > 0), None)
+    check(len(positions) > 10 and not stalls, f"storm: the leader's log position advanced in every 100 ms sample "
+          f"({len(positions)} samples, {len(stalls)} without progress)",
+          f"seconds after the stream resumed; its first snapshot queries came in second {first_query}: " + "; ".join(
+              f"no progress from {a[0]:.3f} to {b[1]:.3f} at {a[2]:.0f}, flow orders sent "
+              f"{[round(t - t_resync, 3) for t in flow.sent if a[0] - 0.2 <= t - t_resync <= b[1]]}, "
+              f"gateway orders sent {[round(t, 3) for t in gw_sent if a[0] - 0.2 <= t <= b[1]]}" for a, b in stalls[:10]))
     post_closed = core_ceiling_closed(args, cluster)
     check(pre_closed is not None and post_closed == pre_closed, f"storm: no core session closed at its egress ceiling "
           f"({pre_closed} -> {post_closed})")
