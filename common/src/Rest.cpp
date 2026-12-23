@@ -456,17 +456,9 @@ std::string gateReasonsJson(std::uint32_t bits)
     return out + "]";
 }
 
-std::string haltedByJson(bool circuitBreaker, std::optional<money::HaltedBy::Value> haltedBy)
+std::string haltedByJson(money::HaltedBy::Value haltedBy)
 {
-    if (!circuitBreaker)
-    {
-        return "\"NONE\"";
-    }
-    if (!haltedBy || money::HaltedBy::NONE == *haltedBy)
-    {
-        return "null";
-    }
-    return api::quote(money::HaltedBy::c_str(*haltedBy));
+    return api::quote(money::HaltedBy::c_str(haltedBy));
 }
 
 const char *unavailableText(std::string_view code) noexcept

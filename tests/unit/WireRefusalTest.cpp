@@ -313,6 +313,12 @@ TEST(wire_refuses_values_the_schema_does_not_name)
     std::vector<std::uint8_t> halted = JAVA_ADMISSION_STATE;
     halted[8 + money::AdmissionState::haltedByEncodingOffset()] = 3;
     expectRefused("AdmissionState haltedBy 3", halted, Refusal::BAD_VALUE, "(haltedBy)");
+    // halted by nobody, and not halted but by somebody: the frame contradicts itself
+    halted[8 + money::AdmissionState::haltedByEncodingOffset()] = money::HaltedBy::NONE;
+    expectRefused("AdmissionState halted by nobody", halted, Refusal::BAD_VALUE, "(haltedBy)");
+    halted[8 + money::AdmissionState::haltedByEncodingOffset()] = money::HaltedBy::OPERATOR;
+    halted[8 + money::AdmissionState::circuitBreakerEncodingOffset()] = money::BoolFlag::FALSE;
+    expectRefused("AdmissionState not halted, by the operator", halted, Refusal::BAD_VALUE, "(haltedBy)");
 
     // OrderReject reason 22 (a gap in CoreRejectReason)
     std::vector<std::uint8_t> reject = JAVA_ORDER_REJECT;
@@ -341,6 +347,11 @@ TEST(wire_a_bad_value_in_the_last_entry_delivers_nothing)
     report[markets + marketLength + money::CoreConfigReport::Markets::circuitBreakerEncodingOffset()] = 7;
     expectRefused("CoreConfigReport market 2 circuitBreaker 7", report, Refusal::BAD_VALUE,
         "(markets.circuitBreaker)");
+
+    // the second market is halted, by nobody
+    report = JAVA_CORE_CONFIG_REPORT;
+    report[markets + marketLength + money::CoreConfigReport::Markets::haltedByEncodingOffset()] = money::HaltedBy::NONE;
+    expectRefused("CoreConfigReport market 2 halted by nobody", report, Refusal::BAD_VALUE, "(markets.haltedBy)");
 }
 
 // An ignored template is ignored only as the exact frame the schema defines: every structural check still applies.

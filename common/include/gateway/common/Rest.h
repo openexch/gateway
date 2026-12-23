@@ -100,9 +100,8 @@ const char *nameOf(money::EventKind::Value v);
 bool terminal(money::OrderStatus::Value v);
 // The GateReasons bits as a JSON array of the schema's names ("BIT_<n>" for a bit this build does not name).
 std::string gateReasonsJson(std::uint32_t bits);
-// Who halted a market: "NONE" while it is not halted, "OPERATOR", "AUTOMATIC", or null when it is halted and the core
-// has not said by whom.
-std::string haltedByJson(bool circuitBreaker, std::optional<money::HaltedBy::Value> haltedBy);
+// Who halted a market: "NONE" while it is not halted, else "OPERATOR" or "AUTOMATIC".
+std::string haltedByJson(money::HaltedBy::Value haltedBy);
 // The client text of a 503 answer to a core reject.
 const char *unavailableText(std::string_view code) noexcept;
 

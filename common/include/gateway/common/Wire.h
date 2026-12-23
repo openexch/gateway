@@ -452,6 +452,7 @@ struct MarketConfig
     money::GateState::Value gateState = money::GateState::OPEN;
     std::uint32_t gateReasons = 0;
     bool circuitBreaker = false;
+    money::HaltedBy::Value haltedBy = money::HaltedBy::NONE; // NONE exactly when circuitBreaker is false
     bool operator==(const MarketConfig &) const = default;
 };
 

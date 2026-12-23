@@ -382,8 +382,7 @@ The core's configuration, as the gateway's core session holds it. No query param
   `RECOVERY`, `ME_CAPACITY`, `GENESIS`, `APPLY_FAULT`, `ME_LEG_LIVE`, `ME_BEHAVIOR`), and on the global gate only
   `START_CHECK` (the exchange checks itself after a leader change), `CORE_BEHIND` and `MATCH_BEHIND` (1.2).
 - `haltedBy`: who halted the market: `NONE` exactly when `circuitBreaker` is `false`, else `OPERATOR` or `AUTOMATIC` (the
-  exchange itself), or `null` when the market is halted and the gateway does not know by whom (it learned of the halt
-  from the core's configuration, after a restart or a leader change).
+  exchange itself).
 - Before a config is loaded: `{"ready":false,"configVersion":null,"behaviorVersion":null,"idempotencyWindowMs":null,"admission":[]}`.
 
 Always 200 (except the 400s of 4.1).

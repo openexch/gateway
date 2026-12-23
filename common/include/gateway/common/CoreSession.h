@@ -921,17 +921,8 @@ private:
         }
     }
 
-    void noteConfigSource()
-    {
-        if (nullptr != m_message)
-        {
-            m_config.onSource(m_client.sessionEpoch(), m_message->leadershipTermId);
-        }
-    }
-
     void onAdmissionState(const wire::AdmissionState &admission) override
     {
-        noteConfigSource();
         m_config.onAdmission(admission);
         if (nullptr != m_listener)
         {
@@ -1147,7 +1138,6 @@ private:
     {
         m_frameTemplate = wire::tid::CORE_CONFIG_REPORT;
         m_frameCorrelation = head.correlationId;
-        noteConfigSource();
         m_config.beginReport(head);
     }
 

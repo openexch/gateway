@@ -202,71 +202,15 @@ const GateView *CoreConfig::marketGate(std::int32_t marketId) const noexcept
 
 namespace {
 
-// "NONE exactly when circuitBreaker is false": a frame that breaks this says nothing usable about who halted
-std::optional<wire::money::HaltedBy::Value> haltedByOf(const wire::AdmissionState &a)
-{
-    if (!a.circuitBreaker)
-    {
-        return wire::money::HaltedBy::NONE;
-    }
-    if (wire::money::HaltedBy::NONE == a.haltedBy)
-    {
-        return std::nullopt;
-    }
-    return a.haltedBy;
-}
-
 void set(GateView &gate, const wire::AdmissionState &a)
 {
     gate.state = a.gateState;
     gate.reasons = a.gateReasons;
     gate.circuitBreaker = a.circuitBreaker;
-    gate.haltedBy = haltedByOf(a);
+    gate.haltedBy = a.haltedBy;
     gate.logPosition = a.logPosition;
 }
 
-// a report that still shows the market halted keeps what an earlier AdmissionState said about who halted it
-void keepHaltedBy(GateView &reported, const GateView &older)
-{
-    if (reported.circuitBreaker && !reported.haltedBy && older.circuitBreaker)
-    {
-        reported.haltedBy = older.haltedBy;
-    }
-}
-
-bool forgetHaltedBy(GateView &gate)
-{
-    if (!gate.circuitBreaker || !gate.haltedBy)
-    {
-        return false;
-    }
-    gate.haltedBy.reset();
-    return true;
-}
-
-}
-
-void ConfigCache::onSource(std::uint64_t sessionEpoch, std::int64_t leadershipTermId)
-{
-    if (sessionEpoch < m_sourceEpoch || (sessionEpoch == m_sourceEpoch && leadershipTermId <= m_sourceTerm))
-    {
-        return;
-    }
-    m_sourceEpoch = sessionEpoch;
-    m_sourceTerm = leadershipTermId;
-    bool changed = forgetHaltedBy(m_current.global);
-    for (GateView &gate : m_current.marketGates)
-    {
-        changed = forgetHaltedBy(gate) || changed;
-    }
-    for (auto &[marketId, gate] : m_pending)
-    {
-        forgetHaltedBy(gate);
-    }
-    if (changed)
-    {
-        publish();
-    }
 }
 
 void ConfigCache::beginReport(const wire::CoreConfigHead &head)
@@ -286,10 +230,7 @@ void ConfigCache::addMarket(const wire::MarketConfig &market)
     gate.state = market.gateState;
     gate.reasons = market.gateReasons;
     gate.circuitBreaker = market.circuitBreaker;
-    if (market.circuitBreaker)
-    {
-        gate.haltedBy.reset(); // the report does not say who
-    }
+    gate.haltedBy = market.haltedBy;
     gate.logPosition = m_building.head.asOfLogPosition;
     m_building.marketGates.push_back(gate);
 }
@@ -314,18 +255,10 @@ void ConfigCache::endReport()
         {
             m_building.marketGates[i] = *older;
         }
-        else if (nullptr != older)
-        {
-            keepHaltedBy(m_building.marketGates[i], *older);
-        }
         const auto pending = m_pending.find(marketId);
         if (m_pending.end() != pending && pending->second.logPosition > m_building.marketGates[i].logPosition)
         {
             m_building.marketGates[i] = pending->second;
-        }
-        else if (m_pending.end() != pending)
-        {
-            keepHaltedBy(m_building.marketGates[i], pending->second);
         }
     }
     // what this report holds, or is newer than, is settled; a market it does not list keeps its newer admission

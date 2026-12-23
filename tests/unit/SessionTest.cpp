@@ -980,41 +980,32 @@ TEST(session_short_start_check_keeps_readiness)
     CHECK(notReady(rig, rig.fake.now) == std::vector<std::string>{ "gate_open" });
 }
 
-// Who halted a market comes from the AdmissionState of the halt only: a config report that still shows the halt keeps
-// it, a new session or term forgets it (a resume and a new halt may have been missed), and it then reads not known.
-TEST(session_halted_by_is_kept_or_not_known)
+// Who halted a market comes from the AdmissionState of the halt and from every config report, the newer one: also after
+// a leader change that hid a resume and a new halt.
+TEST(session_halted_by_comes_from_admissions_and_reports)
 {
     using H = money::HaltedBy;
     const auto haltedBy = [](Rig &rig) { return rig.session.config().marketGate(1)->haltedBy; };
+    const auto halted = [](Rig &rig) { return rig.session.config().marketGate(1)->circuitBreaker; };
     Rig rig;
+    rig.marketHaltedBy = H::OPERATOR; // halted before this session registered
     rig.connect();
-    CHECK(H::NONE == haltedBy(rig));
-    rig.push(rig.admission(1, money::GateState::SUSPENDED, rig.logPosition + 10, H::OPERATOR));
-    rig.cycle(3);
-    CHECK(rig.session.config().marketGate(1)->circuitBreaker && H::OPERATOR == haltedBy(rig));
+    CHECK_MSG(halted(rig) && H::OPERATOR == haltedBy(rig), "the first report does not say who halted");
 
-    // the config is read again and still shows the halt, without saying who
-    rig.marketHalted = true;
-    rig.logPosition += 1000;
-    rig.push(rig.configApplied(rig.logPosition - 1));
-    rig.cycle(5);
-    CHECK(rig.logPosition - 1 <= rig.session.config().head.asOfLogPosition);
-    CHECK_MSG(rig.session.config().marketGate(1)->circuitBreaker && H::OPERATOR == haltedBy(rig), "lost over a report");
-
-    // resumed, then halted by the exchange
     rig.push(rig.admission(1, money::GateState::OPEN, rig.logPosition + 10));
     rig.cycle(3);
-    CHECK(H::NONE == haltedBy(rig));
-    rig.push(rig.admission(1, money::GateState::SUSPENDED, rig.logPosition + 20, H::AUTOMATIC));
+    CHECK(!halted(rig) && H::NONE == haltedBy(rig));
+    rig.push(rig.admission(1, money::GateState::SUSPENDED, rig.logPosition + 20, H::OPERATOR));
     rig.cycle(3);
-    CHECK(H::AUTOMATIC == haltedBy(rig));
+    CHECK(halted(rig) && H::OPERATOR == haltedBy(rig));
 
-    // a new leader: the report shows the halt, and by whom is not known any more
+    // a new leader: meanwhile resumed and halted again, by the exchange
+    rig.marketHaltedBy = H::AUTOMATIC;
     rig.logPosition += 1000;
     rig.newLeader(1);
     rig.cycle(20);
     CHECK(rig.session.registrar().isRegistered());
-    CHECK_MSG(rig.session.config().marketGate(1)->circuitBreaker && !haltedBy(rig), "who halted it survived a leader change");
+    CHECK_MSG(halted(rig) && H::AUTOMATIC == haltedBy(rig), "the report after a leader change does not say who halted");
 }
 
 // ---- egress the session does not read: OrderFault is ignored and counted, a refused frame is logged rate limited

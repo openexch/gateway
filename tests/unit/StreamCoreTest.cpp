@@ -702,8 +702,7 @@ TEST(stream_channels_and_admission)
     a.marketId = 1;
     a.circuitBreaker = true;
     for (const auto &[who, text] : std::initializer_list<std::pair<money::HaltedBy::Value, const char *>>{
-             { money::HaltedBy::OPERATOR, "\"OPERATOR\"" }, { money::HaltedBy::AUTOMATIC, "\"AUTOMATIC\"" },
-             { money::HaltedBy::NONE, "null" } }) // halted by nobody: a contradiction, shown as not known
+             { money::HaltedBy::OPERATOR, "\"OPERATOR\"" }, { money::HaltedBy::AUTOMATIC, "\"AUTOMATIC\"" } })
     {
         a.haltedBy = who;
         rig.core.onAdmission(a);

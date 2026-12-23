@@ -267,7 +267,8 @@ public final class GoldenGateway {
                     .minQuantity(v(t, e, 9)).maxQuantity(v(t, e, 10)).minNotional(v(t, e, 11))
                     .maxNotional(v(t, e, 12)).riskConfigVersion(i(t, e, 13))
                     .gateState(e == 1 ? GateState.OPEN : GateState.SUSPENDED)
-                    .circuitBreaker(e == 1 ? BoolFlag.FALSE : BoolFlag.TRUE);
+                    .circuitBreaker(e == 1 ? BoolFlag.FALSE : BoolFlag.TRUE)
+                    .haltedBy(e == 1 ? HaltedBy.NONE : HaltedBy.AUTOMATIC);
             if (e == 2) {
                 m.gateReasons().clear().meCapacity(true);
             } else {

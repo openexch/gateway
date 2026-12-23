@@ -583,7 +583,7 @@ void GatewayApi::status(const Ex &ex)
     auto gate = [](std::int32_t marketId, const session::GateView &g) {
         return "{\"marketId\":" + idJson(marketId) + ",\"gate\":" + (g.known() ? api::quote(gateName(g.state))
             : std::string("null")) + ",\"reasons\":" + rest::gateReasonsJson(g.reasons) + ",\"circuitBreaker\":" +
-            (g.circuitBreaker ? "true" : "false") + ",\"haltedBy\":" + rest::haltedByJson(g.circuitBreaker, g.haltedBy) + "}";
+            (g.circuitBreaker ? "true" : "false") + ",\"haltedBy\":" + rest::haltedByJson(g.haltedBy) + "}";
     };
     out += gate(0, config->global);
     for (std::size_t i = 0; i < config->markets.size() && i < config->marketGates.size(); ++i)

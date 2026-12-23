@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <map>
 #include <memory>
-#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -106,9 +105,7 @@ struct GateView
     wire::money::GateState::Value state = wire::money::GateState::SUSPENDED;
     std::uint32_t reasons = 0;
     bool circuitBreaker = false;
-    // who halted the market: NONE while circuitBreaker is false; nullopt = halted, and by whom is not known (a
-    // CoreConfigReport does not say it, only the AdmissionState of the halt does)
-    std::optional<wire::money::HaltedBy::Value> haltedBy = wire::money::HaltedBy::NONE;
+    wire::money::HaltedBy::Value haltedBy = wire::money::HaltedBy::NONE; // NONE exactly while circuitBreaker is false
     std::int64_t logPosition = -1; // the log position this view is as of; -1 = never reported
     bool known() const noexcept { return logPosition >= 0; }
 };
@@ -201,16 +198,11 @@ private:
 // position: a report is as of its asOfLogPosition, an AdmissionState as of its logPosition, and the newer one wins per
 // gate, whatever order they arrive in. An AdmissionState for a market the current view does not hold (it arrives
 // before the report that lists the market) is kept, the newest per market, and applied by the next report if it is
-// newer than that report; the next report drops the ones it makes obsolete. A report does not name who halted a market:
-// what an AdmissionState said is kept over a report that still shows the market halted, as long as the frames come from
-// the same session and term (onSource); after a gap it reads not known. The current view is also published for
+// newer than that report; the next report drops the ones it makes obsolete. The current view is also published for
 // other threads (snapshot()).
 class ConfigCache
 {
 public:
-    // where the frames that follow come from. A newer session or term may have skipped a resume and a new halt, so who
-    // halted a market is forgotten.
-    void onSource(std::uint64_t sessionEpoch, std::int64_t leadershipTermId);
     void beginReport(const wire::CoreConfigHead &head);
     void addMarket(const wire::MarketConfig &market);
     void addAsset(const wire::AssetConfig &asset);
@@ -228,8 +220,6 @@ public:
 
 private:
     void publish();
-    std::uint64_t m_sourceEpoch = 0;
-    std::int64_t m_sourceTerm = INT64_MIN;
     CoreConfig m_current;
     CoreConfig m_building;
     std::map<std::int32_t, GateView> m_pending; // by marketId: admissions for markets the current view does not hold

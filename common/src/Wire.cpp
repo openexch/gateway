@@ -178,6 +178,17 @@ bool flagOf(std::uint8_t raw, const char *field)
     return money::BoolFlag::TRUE == enumOf<money::BoolFlag>(raw, field);
 }
 
+// Who halted a market: NONE exactly when its circuit breaker is off. A frame that says otherwise contradicts itself.
+money::HaltedBy::Value haltedByOf(std::uint8_t raw, bool circuitBreaker, const char *field)
+{
+    const money::HaltedBy::Value who = enumOf<money::HaltedBy>(raw, field);
+    if (circuitBreaker == (money::HaltedBy::NONE == who))
+    {
+        throw BadValue{ field };
+    }
+    return who;
+}
+
 std::uint32_t gateReasonsOf(std::uint32_t raw, const char *field)
 {
     if (0 != (raw & ~GATE_REASONS_BITS))
@@ -285,7 +296,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.atUs = d.atUs();
             m.logPosition = d.logPosition();
             m.gateReasons = gateReasonsOf(d.gateReasons().rawValue(), "gateReasons");
-            m.haltedBy = enumOf<money::HaltedBy>(d.haltedByRaw(), "haltedBy");
+            m.haltedBy = haltedByOf(d.haltedByRaw(), m.circuitBreaker, "haltedBy");
             h.onAdmissionState(m);
             return;
         }
@@ -504,6 +515,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
                 c.gateState = enumOf<money::GateState>(k.gateStateRaw(), "markets.gateState");
                 c.gateReasons = gateReasonsOf(k.gateReasons().rawValue(), "markets.gateReasons");
                 c.circuitBreaker = flagOf(k.circuitBreakerRaw(), "markets.circuitBreaker");
+                c.haltedBy = haltedByOf(k.haltedByRaw(), c.circuitBreaker, "markets.haltedBy");
                 h.onCoreConfigMarket(c);
             }
             money::CoreConfigReport::Assets &assets = d.assets();

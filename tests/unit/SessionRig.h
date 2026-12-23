@@ -238,7 +238,7 @@ public:
         return b;
     }
 
-    bool marketHalted = false; // market 1 in the next config reports
+    money::HaltedBy::Value marketHaltedBy = money::HaltedBy::NONE; // market 1 in the next config reports; not NONE = halted
 
     std::vector<std::uint8_t> configReport(std::int64_t correlationId)
     {
@@ -257,7 +257,8 @@ public:
                 .maxPrice(1'000'000'000'000'000LL).lotSize(1).minQuantity(1).maxQuantity(1'000'000).minNotional(0)
                 .maxNotional(1'000'000'000'000LL).riskConfigVersion(1).gateState(money::GateState::OPEN);
             m.gateReasons().clear();
-            m.circuitBreaker(marketHalted ? money::BoolFlag::TRUE : money::BoolFlag::FALSE);
+            m.circuitBreaker(money::HaltedBy::NONE == marketHaltedBy ? money::BoolFlag::FALSE : money::BoolFlag::TRUE)
+                .haltedBy(marketHaltedBy);
         }
         auto &a = r.assetsCount(configVersion > 0 ? 2 : 0);
         if (configVersion > 0)

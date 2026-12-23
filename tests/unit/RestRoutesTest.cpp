@@ -291,6 +291,7 @@ std::shared_ptr<const session::CoreConfig> makeConfig(money::GateState::Value gl
     g.state = money::GateState::OPEN;
     g.logPosition = 10;
     g.circuitBreaker = true;
+    g.haltedBy = money::HaltedBy::OPERATOR;
     c->marketGates.push_back(g);
     return c;
 }
@@ -531,10 +532,9 @@ TEST(routes_markets_and_status)
     CHECK(adm.size() == 2 && str(adm.at(0).as_object(), "marketId") == "0" && str(adm.at(0).as_object(), "gate") == "OPEN");
     CHECK(str(adm.at(1).as_object(), "circuitBreaker") == "true");
     CHECK(str(adm.at(0).as_object(), "haltedBy") == "NONE");
-    // who halted a market, or null when the core has not said it
-    for (const auto &[who, text] : std::initializer_list<std::pair<std::optional<money::HaltedBy::Value>, const char *>>{
-             { money::HaltedBy::OPERATOR, "\"haltedBy\":\"OPERATOR\"" }, { money::HaltedBy::AUTOMATIC, "\"haltedBy\":\"AUTOMATIC\"" },
-             { std::nullopt, "\"haltedBy\":null" } })
+    // who halted a market
+    for (const auto &[who, text] : std::initializer_list<std::pair<money::HaltedBy::Value, const char *>>{
+             { money::HaltedBy::OPERATOR, "\"haltedBy\":\"OPERATOR\"" }, { money::HaltedBy::AUTOMATIC, "\"haltedBy\":\"AUTOMATIC\"" } })
     {
         auto halted = std::make_shared<session::CoreConfig>(*makeConfig());
         halted->marketGates[0].haltedBy = who;
