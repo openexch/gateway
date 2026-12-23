@@ -77,6 +77,10 @@ GENESIS_BEHAVIOR = 4
 CORE_PROFILE_ENV = {"CLUSTER_TIME_UNIT": "us", "ARCHIVE_FILE_SYNC_LEVEL": "0", "ARCHIVE_HOST_RESTART_VERIFY": "recent",
                     "ARCHIVE_HOST_RESTART_MIN_SEGMENTS": "2", "ARCHIVE_EVIDENCE_MAX_BYTES": "268435456"}
 
+# a member's archive lets a GATEWAY key read only when it is listed here: oe-projector reads the order journal with
+# GATEWAY_KEY (README, CORE_ARCHIVE_READER_KEY_IDS)
+CORE_PROFILE_ENV["CORE_ARCHIVE_READER_KEY_IDS"] = GATEWAY_KEY.split(":")[0]
+
 # Mirror Core KitTestSettings.MEMBER for the embedded three-member fixture.
 CORE_PROFILE_ENV.update(
     CORE_ROLE="member", CORE_AUTH_CREDENTIAL=MEMBER_KEY, TRANSPORT_DRIVER_MODE="embedded",

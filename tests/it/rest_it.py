@@ -12,8 +12,9 @@ Checks, with the treasury lane off (gateway A):
   cancel  DELETE: 200 PENDING_CANCEL; a cancel of another user's order: 404 and the order stays open; an unknown id: 404
   bulk    {orderIds} with own open, own closed (an armed stop, cancelled), foreign and unknown ids: CANCEL_PENDING,
         NOT_FOUND (the core keeps no terminal order: a closed order answers UNKNOWN_ORDER), NOT_FOUND, NOT_FOUND, and
-        zero requestId entries consumed (the user holds three entries, its funding deposit and two keyed creates; with
-        the core's per-user request cap set to 4 exactly one more keyed create fits after the bulk cancels);
+        zero requestId entries consumed (the user holds two entries, its two keyed creates: the core counts order
+        requests against the per-user cap, never a deposit; with the cap set to 3 exactly one more keyed create fits
+        after the bulk cancels);
         {all:true} above GATEWAY_BULK_CANCEL_MAX: truncated with remaining
   stored  a keyFinal true reject (SIZE_TOO_LARGE) replays under its key after the risk limit is raised, a new key is
         evaluated again; a keyFinal false reject (GATE_CLOSED) is evaluated again under the same key
@@ -282,10 +283,10 @@ def run(args, gateways):
     check(status == 201 and status2 == 201, "user 1004: a resting order and an armed stop", raw + " " + raw2)
     status, body, raw = http(a.public, f"/api/v2/orders/{armed}", "DELETE", user=bu)  # an armed stop ends at its cancel
     check(status == 200 and body["status"] == "PENDING_CANCEL", "user 1004: the armed stop cancelled (now closed)", raw)
-    # user 1004 holds three requestId entries (its funding deposit and two keyed creates; the unkeyed cancel takes
-    # none): with the per-user cap at 4 exactly one more fits, unless the bulk cancels below take an entry
-    rc, _ = session_it.probe(args, "core-limits", version=1, ttl_ms=900_000, cap=4, ring=65_536)
-    check(rc == 0, "core limits: the per-user request cap set to 4")
+    # user 1004 holds two requestId entries (its two keyed creates; its funding deposit is not counted and the unkeyed
+    # cancel takes none): with the per-user cap at 3 exactly one more fits, unless the bulk cancels below take an entry
+    rc, _ = session_it.probe(args, "core-limits", version=1, ttl_ms=900_000, cap=3, ring=65_536)
+    check(rc == 0, "core limits: the per-user request cap set to 3")
     status, body, raw = http(a.public, "/api/v2/orders/cancel", "POST", {"orderIds": [own_open, armed]}, user=bu)
     states = [r["state"] for r in body["results"]] if status == 200 and body else []
     # the core keeps no terminal order: the cancelled stop answers UNKNOWN_ORDER, so own closed reads NOT_FOUND
@@ -299,7 +300,7 @@ def run(args, gateways):
     answers = [http(a.public, "/api/v2/orders", "POST", order, user=bu, key=str(uuid.uuid4())) for _ in range(2)]
     codes = [x[0] for x in answers]
     check(codes == [201, 429] and answers[1][1]["reason"] == "TOO_MANY_PENDING_REQUESTS",
-          "bulk cancel: zero requestId entries consumed (cap 4, three held: one more keyed create fits, then refused)",
+          "bulk cancel: zero requestId entries consumed (cap 3, two held: one more keyed create fits, then refused)",
           " | ".join(x[2] for x in answers))
     rc, _ = session_it.probe(args, "core-limits", version=2, ttl_ms=900_000, cap=256, ring=65_536)
     check(rc == 0, "core limits: the per-user request cap back to 256")
