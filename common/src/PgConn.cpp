@@ -2,9 +2,15 @@
 
 #include <poll.h>
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
+
+#include "gateway/common/FrontLog.h"
+#include "gateway/common/JournalLine.h"
 
 namespace openexchange { namespace gateway {
 
@@ -34,6 +40,25 @@ bool WarnLimiter::take(std::int64_t intervalNs, std::uint64_t &held)
 using pg::Exec;
 using pg::nowNs;
 using pg::Result;
+
+namespace {
+
+// The server's notices ("relation ... already exists, skipping"). libpq prints them on stderr as they are; under the
+// journal each is a log line of its own severity.
+void onNotice(void *, const PGresult *notice)
+{
+    if (!journalStream(STDERR_FILENO))
+    {
+        std::fputs(PQresultErrorMessage(notice), stderr);
+        return;
+    }
+    const char *severity = PQresultErrorField(notice, PG_DIAG_SEVERITY_NONLOCALIZED);
+    const char *text = PQresultErrorField(notice, PG_DIAG_MESSAGE_PRIMARY);
+    frontLog(nullptr != severity && 0 == std::strcmp("WARNING", severity) ? FrontLevel::WARN : FrontLevel::INFO,
+        "PostgreSQL: %s", nullptr == text ? PQresultErrorMessage(notice) : text);
+}
+
+}
 
 void PgConn::close()
 {
@@ -94,6 +119,7 @@ bool PgConn::connect(const std::string &url, std::int64_t timeoutMs, std::string
         close();
         return false;
     }
+    PQsetNoticeReceiver(m_pg, &onNotice, nullptr);
     PostgresPollingStatusType st = PGRES_POLLING_WRITING;
     while (PGRES_POLLING_OK != st)
     {

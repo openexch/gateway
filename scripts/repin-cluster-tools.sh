@@ -85,7 +85,8 @@ if [ "$T1_BLOB" = "$MONEY_BLOB" ] && git -C "$WORK/core-main" merge-base --is-an
     T1_MOVED=no
 else
     MONEY_REF=$(git -C "$WORK/core-main" log --reverse --format=%H --find-object="$MONEY_BLOB" refs/remotes/origin/main \
-        -- "$MONEY_PATH" | head -n1)
+        -- "$MONEY_PATH" | sed -n 1p)
+    [ -n "$MONEY_REF" ] || { echo "FATAL: money schema blob $MONEY_BLOB was never $MONEY_PATH on core main" >&2; exit 1; }
     python3 -I -c '
 import json, sys
 path, mref = sys.argv[1:]

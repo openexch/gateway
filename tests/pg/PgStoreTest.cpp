@@ -1,8 +1,8 @@
 // The users store against a real PostgreSQL (tests/pg/pg_it.py starts a throwaway container and removes it):
 // migration applied once under concurrency and recorded with its sha256, verify-only refusal, schema mismatch,
-// the schema thread (its own deadline, two at once, never half applied, tried again, a bounded stop), the users round trip with hashed
-// tokens, a bounded wait on an unreachable server, and the demo-token stale window over the real store (PG down with a
-// cached token is served, then 503 after the stale bound).
+// the schema thread (its own deadline, two at once, never half applied, tried again, a bounded stop), the users round
+// trip with hashed tokens, a bounded wait on an unreachable server, the demo-token stale window over the real store (PG
+// down with a cached token is served, then 503 after the stale bound), and the server's notices and errors as log lines.
 //
 // env: GW_TEST_PG_URL (the container's database), GW_TEST_PG_ADMIN_URL (the same server's postgres database, to create
 // fresh databases), GW_TEST_PG_PAUSE / GW_TEST_PG_UNPAUSE (shell commands that freeze and thaw the server).
@@ -20,10 +20,13 @@
 #include <libpq-fe.h>
 #include <unistd.h>
 
+#include "CapturedStderr.h"
 #include "Check.h"
 #include "PgTestSupport.h"
 #include "gateway/common/Authenticator.h"
 #include "gateway/common/Crypto.h"
+#include "gateway/common/FrontLog.h"
+#include "gateway/common/PgConn.h"
 #include "gateway/common/PgUserStore.h"
 #include "gateway/common/WorkPool.h"
 
@@ -145,6 +148,33 @@ TEST(pg_migration_applies_once_under_concurrency)
     // the token is never stored: one 32-byte hash column, no token text column
     CHECK(sql(url, "SELECT count(*) FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'token'") == "0");
     CHECK(sql(url, "SELECT data_type FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'token_hash'") == "bytea");
+}
+
+// A notice of the server is a log line of its severity under the journal (libpq's raw text elsewhere), and an error of
+// several lines is one journal entry.
+TEST(pg_notices_and_errors_are_log_lines)
+{
+    const std::string url = freshDatabase("gw_notices");
+    PgConn conn;
+    std::string error;
+    CHECK_MSG(conn.connect(url, 2000, error), error);
+    pg::Result r;
+    const auto statements = [&] {
+        for (const char *sql : { "CREATE TABLE IF NOT EXISTS notes (id INT)", "CREATE TABLE IF NOT EXISTS notes (id INT)",
+                 "DO $$ BEGIN RAISE WARNING 'low on space'; END $$" })
+        {
+            CHECK_MSG(pg::Exec::OK == conn.exec(sql, {}, 2000, r, error), error);
+        }
+        CHECK(pg::Exec::FAILED == conn.exec("SELECT 1 FROM missing", {}, 2000, r, error));
+        frontLog(FrontLevel::WARN, "history: %s", error.c_str());
+    };
+    const std::string journal = gwtest::capturedStderr(true, statements);
+    CHECK_MSG(journal == "<6>PostgreSQL: relation \"notes\" already exists, skipping\n<4>PostgreSQL: low on space\n"
+        "<4>history: ERROR:  relation \"missing\" does not exist; LINE 1: SELECT 1 FROM missing\n", journal);
+    const std::string plain = gwtest::capturedStderr(false, statements);
+    CHECK_MSG(plain.rfind("NOTICE:  relation \"notes\" already exists, skipping\nNOTICE:  relation", 0) == 0 &&
+        plain.find("\nWARNING:  low on space\n") != std::string::npos &&
+        plain.find("does not exist\nLINE 1: SELECT 1 FROM missing\n") != std::string::npos, plain);
 }
 
 TEST(pg_users_round_trip)

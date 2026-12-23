@@ -31,6 +31,7 @@
 #include "gateway/build_info.h"
 #include "gateway/common/Admin.h"
 #include "gateway/common/ExitCodes.h"
+#include "gateway/common/JournalLine.h"
 
 namespace openexchange { namespace gateway {
 
@@ -87,9 +88,9 @@ int refuseConfiguration(const char *processName, const std::vector<std::string> 
 {
     for (const std::string &error : errors)
     {
-        std::fprintf(stderr, "%s config: %s\n", processName, error.c_str());
+        stderrLine(Priority::ERROR, "%s config: %s\n", processName, error.c_str());
     }
-    std::fprintf(stderr, "%s: refusing to start: %zu configuration problem%s (exit 78)\n", processName, errors.size(),
+    stderrLine(Priority::ERROR, "%s: refusing to start: %zu configuration problem%s (exit 78)\n", processName, errors.size(),
         1 == errors.size() ? "" : "s");
     std::fflush(stderr);
     return exit_code::CONFIG;
@@ -100,7 +101,7 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
     const CommonSettings &c = *in.common;
     rt::Supervisor::setProcessName(id.processName);
 
-    std::fprintf(stderr, "%s %s build %s cluster-tools %s money v%d (%s) aeron %s; instance %" PRId64 "; driver %s (%s, "
+    stderrLine(Priority::INFO, "%s %s build %s cluster-tools %s money v%d (%s) aeron %s; instance %" PRId64 "; driver %s (%s, "
         "timeout %" PRId64 " ms); admin %s\n",
         id.processName, GW_VERSION, GW_SOURCE_SHA, GW_CLUSTER_TOOLS_SHA, cluster_tools::build_info::MONEY_SCHEMA_VERSION,
         cluster_tools::build_info::MONEY_SCHEMA_SHA256, cluster_tools::build_info::AERON_VERSION, c.instanceId,
@@ -108,7 +109,7 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
         c.driverTimeoutMs, c.adminBind.text.c_str());
     for (const SettingRecord &r : *in.records)
     {
-        std::fprintf(stderr, "%s setting %s=%s (%s)\n", id.processName, r.name.c_str(), r.value.c_str(), r.source.c_str());
+        stderrLine(Priority::INFO, "%s setting %s=%s (%s)\n", id.processName, r.name.c_str(), r.value.c_str(), r.source.c_str());
     }
 
     rt::LogRing log;
@@ -215,14 +216,14 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
     std::string error;
     if (!admin.bind("localhost" == c.adminBind.host ? "127.0.0.1" : c.adminBind.host, c.adminBind.port, error))
     {
-        std::fprintf(stderr, "%s: %s: %s (exit 78)\n", id.processName, id.adminBindKey, error.c_str());
+        stderrLine(Priority::ERROR, "%s: %s: %s (exit 78)\n", id.processName, id.adminBindKey, error.c_str());
         finish(exit_code::CONFIG);
     }
-    std::fprintf(stderr, "%s: admin listening on %s:%u\n", id.processName, c.adminBind.host.c_str(),
+    stderrLine(Priority::INFO, "%s: admin listening on %s:%u\n", id.processName, c.adminBind.host.c_str(),
         static_cast<unsigned>(admin.boundPort()));
     if (front && !front->bind(error))
     {
-        std::fprintf(stderr, "%s: %s: %s (exit 78)\n", id.processName, id.frontBindKey, error.c_str());
+        stderrLine(Priority::ERROR, "%s: %s: %s (exit 78)\n", id.processName, id.frontBindKey, error.c_str());
         finish(exit_code::CONFIG);
     }
 
@@ -276,19 +277,19 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
             const StartVerdict verdict = startVerdict(driver->startFailedForStorage(), error, now, startStorage);
             if (StartVerdict::REFUSE_78 == verdict)
             {
-                std::fprintf(stderr, "%s: embedded media driver: %s (exit 78)\n", id.processName, error.c_str());
+                stderrLine(Priority::ERROR, "%s: embedded media driver: %s (exit 78)\n", id.processName, error.c_str());
                 finish(exit_code::CONFIG);
             }
             if (StartVerdict::EXIT_70_STORAGE == verdict)
             {
-                std::fprintf(stderr, "%s stopped: the embedded media driver could not allocate its files for insufficient "
+                stderrLine(Priority::ERROR, "%s stopped: the embedded media driver could not allocate its files for insufficient "
                     "storage space on every attempt for %lld s (the driver dir's tmpfs is too small or full): %s (exit 70)\n",
                     id.processName, static_cast<long long>(startStorage.heldNs(now) / 1'000'000'000LL), error.c_str());
                 finish(exit_code::SOFTWARE);
             }
             if (onset)
             {
-                std::fprintf(stderr, "%s: embedded media driver starved of storage space at start (retried %" PRId64
+                stderrLine(Priority::WARNING, "%s: embedded media driver starved of storage space at start (retried %" PRId64
                     " ms apart, exit 70 if it lasts): %s\n", id.processName, c.embeddedRetryMs, error.c_str());
             }
             driver.reset();
@@ -300,14 +301,14 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
                 static_cast<long>((c.embeddedRetryMs % 1000) * 1'000'000L) };
             if (const int sig = ::sigtimedwait(&stop, nullptr, &retry); SIGTERM == sig || SIGINT == sig)
             {
-                std::fprintf(stderr, "%s: stopped by signal %d while the embedded driver was starved (exit 0)\n",
+                stderrLine(Priority::INFO, "%s: stopped by signal %d while the embedded driver was starved (exit 0)\n",
                     id.processName, sig);
                 finish(exit_code::CLEAN);
             }
         }
         driverReclaimed.store(driver->reclaimed(), std::memory_order_release);
         const char *driverIdle = driver->idleStrategyName(3); // SHARED threading: the one agent
-        std::fprintf(stderr, "%s: embedded media driver at %s, idle %s (strategy %s)%s\n", id.processName, dir.c_str(),
+        stderrLine(Priority::INFO, "%s: embedded media driver at %s, idle %s (strategy %s)%s\n", id.processName, dir.c_str(),
             rt::idleModeName(c.idle), nullptr == driverIdle ? "?" : driverIdle,
             driver->reclaimed() ? " (a stale dir of this instance was reused and cleaned)" : "");
     }
@@ -331,11 +332,11 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
     }
     catch (const std::exception &e)
     {
-        std::fprintf(stderr, "%s: no media driver answered at %s within %" PRId64 " ms: %s (exit 70)\n", id.processName,
+        stderrLine(Priority::ERROR, "%s: no media driver answered at %s within %" PRId64 " ms: %s (exit 70)\n", id.processName,
             aeronDir.c_str(), c.driverTimeoutMs, e.what());
         finish(exit_code::SOFTWARE);
     }
-    std::fprintf(stderr, "%s: Aeron client connected to the %s media driver at %s\n", id.processName,
+    stderrLine(Priority::INFO, "%s: Aeron client connected to the %s media driver at %s\n", id.processName,
         driverModeName(c.driverMode), aeronDir.c_str());
 
     // The process counter: "<process> duty iterations" keyed by the instance id, set by the duty thread. Adding it
@@ -362,7 +363,7 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
     }
     catch (const std::exception &e)
     {
-        std::fprintf(stderr, "%s: the process counter could not be registered: %s (exit 70)\n", id.processName, e.what());
+        stderrLine(Priority::ERROR, "%s: the process counter could not be registered: %s (exit 70)\n", id.processName, e.what());
         finish(exit_code::SOFTWARE);
     }
 
@@ -449,9 +450,9 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
     int exitCode = code;
     if (front && !front->stop(c.stopTimeoutMs))
     {
-        std::fprintf(stderr, "%s: the public listener or a worker pool did not stop within %" PRId64 " ms (exit 70)\n",
+        stderrLine(Priority::ERROR, "%s: the public listener or a worker pool did not stop within %" PRId64 " ms (exit 70)\n",
             id.processName, c.stopTimeoutMs);
-        std::fprintf(stderr, "%s: stopped (exit %d)\n", id.processName, exit_code::SOFTWARE);
+        stderrLine(Priority::ERROR, "%s: stopped (exit %d)\n", id.processName, exit_code::SOFTWARE);
         finish(exit_code::SOFTWARE);
     }
     admin.shutdown();
@@ -467,12 +468,12 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
     }
     else
     {
-        std::fprintf(stderr, "%s: %s-admin did not stop within %" PRId64 " ms (exit 70)\n", id.processName, id.threadPrefix,
+        stderrLine(Priority::ERROR, "%s: %s-admin did not stop within %" PRId64 " ms (exit 70)\n", id.processName, id.threadPrefix,
             c.stopTimeoutMs);
         // The detached thread may still be inside a request reading the watch and the Aeron client: nothing it can
         // reach is torn down. The process exits here; the embedded driver dir is reclaimed by the next start.
         adminThread.detach();
-        std::fprintf(stderr, "%s: stopped (exit %d)\n", id.processName, exit_code::SOFTWARE);
+        stderrLine(Priority::ERROR, "%s: stopped (exit %d)\n", id.processName, exit_code::SOFTWARE);
         finish(exit_code::SOFTWARE);
     }
     monitor->beginDeliberateClose();
@@ -481,11 +482,11 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
     aeron.reset();
     if (driver && !driver->close(c.stopTimeoutMs))
     {
-        std::fprintf(stderr, "%s: the embedded driver did not close within %" PRId64 " ms (exit 70)\n", id.processName,
+        stderrLine(Priority::ERROR, "%s: the embedded driver did not close within %" PRId64 " ms (exit 70)\n", id.processName,
             c.stopTimeoutMs);
         exitCode = exit_code::SOFTWARE;
     }
-    std::fprintf(stderr, "%s: stopped (exit %d)\n", id.processName, exitCode);
+    stderrLine(0 == exitCode ? Priority::INFO : Priority::ERROR, "%s: stopped (exit %d)\n", id.processName, exitCode);
     finish(exitCode);
 }
 

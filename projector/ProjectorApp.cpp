@@ -2,6 +2,7 @@
 
 #include <pthread.h>
 #include <signal.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -19,6 +20,7 @@
 #include "gateway/common/Admin.h"
 #include "gateway/common/Environment.h"
 #include "gateway/common/ExitCodes.h"
+#include "gateway/common/JournalLine.h"
 
 #include "FollowDuty.h"
 #include "HistoryWork.h"
@@ -310,8 +312,8 @@ private:
         std::uint64_t held = 0;
         if (m_warn.take(m_settings.pgRetryMs * 1'000'000LL, held))
         {
-            std::fprintf(stderr, "oe-projector: WARN PostgreSQL: %s: %s (%llu more held back)\n", what.c_str(),
-                error.c_str(), static_cast<unsigned long long>(held));
+            stderrLine(Priority::WARNING, "oe-projector: %sPostgreSQL: %s: %s (%llu more held back)\n",
+                journalStream(STDERR_FILENO) ? "" : "WARN ", what.c_str(), error.c_str(), static_cast<unsigned long long>(held));
         }
     }
 
@@ -328,7 +330,7 @@ private:
         confirmed(now);
         m_shared.lastBeatNs.store(-1, std::memory_order_release); // a takeover beats anew before it reads ready
         m_shared.writer.store(true, std::memory_order_release);
-        std::fprintf(stderr, "oe-projector: writer: lease taken (token %.8s..., %lld ms) at applied_seq %lld, epoch %s\n",
+        stderrLine(Priority::INFO, "oe-projector: writer: lease taken (token %.8s..., %lld ms) at applied_seq %lld, epoch %s\n",
             m_lease.token().c_str(), static_cast<long long>(m_settings.leaseMs),
             static_cast<long long>(state.appliedSeq), state.epoch ? std::to_string(*state.epoch).c_str() : "none");
         m_standbyLogged = false;
@@ -350,12 +352,12 @@ private:
         });
         if (steppedDown)
         {
-            std::fprintf(stderr, "oe-projector: CRITICAL writer lease lost: stepped down: %s; replays and the session "
+            stderrLine(Priority::CRITICAL, "oe-projector: CRITICAL writer lease lost: stepped down: %s; replays and the session "
                 "are dropped; taking the lease again\n", why.c_str());
         }
         else
         {
-            std::fprintf(stderr, "oe-projector: CRITICAL writer lease lost: %s; replays and the session are dropped, "
+            stderrLine(Priority::CRITICAL, "oe-projector: CRITICAL writer lease lost: %s; replays and the session are dropped, "
                 "this copy is a standby\n", why.c_str());
         }
         if (m_work)
@@ -424,7 +426,7 @@ private:
                 const SchemaVerdict verdict = projector::migrate(m_conn, t, m_settings.pgSchemaTimeoutMs, detail);
                 if (SchemaVerdict::FOREIGN == verdict)
                 {
-                    std::fprintf(stderr, "oe-projector: CRITICAL the projection database holds something else: %s "
+                    stderrLine(Priority::CRITICAL, "oe-projector: CRITICAL the projection database holds something else: %s "
                         "(exit 78)\n", detail.c_str());
                     update([](View &v) { v.schema = "foreign"; });
                     m_shared.fatalExit.store(exit_code::CONFIG, std::memory_order_release);
@@ -439,7 +441,7 @@ private:
                 }
                 schemaReady = true;
                 update([&](View &v) { v.schema = projector::nameOf(verdict); });
-                std::fprintf(stderr, "oe-projector: projection schema: %s (sha256 %s)\n", detail.c_str(),
+                stderrLine(Priority::INFO, "oe-projector: projection schema: %s (sha256 %s)\n", detail.c_str(),
                     projector::projectionSchemaSha256());
             }
             std::string error;
@@ -463,7 +465,7 @@ private:
                         m_nextPollNs = now + m_settings.leasePollMs * 1'000'000LL;
                         if (!m_standbyLogged)
                         {
-                            std::fprintf(stderr, "oe-projector: standby: %s (polling every %lld ms)\n",
+                            stderrLine(Priority::INFO, "oe-projector: standby: %s (polling every %lld ms)\n",
                                 m_stepDownUnreleased ? "the lease this copy stepped down from is not expired yet, or "
                                     "another copy holds it" : "another copy holds the writer lease",
                                 static_cast<long long>(m_settings.leasePollMs));
@@ -574,14 +576,14 @@ private:
             }
             else
             {
-                std::fprintf(stderr, "oe-projector: the last batch at stop was not written (%s): the next writer stops "
+                stderrLine(Priority::WARNING, "oe-projector: the last batch at stop was not written (%s): the next writer stops "
                     "the replays still recorded\n", error.c_str());
             }
         }
         if (m_lease.held() && m_conn.ok())
         {
             m_lease.release(m_conn, t);
-            std::fprintf(stderr, "oe-projector: writer lease released\n");
+            stderrLine(Priority::INFO, "oe-projector: writer lease released\n");
         }
         m_shared.writer.store(false, std::memory_order_release);
         m_conn.close();
@@ -634,7 +636,7 @@ int runRebuild(const ProjectorSettings &s)
     bool schemaReady = false;
     bool waitingLogged = false;
     bool unreachableLogged = false;
-    std::fprintf(stderr, "%s: waiting for the writer lease (lease %lld ms, polled every %lld ms)\n", me,
+    stderrLine(Priority::INFO, "%s: waiting for the writer lease (lease %lld ms, polled every %lld ms)\n", me,
         static_cast<long long>(s.leaseMs), static_cast<long long>(s.leasePollMs));
     for (;;)
     {
@@ -643,13 +645,13 @@ int runRebuild(const ProjectorSettings &s)
         {
             if (!unreachableLogged)
             {
-                std::fprintf(stderr, "%s: PostgreSQL unreachable: %s (retried every %lld ms)\n", me, error.c_str(),
+                stderrLine(Priority::WARNING, "%s: PostgreSQL unreachable: %s (retried every %lld ms)\n", me, error.c_str(),
                     static_cast<long long>(s.pgRetryMs));
                 unreachableLogged = true;
             }
             if (interrupted(s.pgRetryMs))
             {
-                std::fprintf(stderr, "%s: stopped by a signal before the rebuild: nothing changed (exit 75)\n", me);
+                stderrLine(Priority::ERROR, "%s: stopped by a signal before the rebuild: nothing changed (exit 75)\n", me);
                 return exit_code::TEMPFAIL;
             }
             continue;
@@ -659,7 +661,7 @@ int runRebuild(const ProjectorSettings &s)
             const SchemaVerdict verdict = projector::migrate(conn, t, s.pgSchemaTimeoutMs, error);
             if (SchemaVerdict::FOREIGN == verdict)
             {
-                std::fprintf(stderr, "%s: the projection database holds something else: %s (exit 78)\n", me,
+                stderrLine(Priority::ERROR, "%s: the projection database holds something else: %s (exit 78)\n", me,
                     error.c_str());
                 return exit_code::CONFIG;
             }
@@ -678,7 +680,7 @@ int runRebuild(const ProjectorSettings &s)
         const WriterLease::Take take = lease.takeover(conn, t, state, error);
         if (WriterLease::Take::WRITER == take)
         {
-            std::fprintf(stderr, "%s: lease taken at applied_seq %lld, epoch %s\n", me,
+            stderrLine(Priority::INFO, "%s: lease taken at applied_seq %lld, epoch %s\n", me,
                 static_cast<long long>(state.appliedSeq),
                 state.epoch ? std::to_string(*state.epoch).c_str() : "none");
             break;
@@ -689,13 +691,13 @@ int runRebuild(const ProjectorSettings &s)
         }
         else if (!waitingLogged)
         {
-            std::fprintf(stderr, "%s: another copy holds the writer lease: waiting until it is released or expires "
+            stderrLine(Priority::INFO, "%s: another copy holds the writer lease: waiting until it is released or expires "
                 "(stop the running writer to rebuild now)\n", me);
             waitingLogged = true;
         }
         if (interrupted(WriterLease::Take::FAILED == take ? s.pgRetryMs : s.leasePollMs))
         {
-            std::fprintf(stderr, "%s: stopped by a signal before the rebuild: nothing changed (exit 75)\n", me);
+            stderrLine(Priority::ERROR, "%s: stopped by a signal before the rebuild: nothing changed (exit 75)\n", me);
             return exit_code::TEMPFAIL;
         }
     }
@@ -704,12 +706,12 @@ int runRebuild(const ProjectorSettings &s)
     if (Hold::HELD != h)
     {
         lease.release(conn, t); // best effort: the service copies need not wait out the lease
-        std::fprintf(stderr, "%s: the rebuild did not commit (%s): %s (exit 75; it is safe to run again)\n", me,
+        stderrLine(Priority::ERROR, "%s: the rebuild did not commit (%s): %s (exit 75; it is safe to run again)\n", me,
             projector::nameOf(h), error.c_str());
         return exit_code::TEMPFAIL;
     }
     lease.release(conn, t);
-    std::fprintf(stderr, "%s: every base table truncated, the state row reset (epoch, applied_seq, beat_at, halt); "
+    stderrLine(Priority::INFO, "%s: every base table truncated, the state row reset (epoch, applied_seq, beat_at, halt); "
         "history answers 503 until the projection beats again; lease released (exit 0)\n", me);
     return exit_code::CLEAN;
 }
@@ -739,7 +741,7 @@ int projectorMain(int argc, char **argv, const ProjectorHooks &hooks)
         }
         else
         {
-            std::fprintf(stderr, "oe-projector: unknown argument '%s'\nusage: oe-projector [--rebuild | --version | "
+            stderrLine(Priority::ERROR, "oe-projector: unknown argument '%s'\nusage: oe-projector [--rebuild | --version | "
                 "--describe] (settings from the environment, HISTORY_PROJECTOR_*)\n", argv[i]);
             return EXIT_USAGE;
         }
@@ -753,7 +755,7 @@ int projectorMain(int argc, char **argv, const ProjectorHooks &hooks)
     const ProjectorSettings &s = parsed.settings;
     for (const std::string &w : s.warnings)
     {
-        std::fprintf(stderr, "oe-projector: WARN config: %s\n", w.c_str());
+        stderrLine(Priority::WARNING, "oe-projector: %sconfig: %s\n", journalStream(STDERR_FILENO) ? "" : "WARN ", w.c_str());
     }
     if (rebuild)
     {
