@@ -23,6 +23,9 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pg_settings  # noqa: E402
+
 SECRET = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 API_KEY = "test-process-key-0001"  # an obviously fake fixture key, written to the work dir per run
 GATEWAY_REQUIRED = ["GATEWAY_DRIVER_MODE", "GATEWAY_CORE_INGRESS", "GATEWAY_CORE_INGRESS_CHANNEL",
@@ -332,6 +335,35 @@ def case_config_bad_values(ctx, role):
     shutil.rmtree(parent, ignore_errors=True)
 
 
+def case_config_postgres(ctx, role):
+    """The refused PostgreSQL inputs, one start each; then every accepted form."""
+    binary = ctx.binary("oe-gateway" if role == "gateway" else "oe-stream")
+    parent = tmpfs_parent(ctx, f"pg-{role}")
+
+    def run(extra):
+        proc = ctx.start([binary], ctx.env(role, "embedded", driver_dir=parent, extra=extra), f"config-pg-{role}.log")
+        return wait_exit(proc, 10), text_of(proc)
+    names = ["GATEWAY_PG_URL", "GATEWAY_MONEY_PG_URL"] if role == "gateway" else ["GATEWAY_PG_URL"]
+    wrong = pg_settings.refused_starts(run, names, True)
+    check(wrong is None, wrong)
+
+    passfile = os.path.join(ctx.work, f"oe_{role}.pgpass")
+    with open(os.open(passfile, os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
+        f.write(f"*:*:*:*:{pg_settings.MARKER}\n")
+    authority = os.path.join(ctx.work, "authority.pem")
+    open(authority, "w").close()
+    for query in pg_settings.accepted_queries(authority, passfile):
+        extra = {"HOME": ctx.work, "GATEWAY_PG_URL": f"postgresql://oe_{role}@127.0.0.1:1/oe_gateway{query}"}
+        if role == "gateway":
+            extra["GATEWAY_MONEY_PG_URL"] = f"postgresql://oe_gateway@localhost:1/core{query}"
+        env = ctx.env(role, "embedded", driver_dir=parent, extra=extra)
+        proc = ctx.start([binary], env, f"config-pg-ok-{role}.log")
+        wait_healthy(proc, admin_port(env), query)
+        check(pg_settings.MARKER not in text_of(proc) + http(admin_port(env), "/health")[1], f"{query}: password printed")
+        stop_clean(proc, query)
+    shutil.rmtree(parent, ignore_errors=True)
+
+
 def case_config_auth_files(ctx, role):
     """The credential files of the enabled modes are read at boot, in the same pass as the settings: 78, all named."""
     p = "GATEWAY" if role == "gateway" else "STREAM"
@@ -628,6 +660,7 @@ def case_command_line(ctx):
 CASES = {"command_line": case_command_line}
 for _role in ("gateway", "stream"):
     for _name, _fn in (("config_refused", case_config_refused), ("config_bad_values", case_config_bad_values),
+                       ("config_postgres", case_config_postgres),
                        ("embedded_start_stop", case_embedded_start_stop),
                        ("embedded_idle_modes", case_embedded_idle_modes),
                        ("external_start_stop", case_external_start_stop),

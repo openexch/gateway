@@ -382,7 +382,20 @@ TEST(pg_migration_committed_after_deadline_is_not_applied_twice)
     CHECK(sql(url, "SELECT count(*) FROM pg_tables WHERE tablename IN ('users', 'late_b')") == "2");
 }
 
-// No database at the start: one WARN however many tries, the last error in the state, and ready once it is there.
+// The server ends the schema session, and its advisory lock, by its own keepalives when the client's host is gone.
+TEST(pg_schema_session_has_server_keepalives)
+{
+    const std::string url = freshDatabase("gw_keepalive");
+    PgUserStore s(settingsFor(url), { Migration{ 1, "keepalive", "CREATE TABLE seen AS SELECT "
+        "current_setting('tcp_keepalives_idle') || ' ' || current_setting('tcp_keepalives_interval') || ' ' || "
+        "current_setting('tcp_keepalives_count') AS v;", "sha-of-keepalive" } });
+    s.startSchema();
+    CHECK_MSG(gwtest::schemaUp(s), s.state());
+    CHECK_MSG(sql(url, "SELECT v FROM seen") == "30 10 3", sql(url, "SELECT v FROM seen"));
+}
+
+// No database at the start: one WARN per cause however many tries, the last error in the state, and ready once it is
+// there.
 TEST(pg_schema_waits_for_the_database)
 {
     const std::string url = freshDatabase("gw_absent");
@@ -396,11 +409,16 @@ TEST(pg_schema_waits_for_the_database)
         CHECK(within([&] { return s.connectAttempts() >= 6; }));
         CHECK_MSG(shows(s, "schema not applied, retrying: connect failed: ") && shows(s, "gw_absent"), s.state());
         CHECK(StoreStatus::UNAVAILABLE == lookup(s));
-        sql(admin, "CREATE DATABASE gw_absent");
+        sql(admin, "CREATE DATABASE gw_absent ALLOW_CONNECTIONS false"); // another cause of the same step
+        CHECK_MSG(within([&] { return shows(s, "not currently accepting connections"); }), s.state());
+        const auto tries = s.connectAttempts();
+        CHECK(within([&] { return s.connectAttempts() >= tries + 5; }));
+        sql(admin, "ALTER DATABASE gw_absent ALLOW_CONNECTIONS true");
         CHECK_MSG(gwtest::schemaUp(s), s.state());
         CHECK(s.stopSchema(5000)); // its last line is written
     });
-    CHECK_MSG(1 == count(log, "retrying every 50 ms: connect failed"), log);
+    CHECK_MSG(2 == count(log, "retrying every 50 ms: connect failed"), log);
+    CHECK_MSG(1 == count(log, "does not exist") && 1 == count(log, "not currently accepting connections"), log);
     CHECK_MSG(1 == count(log, "schema ready"), log);
     CHECK(StoreStatus::NOT_FOUND == lookup(s) && s.state() == "ready");
 }

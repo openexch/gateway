@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -47,6 +48,45 @@ private:
     std::atomic<std::int64_t> m_lastNs{ 0 };
     std::atomic<std::uint64_t> m_held{ 0 };
 };
+
+// Whether a cause is worth a WARN line in a loop that fails the same way for a long time: a cause not logged before is
+// logged at once, one logged before only when it is not the last one logged and that line is a minute old. Numbers in
+// the text (ports, process ids, durations) do not make a new cause. One thread.
+class CauseLog
+{
+public:
+    bool take(const std::string &cause, std::int64_t atNs);
+
+private:
+    std::set<std::string> m_seen;
+    std::string m_last;
+    std::int64_t m_lastNs = 0;
+};
+
+// The largest value of PostgreSQL's millisecond settings (statement_timeout); above it every connect fails.
+constexpr std::int64_t TIMEOUT_MAX_MS = 2'147'483'647;
+
+// The largest TCP keepalive times (s) and count Linux takes; above them every connect fails.
+constexpr std::int64_t KEEPALIVE_MAX_S = 32'767;
+constexpr std::int64_t KEEPALIVE_MAX_COUNT = 127;
+
+// postgresql://user[:password]@host[:port]/database (or postgres://), what libpq takes at a connect: user, host and
+// database are named, the only parameters are passfile, sslmode and sslrootcert, each once, the ports are ports and as many
+// as the hosts (or one), and '@' stands only where the user part ends (libpq reads a name or password holding a plain
+// '@', '/' or ':' as another part of the URL). `userElsewhere`: the user is another setting and may be left out.
+bool validUrl(const std::string &url, bool userElsewhere = false);
+
+// What is wrong with the TLS parameters of a valid URL, "" when nothing is; never a value. A URL that names sslmode
+// demands TLS (require, verify-ca, verify-full), and a verified one names its certificate authority, so that neither a
+// fallback nor libpq's default file decides. Without sslmode the connection is libpq's default.
+std::string tlsProblem(const std::string &url);
+
+// One option of a valid URL as libpq reads it (user, sslrootcert, ...), "" when the URL has none.
+std::string urlOption(const std::string &url, const char *keyword);
+
+// Every environment variable by which libpq changes a connection behind the URL: those of its options, and those it
+// reads on its own. HOME is not one of them (~/.pgpass and ~/.postgresql; systemd sets it for every unit).
+std::vector<std::string> libpqVariables();
 
 }
 

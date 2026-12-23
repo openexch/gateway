@@ -50,6 +50,14 @@ unknown name with the process's own prefix is refused, and `oe-stream` also refu
 read (the shared auth keys `GATEWAY_ALLOW_DEV_AUTH`, `GATEWAY_API_KEYS_FILE`, `GATEWAY_JWT_SECRET_FILE`,
 `GATEWAY_PG_URL`, `GATEWAY_TOKEN_CACHE_TTL_MS` and `GATEWAY_TOKEN_STALE_MS`): an `oe-gateway` setting in its
 environment would be ignored. All binaries accept `--version`. The projector also accepts `--rebuild`.
+
+A PostgreSQL URL is `postgresql://user@host:port/database` (`MD_PG_URL` may leave out the user; one it names must be
+`MD_PG_USER`). Its parameters are `passfile=<path>`, `sslmode` and `sslrootcert`, each at most once. `sslmode=require`
+demands TLS; `verify-ca` and `verify-full` also check the server's certificate against `sslrootcert=<absolute path>`,
+which they need and which must be readable at the start. No other `sslmode` is taken; without it TLS is used when the
+server offers it, unchecked. Every `PG` variable the PostgreSQL client library reads for itself (`PGHOST`, `PGOPTIONS`,
+`PGSSLMODE`, `PGSERVICE` and the others) is refused.
+
 Every binary also accepts `--describe`: one JSON line of the environment keys its settings pass reads, the
 interfaces it provides (the public API version, the history and market history database schemas, the capabilities
 such as `market-catalog`) and the version range each of its decoders accepts. The package manifest (contract 2) is
@@ -174,7 +182,8 @@ stop bound hit); 75 temporary; 78 configuration (set `RestartPreventExitStatus=7
 - `demo`: an opaque token, stored as SHA-256 in PostgreSQL (`GATEWAY_PG_URL`). The schema is `db/migration`;
   `oe-gateway` applies it in the background after its start, under an advisory lock, and records its sha256;
   `oe-stream` only verifies it and picks it up without a restart. One migration has `GATEWAY_PG_SCHEMA_TIMEOUT_MS`
-  (600000, at least `GATEWAY_PG_STATEMENT_TIMEOUT_MS`); a failure is tried again every `GATEWAY_PG_RETRY_MS`. Until then
+  (600000, at least `GATEWAY_PG_STATEMENT_TIMEOUT_MS`); a failure is tried again every `GATEWAY_PG_RETRY_MS`, with a
+  WARN when its cause changes. Until then
   requests that need the users database answer 503 AUTH_UNAVAILABLE; trading and `/ready` do not depend on it.
   `/health` `auth.usersStore`: `schema not applied yet`, `schema not applied, retrying: <last error>`, `ready`, or
   `schema mismatch: ...` (this build and the database disagree: not tried again before a restart).

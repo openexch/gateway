@@ -48,6 +48,9 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "process"))
+import pg_settings  # noqa: E402
+
 SECRET = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 LEASE_MS = 1500
 POLL_MS = 200
@@ -371,6 +374,87 @@ def case_config(ctx):
     check("admin listening" not in out, "the admin listener bound before the configuration was accepted")
     proc = ctx.start([ctx.binary(), "--rebuld"], env, "config-arg.log")
     check(wait_exit(proc, 10) == 64 and "unknown argument '--rebuld'" in text_of(proc), text_of(proc))
+
+
+def case_config_postgres(ctx):
+    """The refused PostgreSQL inputs, one start each; then the URL as the console writes it, its password in a file,
+    with the largest keepalives: the projector connects and applies its schema."""
+    driver_dir = ctx.tmpdir("pg")
+
+    def run(extra):
+        env = ctx.env("postgresql://gw@127.0.0.1:1/x", "embedded", 1, driver_dir=driver_dir, extra=extra)
+        proc = ctx.start([ctx.binary()], env, "config-pg.log")
+        return wait_exit(proc, 10), text_of(proc)
+    keepalive = "HISTORY_PROJECTOR_PG_KEEPALIVE_"
+    wrong = pg_settings.refused_starts(run, ["HISTORY_PROJECTOR_PG_URL"], True, [
+        (keepalive + "IDLE_S", "32768"), (keepalive + "INTERVAL_S", "32768"), (keepalive + "COUNT", "128")])
+    check(wrong is None, wrong)
+
+    ctx.pg.fresh("pgpass")
+    # a role of its own: the server takes it only with the marker as its password, which the file alone holds
+    ctx.pg.sql("postgres", f"CREATE ROLE from_file LOGIN SUPERUSER PASSWORD '{pg_settings.MARKER}'")
+    passfile = os.path.join(ctx.work, "gw.pgpass")
+    with open(os.open(passfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(f"*:*:*:from_file:{pg_settings.MARKER}\n")
+    p = ctx.projector(f"postgresql://from_file@127.0.0.1:{ctx.pg.port}/pgpass?passfile={passfile}", "embedded", 1,
+                      "config-pg-ok.log", extra={keepalive + "IDLE_S": "32767", keepalive + "INTERVAL_S": "32767",
+                                                 keepalive + "COUNT": "127"})
+    check(wait_for(lambda: (health(p) or {}).get("projector", {}).get("schema", {}).get("state") == "applied", 20),
+          f"schema not applied:\n{text_of(p)}")
+    check(pg_settings.MARKER not in text_of(p) + json.dumps(health(p)), "the password is printed")
+    stop_clean(p, "the console's URL")
+
+
+def case_postgres_tls(ctx):
+    """sslmode against a server without TLS (no fallback), then with it: the authority and the host name decide, and a
+    file of the authority that is gone is not named by its path."""
+    def attempt(query, instance, host="127.0.0.1"):
+        url = ctx.pg.fresh("tls").replace("@127.0.0.1:", f"@{host}:")
+        return ctx.projector(url + query, "embedded", instance, f"tls-{instance}.log")
+
+    def refused(p, answer):
+        check(wait_for(lambda: answer in text_of(p), 20), f"no '{answer}':\n{text_of(p)}")
+        time.sleep(4 * PG_RETRY_MS / 1000.0)
+        state = health(p)["projector"]["schema"]["state"]
+        tables = ctx.pg.sql("tls", "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
+        check(state not in ("applied", "present") and tables == "0", f"connected all the same: {state}, {tables} tables")
+
+    def connected(p, what):
+        check(wait_for(lambda: (health(p) or {}).get("projector", {}).get("schema", {}).get("state") == "applied", 20),
+              f"{what}: not connected:\n{text_of(p)}")
+        on = ctx.pg.sql("tls", "SELECT bool_and(s.ssl) FROM pg_stat_ssl s JOIN pg_stat_activity a USING (pid) WHERE "
+                               "a.application_name = 'oe-projector'")
+        check(on == "t", f"{what}: a connection without TLS ({on})")
+        stop_clean(p, what)
+
+    p = attempt("?sslmode=require", 1)
+    refused(p, "server does not support SSL, but SSL was required")
+    stop_clean(p, "require without TLS")
+
+    authority, key, other = (os.path.join(ctx.work, n) for n in ("server.crt", "server.key", "other.crt"))
+    for crt, name in ((authority, key), (other, key + ".other")):
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=gw-test",
+                        "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", name, "-out", crt], check=True,
+                       capture_output=True)
+    data = "/var/lib/postgresql/data/"
+    docker("cp", authority, f"{ctx.pg.name}:{data}server.crt")
+    docker("cp", key, f"{ctx.pg.name}:{data}server.key")
+    docker("exec", ctx.pg.name, "sh", "-c", f"chown postgres {data}server.* && chmod 600 {data}server.key")
+    ctx.pg.sql("postgres", "ALTER SYSTEM SET ssl = on")
+    ctx.pg.sql("postgres", "SELECT pg_reload_conf()")
+
+    connected(attempt("?sslmode=require", 2), "require")
+    connected(attempt(f"?sslmode=verify-full&sslrootcert={authority}", 3), "verify-full")
+    connected(attempt(f"?sslmode=verify-ca&sslrootcert={authority}", 4, "localhost"), "verify-ca")
+    p = attempt(f"?sslmode=verify-full&sslrootcert={authority}", 5, "localhost")
+    refused(p, "does not match host name")
+    stop_clean(p, "another host name")
+    p = attempt(f"?sslmode=verify-ca&sslrootcert={other}", 6)
+    refused(p, "certificate verify failed")
+    os.remove(other)
+    refused(p, 'root certificate file "(sslrootcert)" does not exist')
+    check(other not in text_of(p) + json.dumps(health(p)), "the authority's path is printed")
+    stop_clean(p, "another authority")
 
 
 def case_schema(ctx):
@@ -749,6 +833,8 @@ def case_driver_embedded(ctx):
 
 CASES = {
     "config": case_config,
+    "config_postgres": case_config_postgres,
+    "postgres_tls": case_postgres_tls,
     "schema": case_schema,
     "rebuild": case_rebuild,
     "lease_takeover": case_lease_takeover,

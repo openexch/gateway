@@ -1,6 +1,10 @@
 #include "gateway/common/SettingsReader.h"
 
 #include <charconv>
+#include <filesystem>
+#include <fstream>
+
+#include "gateway/common/PgConn.h"
 
 namespace openexchange { namespace gateway {
 
@@ -11,6 +15,51 @@ const char *const DEFAULT = "default";
 const char *const UNSET = "unset";
 const char *const REDACTED = "(redacted)";
 
+}
+
+void checkPgUrl(SettingsReader &r, const std::string &name, const std::string &url, const std::string &prefix,
+    const std::string &userSetting)
+{
+    if (!pg::validUrl(url, !userSetting.empty()))
+    {
+        r.problem(prefix + name + " must be a postgresql:// or postgres:// URL (" + (userSetting.empty() ? "user@" : "") +
+            "host:port/database" + (userSetting.empty() ? "" : ", the user in " + userSetting) + "; the parameters are "
+            "passfile, sslmode and sslrootcert, each once; in a name or password, '@', '/', ':' and '%' are written percent-encoded)");
+        return;
+    }
+    std::string problem = pg::tlsProblem(url);
+    const std::string authority = pg::urlOption(url, "sslrootcert");
+    std::error_code ec;
+    if (problem.empty() && !authority.empty() &&
+        (!std::filesystem::is_regular_file(authority, ec) || !std::ifstream(authority)))
+    {
+        problem = "the file of sslrootcert does not exist or cannot be read";
+    }
+    if (!problem.empty())
+    {
+        r.problem(prefix + name + ": " + problem);
+    }
+}
+
+void checkPgEnvironment(SettingsReader &r, const Environment &env, const std::string &prefix)
+{
+    for (const std::string &name : pg::libpqVariables())
+    {
+        if (nullptr != env.get(name))
+        {
+            r.problem(prefix + name + " is set: the PostgreSQL client would read it beside this process's own settings; "
+                "unset it");
+        }
+    }
+}
+
+void checkAtMost(SettingsReader &r, const std::string &name, std::int64_t value, std::int64_t max, const std::string &why,
+    const std::string &prefix)
+{
+    if (value > max)
+    {
+        r.problem(prefix + name + " (" + std::to_string(value) + ") must be at most " + std::to_string(max) + ": " + why);
+    }
 }
 
 bool parsePositiveDecimal(const std::string &text, std::int64_t &out)

@@ -53,7 +53,7 @@
 //   _PG_URL                required: postgresql:// URL of the projection database (the projector's role)
 //   _PG_STATEMENT_TIMEOUT_MS 3000, _PG_RETRY_MS 1000, _PG_IDLE_IN_TX_TIMEOUT_MS 10000 (set on the projector's session:
 //   ends a transaction a hung writer left open), _PG_KEEPALIVE_IDLE_S 5, _PG_KEEPALIVE_INTERVAL_S 2,
-//   _PG_KEEPALIVE_COUNT 3 (TCP keepalive of the projector's connection)
+//   _PG_KEEPALIVE_COUNT 3 (TCP keepalive of the projector's connection; at most 32767 s, 32767 s and 127)
 //   _REBUILD_LOCK_TIMEOUT_MS 1000   --rebuild: the longest wait for the base tables behind open history reads; past it
 //                          the rebuild changes nothing and exits 75
 //   _PG_SCHEMA_TIMEOUT_MS 600000   the statement timeout of the schema at start (the copy is not the writer

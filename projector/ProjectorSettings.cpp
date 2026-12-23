@@ -9,6 +9,7 @@
 
 #include "cluster_tools/archive/FramePeek.h"
 #include "cluster_tools/client/IngressEndpoints.h"
+#include "gateway/common/PgConn.h"
 
 namespace openexchange { namespace gateway {
 
@@ -237,9 +238,9 @@ ParseResult<ProjectorSettings> parseProjectorSettings(const Environment &env, co
 
     // PostgreSQL
     s.pgUrl = r.requiredString(X + "PG_URL", "postgresql://... of the projection database", true);
-    if (!s.pgUrl.empty() && 0 != s.pgUrl.rfind("postgresql://", 0) && 0 != s.pgUrl.rfind("postgres://", 0))
+    if (!s.pgUrl.empty())
     {
-        r.problem(X + "PG_URL must be a postgresql:// or postgres:// URL");
+        checkPgUrl(r, X + "PG_URL", s.pgUrl);
     }
     s.pgStatementTimeoutMs = r.positive(X + "PG_STATEMENT_TIMEOUT_MS", s.pgStatementTimeoutMs);
     s.pgRetryMs = r.positive(X + "PG_RETRY_MS", s.pgRetryMs);
@@ -249,6 +250,15 @@ ParseResult<ProjectorSettings> parseProjectorSettings(const Environment &env, co
     s.pgKeepaliveCount = r.positive(X + "PG_KEEPALIVE_COUNT", s.pgKeepaliveCount);
     s.rebuildLockTimeoutMs = r.positive(X + "REBUILD_LOCK_TIMEOUT_MS", s.rebuildLockTimeoutMs);
     s.pgSchemaTimeoutMs = r.positive(X + "PG_SCHEMA_TIMEOUT_MS", s.pgSchemaTimeoutMs);
+    for (const auto &[name, value] : { std::pair<const char *, std::int64_t>{ "PG_STATEMENT_TIMEOUT_MS",
+             s.pgStatementTimeoutMs }, { "PG_IDLE_IN_TX_TIMEOUT_MS", s.pgIdleInTxTimeoutMs },
+             { "REBUILD_LOCK_TIMEOUT_MS", s.rebuildLockTimeoutMs }, { "PG_SCHEMA_TIMEOUT_MS", s.pgSchemaTimeoutMs } })
+    {
+        checkAtMost(r, X + name, value, pg::TIMEOUT_MAX_MS, PG_TIMEOUT_WHY);
+    }
+    checkAtMost(r, X + "PG_KEEPALIVE_IDLE_S", s.pgKeepaliveIdleS, pg::KEEPALIVE_MAX_S, PG_KEEPALIVE_WHY);
+    checkAtMost(r, X + "PG_KEEPALIVE_INTERVAL_S", s.pgKeepaliveIntervalS, pg::KEEPALIVE_MAX_S, PG_KEEPALIVE_WHY);
+    checkAtMost(r, X + "PG_KEEPALIVE_COUNT", s.pgKeepaliveCount, pg::KEEPALIVE_MAX_COUNT, PG_KEEPALIVE_WHY);
 
     // the writer
     s.leaseMs = r.positive(X + "LEASE_MS", s.leaseMs);
@@ -309,6 +319,7 @@ ParseResult<ProjectorSettings> parseProjectorSettings(const Environment &env, co
     }
 
     r.refuseUnknown({ X });
+    checkPgEnvironment(r, env);
     out.errors = r.errors();
     out.records = r.records();
     out.known = r.known();

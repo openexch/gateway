@@ -301,6 +301,14 @@ TEST(projector_settings_timeouts_against_the_lease)
     CHECK(1 == shortSchema.errors.size());
     schema["HISTORY_PROJECTOR_PG_SCHEMA_TIMEOUT_MS"] = "3000";
     CHECK(parseProjectorSettings(MapEnvironment(schema), probe()).ok());
+
+    // PostgreSQL's own bound of a timeout, and a URL it cannot read (named, not quoted)
+    schema["HISTORY_PROJECTOR_PG_SCHEMA_TIMEOUT_MS"] = "2147483648";
+    schema["HISTORY_PROJECTOR_PG_URL"] = "postgresql://projector:s3cret%zz@10.0.0.20/history";
+    const auto refused = parseProjectorSettings(MapEnvironment(schema), probe());
+    CHECK(2 == refused.errors.size());
+    CHECK(has(refused.errors, "HISTORY_PROJECTOR_PG_SCHEMA_TIMEOUT_MS (2147483648) must be at most 2147483647"));
+    CHECK(has(refused.errors, "HISTORY_PROJECTOR_PG_URL must be a postgresql://") && !has(refused.errors, "s3cret"));
 }
 
 TEST(projector_settings_watchdog_above_the_archive_timeout)

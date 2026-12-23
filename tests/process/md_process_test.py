@@ -22,6 +22,9 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pg_settings  # noqa: E402
+
 SECRET = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 REQUIRED = ["MD_DRIVER_MODE", "MD_INSTANCE_ID", "MD_ME_CLUSTER_ADDRESSES", "MD_ME_PORT_BASE", "CLUSTER_PORT_STRIDE",
             "MD_ME_EGRESS_ENDPOINT", "ME_AUTH_CREDENTIAL", "MD_ME_JOURNAL_ARCHIVES", "MD_JOURNAL_CONTROL_STREAM",
@@ -339,6 +342,33 @@ def case_config_bad_values(ctx):
     shutil.rmtree(parent, ignore_errors=True)
 
 
+def case_config_postgres(ctx):
+    """The refused PostgreSQL inputs, one start each; then every accepted form, without a user in the URL and with the
+    user of MD_PG_USER."""
+    parent = tmpfs_parent(ctx, "pg")
+
+    def run(extra):
+        proc = ctx.start([ctx.binary("oe-marketdata")], ctx.env("embedded", driver_dir=parent, extra=extra), "config-pg.log")
+        return wait_exit(proc, 10), text_of(proc)
+    wrong = pg_settings.refused_starts(run, ["MD_PG_URL"], False, [("MD_PG_STATEMENT_TIMEOUT_MS", "715827883")])
+    check(wrong is None, wrong)
+    code, out = run({"MD_PG_URL": "postgresql://s3cret@db/gw", "MD_PG_USER": "s3cret2"})
+    check(code == 78 and "MD_PG_URL: names another user than MD_PG_USER" in out and "1 configuration problem " in out and
+          pg_settings.MARKER not in out, f"two users: exit {code}:\n{out}")
+
+    authority, passfile = (os.path.join(ctx.work, name) for name in ("authority.pem", "md.pgpass"))
+    for path in (authority, passfile):
+        open(path, "w").close()
+    for user in ("", "oe_marketdata_writer@"):
+        for query in pg_settings.accepted_queries(authority, passfile):
+            env = ctx.env("embedded", driver_dir=parent,
+                          extra={"MD_PG_URL": f"postgresql://{user}127.0.0.1:1/oe_marketdata{query}"})
+            proc = ctx.start([ctx.binary("oe-marketdata")], env, "config-pg-ok.log")
+            check(wait_for_line(proc, "Aeron client connected", 20), f"{user}{query} is refused:\n{text_of(proc)}")
+            stop_clean(proc, user + query)
+    shutil.rmtree(parent, ignore_errors=True)
+
+
 def case_embedded_start_stop(ctx):
     parent = tmpfs_parent(ctx, "emb")
     env = ctx.env("embedded", driver_dir=parent)
@@ -386,6 +416,7 @@ def case_external_driver_killed(ctx):
 CASES = {
     "config_refused": case_config_refused,
     "config_bad_values": case_config_bad_values,
+    "config_postgres": case_config_postgres,
     "embedded_start_stop": case_embedded_start_stop,
     "external_start_stop": case_external_start_stop,
     "external_without_driver": case_external_without_driver,
