@@ -289,7 +289,7 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
             }
             if (onset)
             {
-                stderrLine(Priority::INFO, "%s: embedded media driver starved of storage space at start (retried %" PRId64
+                stderrLine(Priority::WARNING, "%s: embedded media driver starved of storage space at start (retried %" PRId64
                     " ms apart, exit 70 if it lasts): %s\n", id.processName, c.embeddedRetryMs, error.c_str());
             }
             driver.reset();

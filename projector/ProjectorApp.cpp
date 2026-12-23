@@ -576,7 +576,7 @@ private:
             }
             else
             {
-                stderrLine(Priority::INFO, "oe-projector: the last batch at stop was not written (%s): the next writer stops "
+                stderrLine(Priority::WARNING, "oe-projector: the last batch at stop was not written (%s): the next writer stops "
                     "the replays still recorded\n", error.c_str());
             }
         }
@@ -645,7 +645,7 @@ int runRebuild(const ProjectorSettings &s)
         {
             if (!unreachableLogged)
             {
-                stderrLine(Priority::INFO, "%s: PostgreSQL unreachable: %s (retried every %lld ms)\n", me, error.c_str(),
+                stderrLine(Priority::WARNING, "%s: PostgreSQL unreachable: %s (retried every %lld ms)\n", me, error.c_str(),
                     static_cast<long long>(s.pgRetryMs));
                 unreachableLogged = true;
             }

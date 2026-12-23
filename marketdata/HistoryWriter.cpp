@@ -30,7 +30,7 @@ int HistoryWriter::startCheck()
     std::string error;
     if (!connectHistory(m_conn, m_settings.pg, error))
     {
-        stderrLine(Priority::INFO, "oe-marketdata: market history unreachable at start: %s: the trade path waits for it (retried "
+        stderrLine(Priority::WARNING, "oe-marketdata: market history unreachable at start: %s: the trade path waits for it (retried "
             "every %lld ms); the book path serves\n", error.c_str(), static_cast<long long>(m_settings.retryMs));
         m_ledger.setError(error);
         return 0;
