@@ -162,7 +162,6 @@ add_library(gw_common STATIC
     common/src/FrontLog.cpp
     common/src/History.cpp
     common/src/HttpServer.cpp
-    common/src/JournalLine.cpp
     common/src/JsonImpl.cpp
     common/src/Jwt.cpp
     common/src/Migrations.cpp

@@ -8,9 +8,14 @@
 #include <mutex>
 #include <string>
 
-#include "gateway/common/JournalLine.h"
+#include "cluster_tools/runtime/JournalLine.h"
+
 
 namespace openexchange { namespace gateway {
+
+using cluster_tools::runtime::Priority;
+using cluster_tools::runtime::journalLine;
+using cluster_tools::runtime::journalStream;
 
 namespace {
 

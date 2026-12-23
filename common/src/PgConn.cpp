@@ -9,10 +9,12 @@
 #include <cstdio>
 #include <cstring>
 
+#include "cluster_tools/runtime/JournalLine.h"
 #include "gateway/common/FrontLog.h"
-#include "gateway/common/JournalLine.h"
 
 namespace openexchange { namespace gateway {
+
+using cluster_tools::runtime::journalStream;
 
 namespace pg {
 

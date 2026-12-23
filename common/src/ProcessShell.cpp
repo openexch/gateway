@@ -23,6 +23,7 @@
 #include "cluster_tools/runtime/EmbeddedDriver.h"
 #include "cluster_tools/runtime/HttpServer.h"
 #include "cluster_tools/runtime/IdleStrategy.h"
+#include "cluster_tools/runtime/JournalLine.h"
 #include "cluster_tools/runtime/LogRing.h"
 #include "cluster_tools/runtime/StatusBoardT.h"
 #include "cluster_tools/runtime/StorageStarvation.h"
@@ -31,11 +32,12 @@
 #include "gateway/build_info.h"
 #include "gateway/common/Admin.h"
 #include "gateway/common/ExitCodes.h"
-#include "gateway/common/JournalLine.h"
 
 namespace openexchange { namespace gateway {
 
 namespace rt = cluster_tools::runtime;
+using cluster_tools::runtime::Priority;
+using cluster_tools::runtime::stderrLine;
 namespace at = cluster_tools::client::aeron_transport;
 
 namespace {

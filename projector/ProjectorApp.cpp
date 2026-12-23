@@ -14,13 +14,13 @@
 #include <thread>
 #include <vector>
 
+#include "cluster_tools/runtime/JournalLine.h"
 #include "cluster_tools/runtime/LogRing.h"
 #include "cluster_tools/runtime/Supervisor.h"
 
 #include "gateway/common/Admin.h"
 #include "gateway/common/Environment.h"
 #include "gateway/common/ExitCodes.h"
-#include "gateway/common/JournalLine.h"
 
 #include "FollowDuty.h"
 #include "HistoryWork.h"
@@ -31,6 +31,9 @@ namespace openexchange { namespace gateway {
 namespace {
 
 namespace rt = cluster_tools::runtime;
+using cluster_tools::runtime::Priority;
+using cluster_tools::runtime::journalStream;
+using cluster_tools::runtime::stderrLine;
 using projector::Hold;
 using projector::ProjectionState;
 using projector::SchemaVerdict;

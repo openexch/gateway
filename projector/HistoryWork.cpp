@@ -4,9 +4,13 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "gateway/common/JournalLine.h"
+#include "cluster_tools/runtime/JournalLine.h"
+
 
 namespace openexchange { namespace gateway { namespace projector {
+
+using cluster_tools::runtime::Priority;
+using cluster_tools::runtime::stderrLine;
 
 using pg::Exec;
 using pg::Result;
