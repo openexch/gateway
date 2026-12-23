@@ -119,6 +119,17 @@ def full_of(ws):
     return f is not None and all(n["role"] in ("leader", "follower") for n in f["core"]["nodes"])
 
 
+def led_frame(ws):
+    """The latest frame when every core node has a role and one of them is the leader, else None: the bridge line is the
+    leader's, so it is null while every node still says follower."""
+    f = latest(ws)
+    return f if full_of(ws) and f["core"]["leaderId"] is not None else None
+
+
+def bridge_has_cursor(f):
+    return f["bridge"]["consumedJournalSeq"] is not None and f["bridge"]["entriesBehind"] is None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin-dir", required=True)
@@ -198,13 +209,15 @@ def run(args, cluster, procs):
     check(wait_until(lambda: ws.engine, 5), "connect: an engine frame on connect")
     if ws.engine:
         print(f"first engine frame {1000 * (ws.engine[0][0] - t0):.0f} ms after connect", flush=True)
-    check(wait_until(lambda: full_of(ws), 30), "connect: every core node answered with a role", json.dumps(latest(ws)))
-    f = latest(ws)
+    led = []  # the frame that ended the wait: every connect row reads this one
+    check(wait_until(lambda: led.append(led_frame(ws)) or led[-1] is not None, 30),
+          "connect: every core node answered with a role, one of them leader", json.dumps(latest(ws)))
+    f = led[-1] or latest(ws)
     me = f["matchingEngine"]
     check(me["configured"] is False and me["nodes"] == [] and me["term"] is None and me["leaderId"] is None,
           "connect: no matching-engine endpoint configured -> that block all null", json.dumps(me))
-    check(f["bridge"]["consumedJournalSeq"] is not None and f["bridge"]["entriesBehind"] is None,
-          "connect: the bridge line has the core's cursor and no matching-engine head (null)", json.dumps(f["bridge"]))
+    check(bridge_has_cursor(f), "connect: the bridge line has the core's cursor and no matching-engine head (null)",
+          f"core.leaderId {f['core']['leaderId']} {json.dumps(f['bridge'])}")
     nodes = f["core"]["nodes"]
     check(len(nodes) == 3 and sorted(n["id"] for n in nodes) == [0, 1, 2], "connect: a row per configured node")
     # the core's /health ends with version= and build= (cluster-kit BuildInfo, core #158): a dev jar without
