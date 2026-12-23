@@ -28,6 +28,8 @@
 //   GATEWAY_CLIENT_IP_HEADER X-Forwarded-For, GATEWAY_CORS_ORIGINS none (explicit http(s) origins; '*' refused),
 //   GATEWAY_PG_HISTORY_POOL 4, GATEWAY_PG_AUTH_POOL 2, GATEWAY_PG_STATEMENT_TIMEOUT_MS 2000, GATEWAY_PG_QUEUE 64,
 //   GATEWAY_PG_RETRY_MS 1000 (after a failed connect, calls fail at once for this long; also the WARN interval),
+//   GATEWAY_PG_SCHEMA_TIMEOUT_MS 600000 (one migration of the users schema, applied in the background after the start; at
+//   least GATEWAY_PG_STATEMENT_TIMEOUT_MS),
 //   GATEWAY_TOKEN_LOOKUP_RATE 60/min + GATEWAY_TOKEN_LOOKUP_BURST 20 (per source address: store lookups of bearer
 //   tokens the cache does not hold), GATEWAY_TOKEN_LOOKUP_INFLIGHT half of GATEWAY_PG_QUEUE (such lookups waiting at
 //   once; with demo it must stay below GATEWAY_PG_QUEUE, the correctness reason being that the rest of the queue is
@@ -1001,6 +1003,13 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
     g.pgStatementTimeoutMs = r.positive("GATEWAY_PG_STATEMENT_TIMEOUT_MS", g.pgStatementTimeoutMs);
     g.pgQueue = r.positive("GATEWAY_PG_QUEUE", g.pgQueue);
     g.pgRetryMs = r.positive("GATEWAY_PG_RETRY_MS", g.pgRetryMs);
+    g.pgSchemaTimeoutMs = r.positive("GATEWAY_PG_SCHEMA_TIMEOUT_MS", g.pgSchemaTimeoutMs);
+    if (g.pgSchemaTimeoutMs < g.pgStatementTimeoutMs)
+    {
+        r.problem("GATEWAY_PG_SCHEMA_TIMEOUT_MS (" + std::to_string(g.pgSchemaTimeoutMs) + ") must be at least "
+            "GATEWAY_PG_STATEMENT_TIMEOUT_MS (" + std::to_string(g.pgStatementTimeoutMs) + "): the users schema would get "
+            "less time than any other statement");
+    }
     g.tokenLookupRate = r.rate("GATEWAY_TOKEN_LOOKUP_RATE", "60/min");
     g.tokenLookupBurst = r.positive("GATEWAY_TOKEN_LOOKUP_BURST", g.tokenLookupBurst);
     {

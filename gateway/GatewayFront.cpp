@@ -21,6 +21,7 @@ GatewayFront::GatewayFront(const GatewaySettings &g, AuthMaterial material, Duty
         pg.statementTimeoutMs = g.pgStatementTimeoutMs;
         pg.migrate = true;
         pg.retryMs = g.pgRetryMs;
+        pg.schemaTimeoutMs = g.pgSchemaTimeoutMs;
         m_store = std::make_unique<PgUserStore>(pg);
         m_storePool = std::make_unique<WorkPool>("gw-pg-auth", static_cast<int>(g.pgAuthPool),
             static_cast<std::size_t>(g.pgQueue));
@@ -131,6 +132,7 @@ void GatewayFront::start()
     }
     if (m_storePool)
     {
+        m_store->startSchema(); // in the background: neither the start nor the core session waits for the database
         m_storePool->start();
     }
     if (m_historyPool)
@@ -156,6 +158,7 @@ bool GatewayFront::stop(std::int64_t boundMs)
     }
     if (m_storePool)
     {
+        ok = m_store->stopSchema(boundMs) && ok;
         ok = m_storePool->stop(boundMs) && ok;
     }
     if (m_historyPool)

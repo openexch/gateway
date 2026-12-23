@@ -44,20 +44,27 @@ void PgConn::close()
     }
 }
 
-// Waits until the socket is readable (or writable) or the deadline passes.
+// Waits until the socket is readable (or writable), the deadline passes or the wait is cancelled.
 bool PgConn::waitSocket(bool forWrite, std::int64_t deadlineNs)
 {
-    const std::int64_t left = deadlineNs - nowNs();
-    if (left <= 0)
+    for (;;)
     {
-        return false;
+        const std::int64_t left = deadlineNs - nowNs();
+        if (left <= 0 || (nullptr != m_cancel && m_cancel->load(std::memory_order_acquire)))
+        {
+            return false;
+        }
+        pollfd p{};
+        p.fd = PQsocket(m_pg);
+        p.events = forWrite ? POLLOUT : POLLIN;
+        std::int64_t ms = (left + 999'999) / 1'000'000;
+        ms = std::min<std::int64_t>(ms, nullptr != m_cancel ? 100 : 60'000);
+        const int r = ::poll(&p, 1, static_cast<int>(ms));
+        if (0 != r)
+        {
+            return r > 0;
+        }
     }
-    pollfd p{};
-    p.fd = PQsocket(m_pg);
-    p.events = forWrite ? POLLOUT : POLLIN;
-    const int ms = static_cast<int>((left + 999'999) / 1'000'000);
-    const int r = ::poll(&p, 1, ms);
-    return r > 0;
 }
 
 bool PgConn::connect(const std::string &url, std::int64_t timeoutMs, std::string &error,

@@ -337,10 +337,9 @@ struct HttpRig
         // the case's deadline is for its own requests: a slow machine may need longer to create the schema
         ps.statementTimeoutMs = 10'000;
         setup = std::make_unique<PgUserStore>(ps);
-        StoredUser none;
-        CHECK_MSG(StoreStatus::NOT_FOUND == setup->findByToken(0, std::string(crypto::view(crypto::sha256("none"))), none),
-            setup->state());
+        CHECK_MSG(gwtest::schemaUp(*setup), setup->state());
         ps.statementTimeoutMs = timeoutMs;
+        ps.migrate = false;
         users = std::make_unique<PgUserStore>(ps);
         history = std::make_unique<PgHistoryStore>(historySettings(historyUrl.empty() ? url : historyUrl, historyWorkers,
             timeoutMs));

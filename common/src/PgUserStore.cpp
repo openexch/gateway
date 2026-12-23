@@ -1,8 +1,10 @@
 #include "gateway/common/PgUserStore.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <map>
+#include <thread>
 
 #include "gateway/common/Crypto.h"
 #include "gateway/common/FrontLog.h"
@@ -45,7 +47,8 @@ const char *nameOf(StoreStatus s) noexcept
 }
 
 PgUserStore::PgUserStore(PgSettings settings, std::vector<Migration> migrations) :
-    m_settings(std::move(settings)), m_migrations(std::move(migrations))
+    m_settings(std::move(settings)), m_migrations(std::move(migrations)),
+    m_state(m_settings.migrate ? "schema not applied yet" : "not connected"), m_schemaPool("gw-pg-schema", 1, 1)
 {
     for (int i = 0; i < m_settings.workers; ++i)
     {
@@ -53,7 +56,10 @@ PgUserStore::PgUserStore(PgSettings settings, std::vector<Migration> migrations)
     }
 }
 
-PgUserStore::~PgUserStore() = default;
+PgUserStore::~PgUserStore()
+{
+    stopSchema(5000);
+}
 
 void PgUserStore::note(const char *what, const std::string &detail)
 {
@@ -88,11 +94,218 @@ std::string PgUserStore::state() const
     return m_state;
 }
 
+void PgUserStore::setReady()
+{
+    std::lock_guard<std::mutex> lock(m_stateMutex);
+    m_state = "ready";
+}
+
+PgUserStore::Schema PgUserStore::verify(PgConn &c, std::vector<const Migration *> &missing, const char *&step,
+    std::string &error)
+{
+    const std::int64_t t = m_settings.statementTimeoutMs;
+    Result r;
+    missing.clear();
+    if (Exec::OK != c.exec("SELECT to_regclass('gateway_schema_migrations') IS NOT NULL", {}, t, r, error, false))
+    {
+        step = "schema check";
+        return Schema::FAILED;
+    }
+    std::map<int, std::string> applied;
+    if (0 == std::strcmp("t", PQgetvalue(r.get(), 0, 0)))
+    {
+        if (Exec::OK != c.exec("SELECT version, sha256 FROM gateway_schema_migrations ORDER BY version", {}, t, r, error,
+                false))
+        {
+            step = "schema read";
+            return Schema::FAILED;
+        }
+        for (int i = 0; i < PQntuples(r.get()); ++i)
+        {
+            applied[std::atoi(PQgetvalue(r.get(), i, 0))] = PQgetvalue(r.get(), i, 1);
+        }
+    }
+    else
+    {
+        error = "gateway_schema_migrations does not exist (oe-gateway applies it)";
+    }
+    std::string mismatch;
+    for (const auto &[version, sha] : applied)
+    {
+        const Migration *known = nullptr;
+        for (const Migration &m : m_migrations)
+        {
+            known = m.version == version ? &m : known;
+        }
+        if (nullptr == known)
+        {
+            mismatch = "version " + std::to_string(version) + " is recorded but unknown to this build";
+        }
+        else if (sha != known->sha256)
+        {
+            mismatch = "version " + std::to_string(version) + " (" + known->name + ") is recorded with sha256 " + sha +
+                ", this build carries " + known->sha256;
+        }
+    }
+    if (!mismatch.empty())
+    {
+        step = "schema mismatch";
+        error = mismatch;
+        if (!m_mismatch.exchange(true))
+        {
+            {
+                std::lock_guard<std::mutex> lock(m_stateMutex);
+                m_state = "schema mismatch: " + mismatch;
+            }
+            frontLog(FrontLevel::CRITICAL, "users store: schema mismatch: %s; every auth call answers 503 until the "
+                "database and the build agree", mismatch.c_str());
+        }
+        return Schema::MISMATCH;
+    }
+    for (const Migration &m : m_migrations)
+    {
+        if (0 == applied.count(m.version))
+        {
+            missing.push_back(&m);
+        }
+    }
+    if (missing.empty())
+    {
+        return Schema::READY;
+    }
+    step = "schema not applied";
+    if (!applied.empty())
+    {
+        error = "version " + std::to_string(missing.front()->version) + " (" + missing.front()->name + ") is not applied";
+    }
+    return Schema::MISSING;
+}
+
+// One try of the schema thread on its connection. A failure leaves the advisory lock and an open transaction to the
+// close of the connection.
+PgUserStore::Schema PgUserStore::apply(PgConn &c, const char *&step, std::string &error)
+{
+    std::vector<const Migration *> missing;
+    const Schema before = verify(c, missing, step, error);
+    if (Schema::MISSING != before)
+    {
+        return before;
+    }
+    const std::int64_t t = m_settings.statementTimeoutMs;
+    Result r;
+    if (Exec::OK != c.exec(std::string("SELECT pg_try_advisory_lock(") + MIGRATION_LOCK_KEY + ")", {}, t, r, error, false))
+    {
+        step = "schema lock";
+        return Schema::FAILED;
+    }
+    if (0 != std::strcmp("t", PQgetvalue(r.get(), 0, 0)))
+    {
+        step = "schema lock";
+        error = "another session is applying the schema";
+        return Schema::FAILED;
+    }
+    if (Exec::OK != c.exec("CREATE TABLE IF NOT EXISTS gateway_schema_migrations (version INT PRIMARY KEY, "
+                           "name TEXT NOT NULL, sha256 TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+                        {}, t, r, error, false))
+    {
+        step = "schema table";
+        return Schema::FAILED;
+    }
+    const Schema locked = verify(c, missing, step, error); // again: another gateway may have finished before the lock
+    if (Schema::MISSING != locked)
+    {
+        return locked;
+    }
+    for (const Migration *m : missing)
+    {
+        const std::string script = std::string("BEGIN;\n") + m->sql +
+            "\nINSERT INTO gateway_schema_migrations (version, name, sha256) VALUES (" + std::to_string(m->version) +
+            ", '" + m->name + "', '" + m->sha256 + "');\nCOMMIT;";
+        if (Exec::OK != c.exec(script, {}, m_settings.schemaTimeoutMs, r, error, true))
+        {
+            step = "migration failed";
+            return Schema::FAILED;
+        }
+        frontLog(FrontLevel::INFO, "users store: applied migration V%03d %s (sha256 %s)", m->version, m->name, m->sha256);
+    }
+    return Schema::READY;
+}
+
+void PgUserStore::runSchema()
+{
+    PgConn c;
+    c.cancelWith(&m_schemaStop);
+    std::string warned; // the step of the last WARN
+    while (!m_schemaStop.load(std::memory_order_acquire))
+    {
+        const char *step = "connect failed";
+        std::string error;
+        Schema s = Schema::FAILED;
+        m_connectAttempts.fetch_add(1, std::memory_order_relaxed);
+        // statement_timeout of the session: the migration's; the client's deadline bounds the connect and every other
+        // statement. The keepalives end the wait for a server that is gone.
+        if (c.connect(m_settings.url, m_settings.schemaTimeoutMs, error, {}, m_settings.statementTimeoutMs,
+                { { "keepalives", "1" }, { "keepalives_idle", "5" }, { "keepalives_interval", "2" },
+                    { "keepalives_count", "3" } }))
+        {
+            s = apply(c, step, error);
+        }
+        c.close();
+        if (m_schemaStop.load(std::memory_order_acquire) || Schema::MISMATCH == s)
+        {
+            return;
+        }
+        if (Schema::READY == s)
+        {
+            setReady();
+            m_schemaVerified.store(true, std::memory_order_release);
+            frontLog(FrontLevel::INFO, "users store: schema ready");
+            return;
+        }
+        m_failures.fetch_add(1, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lock(m_stateMutex);
+            m_state = std::string("schema not applied, retrying: ") + step + ": " + error;
+        }
+        if (warned != step)
+        {
+            warned = step;
+            frontLog(FrontLevel::WARN, "users store: schema not applied, retrying every %lld ms: %s: %s",
+                static_cast<long long>(m_settings.retryMs), step, error.c_str());
+        }
+        const std::int64_t until = nowNs() + m_settings.retryMs * 1'000'000;
+        while (nowNs() < until && !m_schemaStop.load(std::memory_order_acquire))
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::min<std::int64_t>(50, m_settings.retryMs)));
+        }
+    }
+}
+
+void PgUserStore::startSchema()
+{
+    if (m_settings.migrate && !m_schemaStarted.exchange(true))
+    {
+        m_schemaPool.trySubmit([this](int) { runSchema(); });
+        m_schemaPool.start();
+    }
+}
+
+bool PgUserStore::stopSchema(std::int64_t boundMs)
+{
+    m_schemaStop.store(true, std::memory_order_release);
+    return m_schemaPool.stop(boundMs);
+}
+
 PgConn *PgUserStore::ready(int worker)
 {
     if (m_mismatch.load(std::memory_order_acquire) || worker < 0 || worker >= static_cast<int>(m_conns.size()))
     {
         return nullptr;
+    }
+    if (m_settings.migrate && !schemaReady())
+    {
+        m_failures.fetch_add(1, std::memory_order_relaxed);
+        return nullptr; // the schema thread's work, never a call's
     }
     PgConn &c = *m_conns[static_cast<std::size_t>(worker)];
     if (!c.ok())
@@ -122,121 +335,22 @@ PgConn *PgUserStore::ready(int worker)
     {
         if (m_degraded.exchange(false, std::memory_order_acq_rel))
         {
-            std::lock_guard<std::mutex> lock(m_stateMutex);
-            m_state = "ready";
+            setReady();
         }
         return &c;
     }
-    const std::int64_t t = m_settings.statementTimeoutMs;
-    Result r;
+    std::vector<const Migration *> missing;
+    const char *step = "";
     std::string error;
-    auto fail = [&](const char *what) -> PgConn * {
-        note(what, error);
-        if (c.ok() && m_settings.migrate)
-        {
-            Result ignored;
-            std::string why;
-            c.exec("ROLLBACK", {}, t, ignored, why, true);
-            c.exec(std::string("SELECT pg_advisory_unlock(") + MIGRATION_LOCK_KEY + ")", {}, t, ignored, why, false);
-        }
+    const Schema s = verify(c, missing, step, error);
+    if (Schema::READY != s)
+    {
+        note(step, error);
         return nullptr;
-    };
-    if (m_settings.migrate)
-    {
-        if (Exec::OK != c.exec(std::string("SELECT pg_advisory_lock(") + MIGRATION_LOCK_KEY + ")", {}, t, r, error, false))
-        {
-            return fail("schema lock");
-        }
-        if (Exec::OK != c.exec("CREATE TABLE IF NOT EXISTS gateway_schema_migrations (version INT PRIMARY KEY, "
-                               "name TEXT NOT NULL, sha256 TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-                            {}, t, r, error, false))
-        {
-            return fail("schema table");
-        }
-    }
-    else
-    {
-        if (Exec::OK != c.exec("SELECT to_regclass('gateway_schema_migrations') IS NOT NULL", {}, t, r, error, false))
-        {
-            return fail("schema check");
-        }
-        if (0 != std::strcmp("t", PQgetvalue(r.get(), 0, 0)))
-        {
-            error = "gateway_schema_migrations does not exist (oe-gateway applies it)";
-            return fail("schema not applied");
-        }
-    }
-    if (Exec::OK != c.exec("SELECT version, sha256 FROM gateway_schema_migrations ORDER BY version", {}, t, r, error, false))
-    {
-        return fail("schema read");
-    }
-    std::map<int, std::string> applied;
-    for (int i = 0; i < PQntuples(r.get()); ++i)
-    {
-        applied[std::atoi(PQgetvalue(r.get(), i, 0))] = PQgetvalue(r.get(), i, 1);
-    }
-    std::string mismatch;
-    for (const auto &[version, sha] : applied)
-    {
-        const Migration *known = nullptr;
-        for (const Migration &m : m_migrations)
-        {
-            known = m.version == version ? &m : known;
-        }
-        if (nullptr == known)
-        {
-            mismatch = "version " + std::to_string(version) + " is recorded but unknown to this build";
-        }
-        else if (sha != known->sha256)
-        {
-            mismatch = "version " + std::to_string(version) + " (" + known->name + ") is recorded with sha256 " + sha +
-                ", this build carries " + known->sha256;
-        }
-    }
-    if (!mismatch.empty())
-    {
-        if (!m_mismatch.exchange(true))
-        {
-            {
-                std::lock_guard<std::mutex> lock(m_stateMutex);
-                m_state = "schema mismatch: " + mismatch;
-            }
-            frontLog(FrontLevel::CRITICAL, "users store: schema mismatch: %s; every auth call answers 503 until the "
-                "database and the build agree", mismatch.c_str());
-        }
-        error = mismatch;
-        fail("schema mismatch");
-        return nullptr;
-    }
-    for (const Migration &m : m_migrations)
-    {
-        if (applied.count(m.version))
-        {
-            continue;
-        }
-        if (!m_settings.migrate)
-        {
-            error = "version " + std::to_string(m.version) + " (" + m.name + ") is not applied";
-            return fail("schema not applied");
-        }
-        const std::string script = std::string("BEGIN;\n") + m.sql +
-            "\nINSERT INTO gateway_schema_migrations (version, name, sha256) VALUES (" + std::to_string(m.version) +
-            ", '" + m.name + "', '" + m.sha256 + "');\nCOMMIT;";
-        if (Exec::OK != c.exec(script, {}, t, r, error, true))
-        {
-            return fail("migration failed");
-        }
-        frontLog(FrontLevel::INFO, "users store: applied migration V%03d %s (sha256 %s)", m.version, m.name, m.sha256);
-    }
-    if (m_settings.migrate)
-    {
-        c.exec(std::string("SELECT pg_advisory_unlock(") + MIGRATION_LOCK_KEY + ")", {}, t, r, error, false);
     }
     m_schemaVerified.store(true, std::memory_order_release);
-    {
-        std::lock_guard<std::mutex> lock(m_stateMutex);
-        m_state = "ready";
-    }
+    m_degraded.store(false, std::memory_order_release);
+    setReady();
     return &c;
 }
 
