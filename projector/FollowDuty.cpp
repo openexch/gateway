@@ -13,12 +13,12 @@
 #include "cluster_tools/client/ClusterClient.h"
 #include "cluster_tools/client/aeron/AeronTransport.h"
 #include "cluster_tools/client/aeron/FatalErrors.h"
+#include "cluster_tools/runtime/JournalLine.h"
 #include "cluster_tools/runtime/LogRing.h"
 #include "cluster_tools/runtime/Supervisor.h"
 
 #include "gateway/common/CoreSession.h"
 #include "gateway/common/ExitCodes.h"
-#include "gateway/common/JournalLine.h"
 
 #include "EngineStatus.h"
 #include "EnginePoller.h"
@@ -30,6 +30,8 @@ namespace {
 namespace cl = cluster_tools::client;
 namespace at = cluster_tools::client::aeron_transport;
 namespace rt = cluster_tools::runtime;
+using cluster_tools::runtime::Priority;
+using cluster_tools::runtime::stderrLine;
 namespace aa = cluster_tools::archive::aeron_archive;
 
 using AeronClient = cl::ClusterClient<at::AeronTransport>;

@@ -2,11 +2,13 @@
 // name on a front log line) and anywhere else, where they are exactly as they always were.
 #include "CapturedStderr.h"
 #include "Check.h"
+#include "cluster_tools/runtime/JournalLine.h"
 #include "gateway/common/FrontLog.h"
-#include "gateway/common/JournalLine.h"
 #include "gateway/common/Version.h"
 
 using namespace openexchange::gateway;
+using cluster_tools::runtime::Priority;
+using cluster_tools::runtime::stderrLine;
 using gwtest::capturedStderr;
 
 TEST(journal_front_log)

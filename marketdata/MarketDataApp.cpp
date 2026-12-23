@@ -9,12 +9,12 @@
 
 #include "cluster_tools/client/ClusterClient.h"
 #include "cluster_tools/client/aeron/AeronTransport.h"
+#include "cluster_tools/runtime/JournalLine.h"
 #include "cluster_tools/runtime/LogRing.h"
 #include "cluster_tools/runtime/Supervisor.h"
 
 #include "gateway/common/Admin.h"
 #include "gateway/common/Environment.h"
-#include "gateway/common/JournalLine.h"
 #include "gateway/common/ProcessShell.h"
 
 #include "BookCore.h"
@@ -43,6 +43,8 @@ namespace {
 namespace cl = cluster_tools::client;
 namespace at = cluster_tools::client::aeron_transport;
 namespace rt = cluster_tools::runtime;
+using cluster_tools::runtime::Priority;
+using cluster_tools::runtime::stderrLine;
 
 using MeClient = cl::ClusterClient<at::AeronTransport>;
 

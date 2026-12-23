@@ -9,11 +9,11 @@
 #include "cluster_tools/adapters/sbe/JournalTradeCodec.h"
 #include "cluster_tools/archive/aeron/ChainFollower.h"
 #include "cluster_tools/client/aeron/FatalErrors.h"
+#include "cluster_tools/runtime/JournalLine.h"
 #include "cluster_tools/runtime/LogRing.h"
 #include "cluster_tools/runtime/Supervisor.h"
 
 #include "gateway/common/ExitCodes.h"
-#include "gateway/common/JournalLine.h"
 
 #include "JournalSources.h"
 
@@ -24,6 +24,8 @@ namespace {
 namespace aa = cluster_tools::archive::aeron_archive;
 namespace at = cluster_tools::client::aeron_transport;
 namespace rt = cluster_tools::runtime;
+using cluster_tools::runtime::Priority;
+using cluster_tools::runtime::stderrLine;
 using ar::Clock;
 using ar::TimePoint;
 

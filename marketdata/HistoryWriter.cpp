@@ -9,10 +9,14 @@
 #include <cstdlib>
 #include <string>
 
+#include "cluster_tools/runtime/JournalLine.h"
 #include "gateway/common/ExitCodes.h"
-#include "gateway/common/JournalLine.h"
 
 namespace openexchange { namespace gateway { namespace marketdata {
+
+using cluster_tools::runtime::Priority;
+using cluster_tools::runtime::journalStream;
+using cluster_tools::runtime::stderrLine;
 
 namespace {
 
