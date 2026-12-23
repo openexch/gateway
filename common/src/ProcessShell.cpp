@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <thread>
 
 #include <Aeron.h>
@@ -197,32 +198,49 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
             return view;
         });
     }
-    rt::HttpServer admin(
-        [&](const rt::HttpRequest &request) {
-            AdminView view = base;
-            view.nowNs = nowNs();
-            view.heartbeatAgeMs = (view.nowNs - lastBeatNs.load(std::memory_order_acquire)) / 1'000'000LL;
-            view.status = readStatus();
-            const bool connected = view.status.driverConnected;
-            view.driverReclaimed = driverReclaimed.load(std::memory_order_acquire);
-            view.conductorHeartbeatAgeMs = connected ? watch->ageMs() : -1;
-            view.logDropped = log.dropped();
-            if (front)
-            {
-                view.frontHealth = front->healthJson();
-                view.frontMetrics = front->metrics(metricPrefix(id.role));
-            }
-            return adminRoute(request, view);
-        },
-        id.adminBindKey);
+    const auto adminAnswer = [&](const rt::HttpRequest &request) {
+        AdminView view = base;
+        view.nowNs = nowNs();
+        view.heartbeatAgeMs = (view.nowNs - lastBeatNs.load(std::memory_order_acquire)) / 1'000'000LL;
+        view.status = readStatus();
+        const bool connected = view.status.driverConnected;
+        view.driverReclaimed = driverReclaimed.load(std::memory_order_acquire);
+        view.conductorHeartbeatAgeMs = connected ? watch->ageMs() : -1;
+        view.logDropped = log.dropped();
+        if (front)
+        {
+            view.frontHealth = front->healthJson();
+            view.frontMetrics = front->metrics(metricPrefix(id.role));
+        }
+        return adminRoute(request, view);
+    };
+    // GET only, except in a process that takes commands on its admin bind
+    const AdminCommand adminCommand = front ? front->adminCommand() : AdminCommand{};
+    std::unique_ptr<rt::HttpServer> readServer;
+    std::unique_ptr<AdminServer> commandServer;
+    if (adminCommand)
+    {
+        commandServer = std::make_unique<AdminServer>(
+            [&](const AdminRequest &request) {
+                std::optional<rt::HttpResponse> answered = adminCommand(request);
+                return answered ? std::move(*answered) : adminAnswer(rt::HttpRequest{ request.method, request.target });
+            },
+            id.adminBindKey);
+    }
+    else
+    {
+        readServer = std::make_unique<rt::HttpServer>(adminAnswer, id.adminBindKey);
+    }
+    const auto admin = [&](const auto &use) { return commandServer ? use(*commandServer) : use(*readServer); };
     std::string error;
-    if (!admin.bind("localhost" == c.adminBind.host ? "127.0.0.1" : c.adminBind.host, c.adminBind.port, error))
+    const std::string adminHost = "localhost" == c.adminBind.host ? "127.0.0.1" : c.adminBind.host;
+    if (!admin([&](auto &server) { return server.bind(adminHost, c.adminBind.port, error); }))
     {
         stderrLine(Priority::ERROR, "%s: %s: %s (exit 78)\n", id.processName, id.adminBindKey, error.c_str());
         finish(exit_code::CONFIG);
     }
     stderrLine(Priority::INFO, "%s: admin listening on %s:%u\n", id.processName, c.adminBind.host.c_str(),
-        static_cast<unsigned>(admin.boundPort()));
+        static_cast<unsigned>(admin([](auto &server) { return server.boundPort(); })));
     if (front && !front->bind(error))
     {
         stderrLine(Priority::ERROR, "%s: %s: %s (exit 78)\n", id.processName, id.frontBindKey, error.c_str());
@@ -237,7 +255,7 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
         pthread_setname_np(pthread_self(), name);
         try
         {
-            admin.run();
+            admin([](auto &server) { server.run(); });
         }
         catch (const std::exception &e)
         {
@@ -457,14 +475,15 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
         stderrLine(Priority::ERROR, "%s: stopped (exit %d)\n", id.processName, exit_code::SOFTWARE);
         finish(exit_code::SOFTWARE);
     }
-    admin.shutdown();
+    admin([](auto &server) { server.shutdown(); });
+    const auto adminFinished = [&] { return admin([](auto &server) { return server.finished(); }); };
     const std::int64_t boundNs = c.stopTimeoutMs * 1'000'000LL;
     const std::int64_t stopStart = nowNs();
-    while (!admin.finished() && nowNs() - stopStart < boundNs)
+    while (!adminFinished() && nowNs() - stopStart < boundNs)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    if (admin.finished())
+    if (adminFinished())
     {
         adminThread.join();
     }

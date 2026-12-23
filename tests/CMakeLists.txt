@@ -233,7 +233,8 @@ endforeach()
 
 # oe-stream T0: StreamCore over the model core (tests/unit/StreamRig.h) and the WebSocket edge on loopback. Built like
 # the stream: GW_NO_ORDER_ENTRY, no gw_order_entry.
-add_executable(gw_stream_tests unit/TestMain.cpp unit/StreamCoreTest.cpp unit/WsServerTest.cpp unit/EngineStatusTest.cpp)
+add_executable(gw_stream_tests unit/TestMain.cpp unit/StreamCoreTest.cpp unit/WsServerTest.cpp unit/EngineStatusTest.cpp
+    unit/MaintenanceTest.cpp)
 target_include_directories(gw_stream_tests PRIVATE unit)
 target_compile_definitions(gw_stream_tests PRIVATE GW_NO_ORDER_ENTRY)
 target_link_libraries(gw_stream_tests PRIVATE oe_stream_app gw_common)
@@ -1234,6 +1235,11 @@ if(GW_TEST_BUILDS)
             --bin-dir "${PROJECT_BINARY_DIR}/bin" --work "${CMAKE_CURRENT_BINARY_DIR}/process-work/gateway.public_bind_in_use"
             gateway.public_bind_in_use)
     set_tests_properties(process.gateway.public_bind_in_use PROPERTIES TIMEOUT 120 LABELS process)
+    add_test(NAME process.stream.maintenance_notice
+        COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/process/process_test.py"
+            --bin-dir "${PROJECT_BINARY_DIR}/bin" --work "${CMAKE_CURRENT_BINARY_DIR}/process-work/stream.maintenance_notice"
+            stream.maintenance_notice)
+    set_tests_properties(process.stream.maintenance_notice PROPERTIES TIMEOUT 120 LABELS process)
     # oe-marketdata: the same shell, both driver modes, and its public WebSocket with no credential
     foreach(case config_refused config_bad_values config_postgres embedded_start_stop external_start_stop external_without_driver
             external_driver_killed)

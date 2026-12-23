@@ -75,6 +75,10 @@
 //                            first term and after a restart of this process. The previous leader and term and
 //                            observedGapMs are known only when this process saw the change (below), else null. An engine
 //                            without the series: only what was detected across rounds
+//   cluster.maintenance      what the operator's updater says it is doing (Maintenance.h), never inferred from a node that is
+//                            away: nodeId = the node it works on now (null: the cluster, no node), sinceUs = when the
+//                            notice began, kept over renewals. Null without a notice or once its time is over. It hides
+//                            nothing: every other field is what it would be without it
 //   bridge.consumedJournalSeq   the core leader's core_feed_cursor (lastAppliedJournalSeq of the ME feed)
 //   bridge.meJournalSeq         the matching-engine leader's match_engine_next_journal_seq minus one (0 = unbound -> null)
 //   bridge.entriesBehind        meJournalSeq - consumedJournalSeq, sampled from two processes in one round, not at one
@@ -219,6 +223,14 @@ struct Election
     std::optional<std::int64_t> observedGapMs;      // end
 };
 
+// Planned work on a cluster, as the operator's updater named it.
+struct MaintenanceNotice
+{
+    std::optional<std::int64_t> nodeId; // null: the cluster is being updated, no node is away for it now
+    std::int64_t sinceUs = 0;           // epoch microseconds
+    bool operator==(const MaintenanceNotice &) const = default;
+};
+
 // One cluster's view, rebuilt from every complete round.
 class ClusterModel
 {
@@ -241,6 +253,10 @@ public:
     const std::optional<Election> &lastElection() const noexcept { return m_lastElection; }
     const NodeView *leader() const noexcept;
 
+    // The notice the frame shows from now on (nullopt: none). It touches nothing else of the view.
+    void setMaintenance(std::optional<MaintenanceNotice> notice) { m_maintenance = notice; }
+    const std::optional<MaintenanceNotice> &maintenance() const noexcept { return m_maintenance; }
+
     std::string json() const; // the cluster's block of the engine frame
 
 private:
@@ -260,6 +276,7 @@ private:
     std::vector<std::int64_t> m_divergedReplicas;
     std::optional<std::int64_t> m_comparedPosition;
     std::optional<Election> m_lastElection;
+    std::optional<MaintenanceNotice> m_maintenance;
     // election tracking across rounds
     std::optional<std::int64_t> m_knownLeader;
     std::optional<std::int64_t> m_knownTerm;

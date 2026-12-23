@@ -11,6 +11,7 @@
 #include "cluster_tools/runtime/IdleStrategy.h"
 
 #include "gateway/common/Admin.h"
+#include "gateway/common/AdminServer.h"
 #include "gateway/common/Readiness.h"
 #include "gateway/common/Settings.h"
 #include "gateway/common/Status.h"
@@ -105,6 +106,9 @@ public:
     // listener's I/O threads at request time (it reads the status board, the driver flag and accepting(), all
     // thread-safe). A front with no public listener ignores it.
     virtual void setEdgeView(std::function<AdminView()>) {}
+    // The commands this process takes on its admin bind, asked for once before bind() and called on the admin thread from
+    // the admin bind until the process ends. Empty (every process but oe-stream): the admin endpoints are GET only.
+    virtual AdminCommand adminCommand() { return {}; }
 };
 
 // Test builds only (never set by the production binaries).

@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pg_settings  # noqa: E402
 
 SECRET = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+NOTICE = b'{"nodeId":1,"ttlSeconds":90}'
 API_KEY = "test-process-key-0001"  # an obviously fake fixture key, written to the work dir per run
 GATEWAY_REQUIRED = ["GATEWAY_DRIVER_MODE", "GATEWAY_CORE_INGRESS", "GATEWAY_CORE_INGRESS_CHANNEL",
                     "GATEWAY_CORE_RESPONSE_CHANNEL", "CORE_AUTH_CREDENTIAL", "GATEWAY_INSTANCE_ID", "GATEWAY_HTTP_BIND",
@@ -154,8 +155,8 @@ def wait_exit(proc, timeout):
         return None
 
 
-def http(port, path, method="GET", headers=None):
-    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method, headers=headers or {})
+def http(port, path, method="GET", headers=None, data=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method, headers=headers or {}, data=data)
     try:
         with urllib.request.urlopen(req, timeout=3) as resp:
             return resp.status, resp.read().decode()
@@ -266,6 +267,9 @@ def expect_serving(ctx, role, proc, env, mode):
     check(status == 400, f"public /ready/edge with a query {status}")
     status, _ = http(public_port, "/ready")
     check(status == 404, f"public /ready (admin only) {status}")
+    # no node is configured here: neither process takes a maintenance notice
+    status, _ = http(port, "/maintenance/core", "PUT", {"Content-Type": "application/json"}, NOTICE)
+    check(status == 404, f"PUT /maintenance/core {status}")
     names = thread_names(proc.pid)
     expected = [f"{prefix}-duty", f"{prefix}-admin"]
     if role == "gateway":
@@ -540,6 +544,36 @@ def case_embedded_same_instance_refused(ctx, role):
     shutil.rmtree(parent, ignore_errors=True)
 
 
+def case_maintenance_notice(ctx):
+    """oe-stream takes a maintenance notice on the admin bind, logs it, and does not serve the path on the public one."""
+    parent = tmpfs_parent(ctx, "notice")
+    env = ctx.env("stream", "embedded", instance=22, driver_dir=parent,
+                  extra={"STREAM_CORE_NODE_ENDPOINTS": "0@127.0.0.1:1,1@127.0.0.1:1"})
+    proc = ctx.start([ctx.binary("oe-stream")], env, "maintenance-notice.log")
+    port = admin_port(env)
+    wait_healthy(proc, port, "oe-stream")
+    public_port = int(env["STREAM_WS_BIND"].rsplit(":", 1)[1])
+    kind = {"Content-Type": "application/json"}
+    for method, data in (("PUT", None), ("PUT", NOTICE), ("DELETE", None)):
+        try:
+            status, body = http(public_port, "/maintenance/core", method, kind, data)
+        except (urllib.error.URLError, ConnectionError) as e:
+            status, body = "closed", str(e)
+        # the public listener reads no request body: a request that has one is closed unanswered
+        check(status == ("closed" if data else 404), f"public {method} /maintenance/core {data}: {status} {body}")
+    check("maintenance:" not in text_of(proc), "a request on the public bind reached the notices")
+    for target, method, data, want in (("core", "PUT", NOTICE, 204), ("core", "PUT", b"{}", 400),
+                                       ("matchingEngine", "PUT", NOTICE, 404), ("core", "GET", None, 405),
+                                       ("core", "DELETE", None, 204)):
+        status, body = http(port, f"/maintenance/{target}", method, kind, data)
+        check(status == want, f"{method} /maintenance/{target} {data}: {status} {body}, expected {want}")
+    lines = [line for line in text_of(proc).splitlines() if " maintenance: " in line]
+    check(len(lines) == 5, f"5 calls, log lines {lines}")
+    check(http(port, "/health")[0] == 200, "/health after the notices")
+    stop_clean(proc, "oe-stream")
+    shutil.rmtree(parent, ignore_errors=True)
+
+
 def case_admin_bind_in_use(ctx, role):
     parent = tmpfs_parent(ctx, f"bind-{role}")
     blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -671,6 +705,7 @@ for _role in ("gateway", "stream"):
                        ("admin_bind_in_use", case_admin_bind_in_use), ("duty_stall", case_duty_stall),
                        ("config_auth_files", case_config_auth_files)):
         CASES[f"{_role}.{_name}"] = (lambda fn, role: (lambda ctx: fn(ctx, role)))(_fn, _role)
+CASES["stream.maintenance_notice"] = case_maintenance_notice
 CASES["gateway.public_bind_in_use"] = lambda ctx: case_public_bind_in_use(ctx, "gateway")
 
 

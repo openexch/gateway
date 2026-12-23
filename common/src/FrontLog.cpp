@@ -55,7 +55,7 @@ void setFrontLogProcess(const char *processName)
 
 void frontLog(FrontLevel level, const char *format, ...)
 {
-    char text[512];
+    char text[8192]; // an escaped admin request body fits
     va_list args;
     va_start(args, format);
     std::vsnprintf(text, sizeof(text), format, args);
