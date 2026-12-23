@@ -347,12 +347,8 @@ EnginePoller::~EnginePoller()
 void EnginePoller::start()
 {
     // the frame before any poll: every configured node with null values, so a connection gets an engine frame at once
-    if (auto first = m_gate.offer(engine::engineFrame(m_core, m_me), steadyMs()))
-    {
-        m_stats.lastFrameBytes.store(static_cast<std::int64_t>(first->size()), std::memory_order_relaxed);
-        m_stats.frames.fetch_add(1, std::memory_order_relaxed);
-        hand(EngineOut{ EngineOut::Kind::STATUS, std::make_shared<const std::string>(std::move(*first)) });
-    }
+    applyNotices(steadyMs()); // the admin bind serves before this
+    offerFrame(steadyMs());
     if (m_settings.coreNodes.empty() && m_settings.meNodes.empty())
     {
         return; // nothing to poll: the first frame (all null) stays the only one
@@ -393,7 +389,7 @@ void EnginePoller::run()
         const auto nextRound = started + std::chrono::milliseconds(m_settings.pollMs);
         for (;;)
         {
-            // wake for the next round, or earlier when the rate cap lets a held frame out
+            // wake for the next round, or earlier when the rate cap lets a held frame out or a notice comes, goes or ends
             auto wakeAt = nextRound;
             if (const std::optional<std::int64_t> due = m_gate.heldDueMs())
             {
@@ -401,7 +397,12 @@ void EnginePoller::run()
             }
             {
                 std::unique_lock<std::mutex> lock(m_mutex);
-                if (m_cv.wait_until(lock, wakeAt, [this] { return m_stop; }))
+                for (const std::optional<HeldNotice> &n : m_notices)
+                {
+                    wakeAt = n ? std::min(wakeAt, Clock::time_point(std::chrono::milliseconds(n->untilMs))) : wakeAt;
+                }
+                m_cv.wait_until(lock, wakeAt, [this] { return m_stop || m_noticesTouched; });
+                if (m_stop)
                 {
                     return;
                 }
@@ -410,8 +411,76 @@ void EnginePoller::run()
             {
                 break;
             }
+            if (applyNotices(steadyMs()))
+            {
+                offerFrame(steadyMs());
+            }
             releaseHeld(steadyMs());
         }
+    }
+}
+
+bool EnginePoller::hasNode(engine::Flavor flavor, std::int64_t memberId) const noexcept
+{
+    const std::vector<engine::NodeEndpointSpec> &nodes = nodesOf(flavor);
+    return std::any_of(nodes.begin(), nodes.end(),
+        [memberId](const engine::NodeEndpointSpec &n) { return n.memberId == memberId; });
+}
+
+void EnginePoller::setNotice(engine::Flavor flavor, std::optional<std::int64_t> nodeId, std::int64_t ttlSeconds)
+{
+    setNotice(flavor, nodeId, ttlSeconds, wallUs(), steadyMs());
+}
+
+void EnginePoller::setNotice(engine::Flavor flavor, std::optional<std::int64_t> nodeId, std::int64_t ttlSeconds,
+    std::int64_t nowWallUs, std::int64_t nowSteadyMs)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        std::optional<HeldNotice> &held = m_notices[static_cast<std::size_t>(flavor)];
+        const bool renewed = held && nowSteadyMs < held->untilMs;
+        held = HeldNotice{ { nodeId, renewed ? held->notice.sinceUs : nowWallUs }, nowSteadyMs + ttlSeconds * 1000 };
+        m_noticesTouched = true;
+    }
+    m_cv.notify_all();
+}
+
+void EnginePoller::clearNotice(engine::Flavor flavor)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_notices[static_cast<std::size_t>(flavor)].reset();
+        m_noticesTouched = true;
+    }
+    m_cv.notify_all();
+}
+
+bool EnginePoller::applyNotices(std::int64_t nowSteadyMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_noticesTouched = false;
+    bool changed = false;
+    for (engine::ClusterModel *model : { &m_core, &m_me })
+    {
+        std::optional<HeldNotice> &held = m_notices[static_cast<std::size_t>(model->flavor())];
+        if (held && nowSteadyMs >= held->untilMs)
+        {
+            held.reset();
+        }
+        const auto now = held ? std::optional<engine::MaintenanceNotice>(held->notice) : std::nullopt;
+        changed = changed || now != model->maintenance();
+        model->setMaintenance(now);
+    }
+    return changed;
+}
+
+void EnginePoller::offerFrame(std::int64_t nowSteadyMs)
+{
+    if (auto frame = m_gate.offer(engine::engineFrame(m_core, m_me), nowSteadyMs))
+    {
+        m_stats.lastFrameBytes.store(static_cast<std::int64_t>(frame->size()), std::memory_order_relaxed);
+        m_stats.frames.fetch_add(1, std::memory_order_relaxed);
+        hand(EngineOut{ EngineOut::Kind::STATUS, std::make_shared<const std::string>(std::move(*frame)) });
     }
 }
 
@@ -486,12 +555,8 @@ void EnginePoller::roundOnce(std::int64_t nowWallUs, std::int64_t nowSteadyMs)
     }
     logReasons();
     const std::uint64_t unchangedBefore = m_gate.suppressedUnchanged();
-    if (auto frame = m_gate.offer(engine::engineFrame(m_core, m_me), nowSteadyMs))
-    {
-        m_stats.lastFrameBytes.store(static_cast<std::int64_t>(frame->size()), std::memory_order_relaxed);
-        m_stats.frames.fetch_add(1, std::memory_order_relaxed);
-        hand(EngineOut{ EngineOut::Kind::STATUS, std::make_shared<const std::string>(std::move(*frame)) });
-    }
+    applyNotices(nowSteadyMs);
+    offerFrame(nowSteadyMs);
     m_stats.unchanged.fetch_add(m_gate.suppressedUnchanged() - unchangedBefore, std::memory_order_relaxed);
     flush();
 }

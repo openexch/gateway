@@ -1,12 +1,14 @@
 #ifndef GATEWAY_STREAM_ENGINE_POLLER_H
 #define GATEWAY_STREAM_ENGINE_POLLER_H
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -28,6 +30,10 @@
 // if the lookup has not finished ("name lookup ... still running"). A lookup thread owns only its own result, never
 // the poller, so an abandoned lookup outlives nothing it uses; at most one lookup per node runs at a time. The address
 // is kept and looked up again after a request to that node gets no answer (the node may have moved).
+//
+// Maintenance notices. The admin thread leaves a notice under the mutex and wakes st-engine; only st-engine touches the
+// models and the FrameGate. It wakes for a new notice, for a withdrawn one and at the end of a notice's time, so each of
+// them reaches a frame without waiting for the next round (at most for the round that is running, and the rate cap).
 //
 // Failure reasons. A frame carries a node's failure only as a code (engine::node_error); the text behind it names hosts
 // and addresses and goes to the process log, one line when a node's reason changes (and one when it recovers).
@@ -111,7 +117,29 @@ public:
     // the frames (epoch microseconds); nowSteadyMs: the rate cap's clock.
     void roundOnce(std::int64_t nowWallUs, std::int64_t nowSteadyMs);
 
+    // The maintenance notice of a cluster (Maintenance.h), from any thread. It ends ttlSeconds from now unless it is set
+    // again; setting it again replaces the node and keeps the first one's time while it has not ended.
+    bool configured(engine::Flavor flavor) const noexcept { return !nodesOf(flavor).empty(); }
+    bool hasNode(engine::Flavor flavor, std::int64_t memberId) const noexcept;
+    void setNotice(engine::Flavor flavor, std::optional<std::int64_t> nodeId, std::int64_t ttlSeconds);
+    void setNotice(engine::Flavor flavor, std::optional<std::int64_t> nodeId, std::int64_t ttlSeconds,
+        std::int64_t nowWallUs, std::int64_t nowSteadyMs); // the tests' clock
+    void clearNotice(engine::Flavor flavor);
+
 private:
+    struct HeldNotice
+    {
+        engine::MaintenanceNotice notice;
+        std::int64_t untilMs = 0; // steady clock
+    };
+
+    const std::vector<engine::NodeEndpointSpec> &nodesOf(engine::Flavor flavor) const noexcept
+    {
+        return engine::Flavor::CORE == flavor ? m_settings.coreNodes : m_settings.meNodes;
+    }
+    // st-engine: drops the notices whose time is over and gives the models the present ones; true when one changed.
+    bool applyNotices(std::int64_t nowSteadyMs);
+    void offerFrame(std::int64_t nowSteadyMs);
     void run();
     void hand(EngineOut out);
     void flush();
@@ -130,6 +158,8 @@ private:
     std::mutex m_mutex;
     std::condition_variable m_cv;
     bool m_stop = false;
+    std::array<std::optional<HeldNotice>, 2> m_notices; // by engine::Flavor, under m_mutex
+    bool m_noticesTouched = false;                      // under m_mutex: st-engine has not looked since the last call
     std::thread m_thread;
 };
 

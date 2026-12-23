@@ -452,6 +452,7 @@ TEST(engine_null_fields)
         CHECK(false == b.at("configured").as_bool());
         CHECK(b.at("term").is_null() && b.at("leaderId").is_null() && b.at("lastElection").is_null());
         CHECK(b.at("nodes").as_array().empty());
+        CHECK(b.at("maintenance").is_null());
         CHECK(b.at("snapshot").at("position").is_null() && b.at("snapshot").at("agreement").is_null());
     }
     CHECK(f.at("bridge").at("consumedJournalSeq").is_null() && f.at("bridge").at("entriesBehind").is_null());

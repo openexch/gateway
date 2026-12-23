@@ -23,6 +23,7 @@
 //   /ready/session   oe-gateway: connected and registered; oe-marketdata: me_session.
 //   /ready/book      oe-marketdata only: me_session, book_fresh, clients_served.
 //   /metrics         Prometheus text, prefix gateway_, stream_, projector_ or md_.
+// oe-stream also takes the maintenance notices of its operator there (stream/Maintenance.h), answered before this route.
 // oe-projector: /ready also names the copy's part ("role":"writer" or "standby"); /health carries the projector block
 // its writer thread renders (FrontWork::healthJson) and no gateway or stream block.
 // Pure: route() renders from an AdminView the admin thread assembles at request time, so the tests need no process.

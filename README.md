@@ -122,7 +122,8 @@ driver timeout so the service manager retries it. Order the unit after `aeronmd`
 
 Admin endpoints are served on the admin bind only, from the moment the process binds: `/health`, `/ready`
 (503 lists the failing conditions by name, `driver_connected` first), `/ready/session` (oe-gateway) and
-`/metrics` (Prometheus). Exact paths, `GET` only, no query string (405, 404, 400).
+`/metrics` (Prometheus). Exact paths, `GET` only, no query string (405, 404, 400). `oe-stream` also takes `PUT` and
+`DELETE` on `/maintenance/core` and `/maintenance/matchingEngine`, from loopback only (see Engine status).
 
 `/ready` conditions, each failing one listed by name: `driver_connected`, `storage_space`,
 `session_connected`, `session_registered`, `config_loaded`, `gate_open`, `keepalive_fresh`, `timeout_streak`,
@@ -383,6 +384,12 @@ are always three semicolons and at least one known part. `type` and `zone` take 
 not list stops the process at boot (exit 78); a listed node without an entry has `machine` null. The values are
 configured, not measured. **Setting them makes them public**: the `engine` frame goes to anonymous connections too, so
 anyone who can open the stream can read them. Addresses and host names are never part of the frame.
+
+During an update of a cluster, whoever runs it can say so on every instance's admin bind, so that viewers can tell planned
+work from a failure: `PUT /maintenance/core` (or `/maintenance/matchingEngine`) with `{"nodeId":1,"ttlSeconds":90}`,
+`nodeId` null while no node is away for it, sent again before the time is over, and `DELETE` at the end. The frame then
+carries `"maintenance":{"nodeId":1,"sinceUs":...}` in that cluster's block, else `"maintenance":null`. It hides nothing
+else. Answers and bounds: `docs/api.md`, section 8.
 
 New settings with defaults: `STREAM_REQUEST_TIMEOUT_MS` 5000, `STREAM_WS_MAX_MESSAGE_BYTES` 65536,
 `STREAM_PG_QUEUE` 64, `STREAM_PG_STATEMENT_TIMEOUT_MS` 2000, `STREAM_PG_RETRY_MS` 1000,

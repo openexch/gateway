@@ -151,6 +151,7 @@ set(GW_WARNINGS -Wall -Wextra -Wpedantic -Werror)
 # executable lists cluster_tools::runtime_embedded_driver, first).
 add_library(gw_common STATIC
     common/src/Admin.cpp
+    common/src/AdminServer.cpp
     common/src/Api.cpp
     common/src/AuthMaterial.cpp
     common/src/Authenticator.cpp
@@ -202,7 +203,8 @@ target_include_directories(oe_gateway_app PUBLIC gateway)
 target_link_libraries(oe_gateway_app PUBLIC gw_order_entry gw_common)
 target_compile_options(oe_gateway_app PRIVATE ${GW_WARNINGS})
 
-set(GW_STREAM_SOURCES stream/StreamCore.cpp stream/WsServer.cpp stream/EngineStatus.cpp stream/EnginePoller.cpp)
+set(GW_STREAM_SOURCES stream/StreamCore.cpp stream/WsServer.cpp stream/EngineStatus.cpp stream/EnginePoller.cpp
+    stream/Maintenance.cpp)
 add_library(oe_stream_app STATIC stream/StreamApp.cpp ${GW_STREAM_SOURCES})
 target_include_directories(oe_stream_app PUBLIC stream)
 target_link_libraries(oe_stream_app PUBLIC gw_common)

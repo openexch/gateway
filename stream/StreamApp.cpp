@@ -16,11 +16,13 @@
 #include "gateway/common/Authenticator.h"
 #include "gateway/common/CoreSession.h"
 #include "gateway/common/Environment.h"
+#include "gateway/common/FrontLog.h"
 #include "gateway/common/PgUserStore.h"
 #include "gateway/common/Settings.h"
 #include "gateway/common/WorkPool.h"
 
 #include "EnginePoller.h"
+#include "Maintenance.h"
 #include "StreamCore.h"
 #include "WsServer.h"
 
@@ -30,7 +32,8 @@
 // what it knows comes from the core over that session, and the engine status feed from each node's own endpoint over
 // HTTP (EnginePoller; never a disk). Threads: main (the supervisor), st-duty (the session, StreamCore: every window, gap,
 // cache and queue), st-io-<n> (the WebSocket sockets, authentication, client frames), st-wake (posts the duty thread's
-// writes to the sockets' strands), st-pg-auth-<n> (demo token lookups), st-engine (the node polls), st-admin. Exit codes:
+// writes to the sockets' strands), st-pg-auth-<n> (demo token lookups), st-engine (the node polls), st-admin
+// (which also takes the maintenance notices, Maintenance.h, and leaves them for st-engine). Exit codes:
 // ExitCodes.h. This binary cannot encode an order or a money command (GW_NO_ORDER_ENTRY, tests/link).
 
 namespace openexchange { namespace gateway {
@@ -300,6 +303,11 @@ public:
         });
     }
 
+    AdminCommand adminCommand() override
+    {
+        return [this](const AdminRequest &request) { return st::maintenanceCommand(request, *m_poller); };
+    }
+
     void fillStatus(Status &status) const override { status.proxyUse = m_server->proxyUse(); }
 
     std::string healthJson() const override
@@ -477,6 +485,7 @@ int streamMain(const ProcessHooks &hooks)
     inputs.records = &parsed.records;
     inputs.streamBounds.readyStaleMs = s.readyStaleMs;
     inputs.hooks = hooks;
+    setFrontLogProcess("oe-stream");
     // live until the process exits (runProcess does not return)
     st::CommandRing commands(static_cast<std::size_t>(s.common.commandRing));
     st::StreamStats stats;

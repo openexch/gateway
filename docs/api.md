@@ -16,7 +16,8 @@ client's address on every request and WebSocket upgrade. The source of a request
 header that is not itself a trusted proxy; a header from a peer outside the list is never read.
 
 Both processes also serve `/health`, `/ready` and `/metrics` on their admin bind (`GATEWAY_ADMIN_BIND`,
-`STREAM_ADMIN_BIND`). These are operator endpoints and are never served on the public bind.
+`STREAM_ADMIN_BIND`), and `oe-stream` takes maintenance notices there (section 8). These are operator endpoints and are
+never served on the public bind.
 
 Every size, rate, bound and timeout named below is a setting with a default. A deployment can change it, and `/health`
 on the admin bind lists every setting in force with its source. The values in this document are the defaults.
@@ -818,7 +819,7 @@ alone sends no snapshot; fills flow from the next event.
 `engine` frame fields: `core` and `matchingEngine` each hold `{configured, term, leaderId, nodes:[{id, machine, role, live,
 recovery, term, commitPosition, appliedPosition, behindBytes, entriesBehind, snapshot:{position, atUs, stateHash,
 agreement, kind}, version, buildCommit, error}], lastElection, snapshot:{position, atUs, agreement, comparedPosition,
-divergedNodes, divergedReplicas}}`
+divergedNodes, divergedReplicas}, maintenance}`
 (`lastElection` is null or `{atUs, previousLeaderId, leaderId, previousTerm, term, durationMs, observedGapMs}`);
 `bridge` is `{consumedJournalSeq, meJournalSeq, entriesBehind}`; `stream` is `{version, buildCommit}`, the build of
 the oe-stream instance that sent the frame (the values its `--version` prints). Fields with no source are `null`.
@@ -839,6 +840,12 @@ the stream can read them. A node's address and host name are never part of the f
 `lastElection` is the election that made the present leader leader. `atUs`, `term` and `leaderId` come from that leader,
 so they are there for a cluster in its first term and after a restart of oe-stream; `previousLeaderId`, `previousTerm`
 and `observedGapMs` are `null` unless this oe-stream saw the change.
+
+`maintenance` is always there: `null`, or `{"nodeId":1,"sinceUs":1798024608962017}` while the operator says that this
+cluster is being updated (section 8). `nodeId` is the node being worked on, `null` when none is away for the update at the
+moment; `sinceUs` is when the notice began. It is what the operator said, never a guess from a node that is away, and it
+changes no other field: roles, positions, elections and errors are reported as without it. It returns to `null` when the
+operator withdraws it or stops renewing it.
 
 `snapshot.agreement` is `matched` or `diverged` for the state at `snapshot.comparedPosition`, and `null` when fewer than
 two hashes could be compared. A core in shadow mode writes stub snapshots (`kind` `stub`, no `stateHash`); there the images
@@ -1057,7 +1064,8 @@ funding deposit takes a slot of the user's request cap for the window.
 
 ## 8. Operator endpoints
 
-Served on the admin bind only, from the moment the process binds. Exact paths, `GET` only, no query string (other
+Served on the admin bind only, from the moment the process binds. Exact paths, `GET` only (`/maintenance` of `oe-stream`
+excepted), no query string (other
 methods 405, other paths, a sub-path or a trailing slash included, 404, a query string, even an empty `?`, 400; plain
 text).
 
@@ -1102,6 +1110,31 @@ tokens it has not cached and `/ready/edge`.
   to keep cancels and balance reads reachable while the gate is closed.
 - `oe-stream`: `driver_connected`, `session_registered`, `event_gap` (no unresolved gap), `head_probe_fresh`
   (`STREAM_READY_STALE_MS` 15000), `ws_listener`. A closed gate does not affect it.
+
+### /maintenance/core, /maintenance/matchingEngine (`oe-stream`)
+
+Tells the viewers of the `engine` frame that a cluster is being updated. Whoever runs the update sends it; `oe-stream`
+never infers it.
+
+- `PUT` with `Content-Type: application/json` (no parameter) and `{"nodeId":1,"ttlSeconds":90}`: 204. `nodeId` is a member
+  id of that cluster's node list (`STREAM_CORE_NODE_ENDPOINTS`, `STREAM_ME_NODE_ENDPOINTS`), or `null` when no node is away
+  for the update at the moment. `ttlSeconds` is an integer from 1 to 900. Both keys are required, each once, and no other
+  key is taken. A second `PUT` replaces the first; `sinceUs` in the frame stays the first one's until the notice ends.
+- `DELETE`, no body: 204, also when there is no notice.
+
+The notice ends `ttlSeconds` after the last `PUT` unless it is sent again. It is kept in memory: after a restart of
+`oe-stream` the next `PUT` brings it back. Every instance has its own, so send it to each. A new notice, its end and its
+withdrawal each let an `engine` frame out, under the frame's rate cap.
+
+| Status | When |
+|---|---|
+| 400 | a query string, another Content-Type, a body that is not exactly the two keys, a value out of range, an unknown node, a `DELETE` with a body |
+| 403 | the request does not come from a loopback address |
+| 404 | another path under `/maintenance`, or a cluster with no node list |
+| 405 | a method other than `PUT` and `DELETE` |
+| 413 | a body over 1024 bytes |
+
+Every call under `/maintenance`, taken or refused, is one line of the process log with its answer.
 
 ### /ready/edge (public listener)
 

@@ -38,8 +38,8 @@ Open to users:
 - `oe-marketdata` serves public market data on `MD_PUBLIC_BIND`, in plaintext and with no credential. Put a TLS
   terminator in front of it.
 
-Kept private: every `<P>_ADMIN_BIND` (`/health`, `/ready`, `/metrics`, no credential; for monitoring), and
-PostgreSQL.
+Kept private: every `<P>_ADMIN_BIND` (`/health`, `/ready`, `/metrics`, no credential; for monitoring; on
+`oe-stream` also the maintenance notices of `/maintenance`, taken from loopback only), and PostgreSQL.
 
 What each process must reach (port offsets: [matching engine](https://github.com/openexch/match/blob/main/deploy/README.md#network-and-trust),
 [core](https://github.com/openexch/core/blob/main/deploy/README.md#ports)). The members send UDP back to the response and replay addresses the process

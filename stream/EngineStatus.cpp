@@ -767,7 +767,11 @@ std::string ClusterModel::json() const
     }
     out += ",\"snapshot\":{\"position\":" + num(m_snapshot.position) + ",\"atUs\":" + num(m_snapshot.atUs) +
         ",\"agreement\":" + str(m_snapshot.agreement) + ",\"comparedPosition\":" + num(m_comparedPosition) +
-        ",\"divergedNodes\":" + ids(m_diverged) + ",\"divergedReplicas\":" + ids(m_divergedReplicas) + "}}";
+        ",\"divergedNodes\":" + ids(m_diverged) + ",\"divergedReplicas\":" + ids(m_divergedReplicas) + "},\"maintenance\":" +
+        (m_maintenance ? "{\"nodeId\":" + num(m_maintenance->nodeId) + ",\"sinceUs\":" +
+                             std::to_string(m_maintenance->sinceUs) + "}"
+                       : std::string("null")) +
+        "}";
     return out;
 }
 

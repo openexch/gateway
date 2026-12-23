@@ -460,3 +460,21 @@ TEST(edge_get_only_no_query_no_projector)
     // the admin listener does not serve the edge path
     CHECK(404 == get(g, "/ready/edge").status);
 }
+
+// No role's own admin route takes a write: the maintenance notices of oe-stream are answered before it (Maintenance.h),
+// and in every other process their path does not exist.
+TEST(admin_routes_take_no_maintenance_notice)
+{
+    for (const Role role : { Role::GATEWAY, Role::STREAM, Role::MARKETDATA, Role::PROJECTOR })
+    {
+        const AdminView v = view(role, nullptr);
+        for (const char *method : { "GET", "PUT", "DELETE" })
+        {
+            CHECK_MSG(404 == get(v, "/maintenance/core", method).status, method);
+        }
+        for (const char *path : { "/health", "/ready", "/metrics" })
+        {
+            CHECK_MSG(405 == get(v, path, "PUT").status && 405 == get(v, path, "DELETE").status, path);
+        }
+    }
+}
