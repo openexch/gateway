@@ -3,7 +3,7 @@
 import os
 import tempfile
 
-SECRET = "s3cret"  # in every refused value: none of it may be printed
+MARKER = "s3cret"  # made up: in every refused value and every password file, and never to be printed
 
 # every variable libpq 16 reads, from its source (fe-connect.c, fe-misc.c), HOME aside
 VARIABLES = """PGSERVICE PGUSER PGPASSWORD PGPASSFILE PGCHANNELBINDING PGCONNECT_TIMEOUT PGDATABASE PGHOST PGHOSTADDR
@@ -36,11 +36,11 @@ def accepted_queries(authority, passfile):
 
 
 def refused_urls(user_in_url):
-    head = f"gw:{SECRET}@" if user_in_url else ""
-    urls = [f"postgresql://{head}{tail}" for tail in REFUSED] + [f"mysql://{head}db/gw", f"host=db password={SECRET}"]
+    head = f"gw:{MARKER}@" if user_in_url else ""
+    urls = [f"postgresql://{head}{tail}" for tail in REFUSED] + [f"mysql://{head}db/gw", f"host=db password={MARKER}"]
     if user_in_url:
-        urls += ["postgresql://db/gw", f"postgresql://:{SECRET}@db/gw", f"postgresql://gw:{SECRET}/gw",
-                 f"postgresql://gw:{SECRET}%zz@db/gw", f"postgresql://gw:s3@{SECRET}@db/gw"]
+        urls += ["postgresql://db/gw", f"postgresql://:{MARKER}@db/gw", f"postgresql://gw:{MARKER}/gw",
+                 f"postgresql://gw:{MARKER}%zz@db/gw", f"postgresql://gw:s3@{MARKER}@db/gw"]
     return urls
 
 
@@ -52,16 +52,16 @@ def refused_starts(run, url_names, user_in_url, refused_settings=()):
         if code != 78 or f"refusing to start: {len(names)} configuration problem" not in out:
             return f"{what}: exit {code}, expected 78 and {len(names)} problem(s):\n{out}"
         missing = [n for n in names if not any(n + " " in line or n + ": " in line for line in out.splitlines())]
-        if missing or SECRET in out:
+        if missing or MARKER in out:
             return f"{what}: not named {missing}, or the value is printed:\n{out}"
         return None
     urls = refused_urls(user_in_url)
-    unreadable = tempfile.NamedTemporaryFile(prefix=f"{SECRET}-", suffix=".pem")
+    unreadable = tempfile.NamedTemporaryFile(prefix=f"{MARKER}-", suffix=".pem")
     os.chmod(unreadable.name, 0)
     if os.geteuid() != 0:  # root reads it all the same
         urls.append(f"postgresql://{'gw@' if user_in_url else ''}db/gw?sslmode=verify-ca&sslrootcert={unreadable.name}")
     starts = [({n: u}, [n], f"{n}={u}") for n in url_names for u in urls]
-    starts += [({v: SECRET}, [v], v) for v in ("PGHOSTADDR", "PGSERVICE")] + [({"PGOPTIONS": ""}, ["PGOPTIONS"], "empty")]
-    starts += [({v: SECRET for v in VARIABLES}, VARIABLES, "every libpq variable")]
+    starts += [({v: MARKER}, [v], v) for v in ("PGHOSTADDR", "PGSERVICE")] + [({"PGOPTIONS": ""}, ["PGOPTIONS"], "empty")]
+    starts += [({v: MARKER for v in VARIABLES}, VARIABLES, "every libpq variable")]
     starts += [({n: v}, [n], f"{n}={v}") for n, v in refused_settings]
     return next((w for w in (wrong(*s) for s in starts) if w), None)

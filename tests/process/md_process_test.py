@@ -354,7 +354,7 @@ def case_config_postgres(ctx):
     check(wrong is None, wrong)
     code, out = run({"MD_PG_URL": "postgresql://s3cret@db/gw", "MD_PG_USER": "s3cret2"})
     check(code == 78 and "MD_PG_URL: names another user than MD_PG_USER" in out and "1 configuration problem " in out and
-          pg_settings.SECRET not in out, f"two users: exit {code}:\n{out}")
+          pg_settings.MARKER not in out, f"two users: exit {code}:\n{out}")
 
     authority, passfile = (os.path.join(ctx.work, name) for name in ("authority.pem", "md.pgpass"))
     for path in (authority, passfile):

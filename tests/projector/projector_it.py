@@ -391,15 +391,17 @@ def case_config_postgres(ctx):
     check(wrong is None, wrong)
 
     ctx.pg.fresh("pgpass")
+    # a role of its own: the server takes it only with the marker as its password, which the file alone holds
+    ctx.pg.sql("postgres", f"CREATE ROLE from_file LOGIN SUPERUSER PASSWORD '{pg_settings.MARKER}'")
     passfile = os.path.join(ctx.work, "gw.pgpass")
     with open(os.open(passfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-        f.write(f"*:*:*:gw:{ctx.pg.password}\n")
-    p = ctx.projector(f"postgresql://gw@127.0.0.1:{ctx.pg.port}/pgpass?passfile={passfile}", "embedded", 1,
+        f.write(f"*:*:*:from_file:{pg_settings.MARKER}\n")
+    p = ctx.projector(f"postgresql://from_file@127.0.0.1:{ctx.pg.port}/pgpass?passfile={passfile}", "embedded", 1,
                       "config-pg-ok.log", extra={keepalive + "IDLE_S": "32767", keepalive + "INTERVAL_S": "32767",
                                                  keepalive + "COUNT": "127"})
     check(wait_for(lambda: (health(p) or {}).get("projector", {}).get("schema", {}).get("state") == "applied", 20),
           f"schema not applied:\n{text_of(p)}")
-    check(ctx.pg.password not in text_of(p) + json.dumps(health(p)), "the password is printed")
+    check(pg_settings.MARKER not in text_of(p) + json.dumps(health(p)), "the password is printed")
     stop_clean(p, "the console's URL")
 
 

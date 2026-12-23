@@ -349,7 +349,7 @@ def case_config_postgres(ctx, role):
 
     passfile = os.path.join(ctx.work, f"oe_{role}.pgpass")
     with open(os.open(passfile, os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
-        f.write(f"*:*:*:*:{pg_settings.SECRET}\n")
+        f.write(f"*:*:*:*:{pg_settings.MARKER}\n")
     authority = os.path.join(ctx.work, "authority.pem")
     open(authority, "w").close()
     for query in pg_settings.accepted_queries(authority, passfile):
@@ -359,7 +359,7 @@ def case_config_postgres(ctx, role):
         env = ctx.env(role, "embedded", driver_dir=parent, extra=extra)
         proc = ctx.start([binary], env, f"config-pg-ok-{role}.log")
         wait_healthy(proc, admin_port(env), query)
-        check(pg_settings.SECRET not in text_of(proc) + http(admin_port(env), "/health")[1], f"{query}: password printed")
+        check(pg_settings.MARKER not in text_of(proc) + http(admin_port(env), "/health")[1], f"{query}: password printed")
         stop_clean(proc, query)
     shutil.rmtree(parent, ignore_errors=True)
 
