@@ -49,7 +49,10 @@ Every setting comes from the environment. Every problem is reported in one pass 
 unknown name with the process's own prefix is refused, and `oe-stream` also refuses every `GATEWAY_` name it does not
 read (the shared auth keys `GATEWAY_ALLOW_DEV_AUTH`, `GATEWAY_API_KEYS_FILE`, `GATEWAY_JWT_SECRET_FILE`,
 `GATEWAY_PG_URL`, `GATEWAY_TOKEN_CACHE_TTL_MS` and `GATEWAY_TOKEN_STALE_MS`): an `oe-gateway` setting in its
-environment would be ignored. All binaries accept `--version`. The projector also accepts `--rebuild`.
+environment would be ignored. A PostgreSQL URL is `postgresql://user@host:port/database`, with `?passfile=<path>` as
+its only parameter (`MD_PG_URL` may leave out the user, which is `MD_PG_USER`), and every `PG` variable the PostgreSQL
+client library reads for itself (`PGHOST`, `PGOPTIONS`, `PGSSLMODE`, `PGSERVICE` and the others) is refused. All
+binaries accept `--version`. The projector also accepts `--rebuild`.
 Every binary also accepts `--describe`: one JSON line of the environment keys its settings pass reads, the
 interfaces it provides (the public API version, the history and market history database schemas, the capabilities
 such as `market-catalog`) and the version range each of its decoders accepts. The package manifest (contract 2) is

@@ -1,0 +1,48 @@
+"""What the four processes accept and refuse of a PostgreSQL connection at their start, shared by the process tests
+(process_test.py, md_process_test.py, projector_it.py): each input goes to the real binary."""
+
+SECRET = "s3cret"  # in every refused value: none of it may be printed
+
+# every variable libpq 16 reads, from its source (fe-connect.c, fe-misc.c), HOME aside
+VARIABLES = """PGSERVICE PGUSER PGPASSWORD PGPASSFILE PGCHANNELBINDING PGCONNECT_TIMEOUT PGDATABASE PGHOST PGHOSTADDR
+PGPORT PGCLIENTENCODING PGOPTIONS PGAPPNAME PGSSLMODE PGSSLCOMPRESSION PGSSLCERT PGSSLKEY PGSSLCERTMODE PGSSLROOTCERT
+PGSSLCRL PGSSLCRLDIR PGSSLSNI PGREQUIREPEER PGREQUIREAUTH PGSSLMINPROTOCOLVERSION PGSSLMAXPROTOCOLVERSION PGGSSENCMODE
+PGKRBSRVNAME PGGSSLIB PGGSSDELEGATION PGTARGETSESSIONATTRS PGLOADBALANCEHOSTS PGSERVICEFILE PGSYSCONFDIR PGREQUIRESSL
+PGLOCALEDIR PGDATESTYLE PGTZ PGGEQO""".split()
+
+# after "postgresql://" and, where `user` is part of the URL, "gw:s3cret@"
+REFUSED = [
+    "db/", "/gw", ":5432/gw", "db", "db:0/gw", "db:65536/gw", "db:54x2/gw", "a,,b/gw", "a%2Cb:5432,c:5433/gw",
+    "%2F" + "d" * 100 + "/gw", "[::1/gw",
+    "db/gw?", "db/gw?passfile=", "db/gw?passfile=/s3cret&passfile=/s3cret", "db/gw?passfile=/s3cret&sslmode=require",
+] + [f"db/gw?{p}" for p in (
+    "service=s3cret", "options=-c%20s3cret", "hostaddr=10.0.0.9", "host=s3cret", "port=1", "user=s3cret",
+    "password=s3cret", "dbname=s3cret", "sslmode=require", "sslmode=s3cret", "ssl=true", "application_name=s3cret",
+    "connect_timeout=1", "nope=s3cret", "%70assfile=/s3cret")]
+
+
+def refused_urls(user_in_url):
+    head = f"gw:{SECRET}@" if user_in_url else ""
+    urls = [f"postgresql://{head}{tail}" for tail in REFUSED] + [f"mysql://{head}db/gw", f"host=db password={SECRET}"]
+    if user_in_url:
+        urls += ["postgresql://db/gw", f"postgresql://:{SECRET}@db/gw", f"postgresql://gw:{SECRET}/gw",
+                 f"postgresql://gw:{SECRET}%zz@db/gw", f"postgresql://gw:s3@{SECRET}@db/gw"]
+    return urls
+
+
+def refused_starts(run, url_names, user_in_url, refused_settings=()):
+    """`run(extra)` starts the binary with a complete environment and `extra`, and gives its exit code and output.
+    Returns what is wrong, None when every start was refused for the one input alone."""
+    def wrong(extra, names, what):
+        code, out = run(extra)
+        if code != 78 or f"refusing to start: {len(names)} configuration problem" not in out:
+            return f"{what}: exit {code}, expected 78 and {len(names)} problem(s):\n{out}"
+        missing = [n for n in names if not any(n + " " in line or n + ": " in line for line in out.splitlines())]
+        if missing or SECRET in out:
+            return f"{what}: not named {missing}, or the value is printed:\n{out}"
+        return None
+    starts = [({n: u}, [n], f"{n}={u}") for n in url_names for u in refused_urls(user_in_url)]
+    starts += [({v: SECRET}, [v], v) for v in ("PGHOSTADDR", "PGSERVICE")] + [({"PGOPTIONS": ""}, ["PGOPTIONS"], "empty")]
+    starts += [({v: SECRET for v in VARIABLES}, VARIABLES, "every libpq variable")]
+    starts += [({n: v}, [n], f"{n}={v}") for n, v in refused_settings]
+    return next((w for w in (wrong(*s) for s in starts) if w), None)

@@ -81,8 +81,13 @@ private:
 };
 
 // A PostgreSQL URL that was read: a problem naming the variable, never the value, unless it is one (pg::validUrl).
-void checkPgUrl(SettingsReader &r, const std::string &name, const std::string &url, const std::string &prefix = "");
+// `userSetting`: the setting that holds the user, when the URL may leave it out.
+void checkPgUrl(SettingsReader &r, const std::string &name, const std::string &url, const std::string &prefix = "",
+    const std::string &userSetting = "");
+// Every variable of pg::libpqVariables() that is set, even to nothing, is a problem that names it, never its value.
+void checkPgEnvironment(SettingsReader &r, const Environment &env, const std::string &prefix = "");
 constexpr const char *PG_TIMEOUT_WHY = "PostgreSQL takes no longer timeout";
+constexpr const char *PG_KEEPALIVE_WHY = "the system takes no larger keepalive";
 // `value` of `name` above `max` is a problem.
 void checkAtMost(SettingsReader &r, const std::string &name, std::int64_t value, std::int64_t max, const std::string &why,
     const std::string &prefix = "");

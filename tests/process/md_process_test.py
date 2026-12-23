@@ -22,6 +22,9 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pg_settings  # noqa: E402
+
 SECRET = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 REQUIRED = ["MD_DRIVER_MODE", "MD_INSTANCE_ID", "MD_ME_CLUSTER_ADDRESSES", "MD_ME_PORT_BASE", "CLUSTER_PORT_STRIDE",
             "MD_ME_EGRESS_ENDPOINT", "ME_AUTH_CREDENTIAL", "MD_ME_JOURNAL_ARCHIVES", "MD_JOURNAL_CONTROL_STREAM",
@@ -339,6 +342,19 @@ def case_config_bad_values(ctx):
     shutil.rmtree(parent, ignore_errors=True)
 
 
+def case_config_postgres(ctx):
+    """The refused PostgreSQL inputs, one start each. The accepted form of the console (no user in the URL) is the one
+    every other case starts with."""
+    parent = tmpfs_parent(ctx, "pg")
+
+    def run(extra):
+        proc = ctx.start([ctx.binary("oe-marketdata")], ctx.env("embedded", driver_dir=parent, extra=extra), "config-pg.log")
+        return wait_exit(proc, 10), text_of(proc)
+    wrong = pg_settings.refused_starts(run, ["MD_PG_URL"], False, [("MD_PG_STATEMENT_TIMEOUT_MS", "715827883")])
+    check(wrong is None, wrong)
+    shutil.rmtree(parent, ignore_errors=True)
+
+
 def case_embedded_start_stop(ctx):
     parent = tmpfs_parent(ctx, "emb")
     env = ctx.env("embedded", driver_dir=parent)
@@ -386,6 +402,7 @@ def case_external_driver_killed(ctx):
 CASES = {
     "config_refused": case_config_refused,
     "config_bad_values": case_config_bad_values,
+    "config_postgres": case_config_postgres,
     "embedded_start_stop": case_embedded_start_stop,
     "external_start_stop": case_external_start_stop,
     "external_without_driver": case_external_without_driver,

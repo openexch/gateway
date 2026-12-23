@@ -1,6 +1,8 @@
 #include "gateway/common/PgConn.h"
 
 #include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 
 #include <unistd.h>
 
@@ -121,7 +123,7 @@ bool isPort(const std::string &text)
 
 }
 
-bool validUrl(const std::string &url)
+bool validUrl(const std::string &url, bool userElsewhere)
 {
     const std::size_t scheme = 0 == url.rfind("postgresql://", 0) ? 13 : 0 == url.rfind("postgres://", 0) ? 11 : 0;
     if (0 == scheme || std::string::npos != url.find('\0'))
@@ -135,23 +137,65 @@ bool validUrl(const std::string &url)
     {
         rest.erase(0, end + 1);
     }
-    if (std::string::npos != rest.substr(0, rest.find('?')).find('@'))
+    const std::size_t query = rest.find('?');
+    if (std::string::npos != rest.substr(0, query).find('@'))
     {
         return false;
+    }
+    if (std::string::npos != query) // passfile=<path>, once, and nothing else
+    {
+        const std::string parameter = rest.substr(query + 1);
+        if (0 != parameter.rfind("passfile=", 0) || std::string::npos != parameter.find('&'))
+        {
+            return false;
+        }
     }
     const Conninfo options = parseUrl(url);
-    if (!options)
+    if (!options || (!userElsewhere && itemsOf(options, "user").empty()) || itemsOf(options, "dbname").empty() ||
+        (std::string::npos != query && itemsOf(options, "passfile").empty())) // empty: libpq reads ~/.pgpass
     {
         return false;
     }
-    for (const std::string &port : itemsOf(options, "port"))
+    const std::vector<std::string> hosts = itemsOf(options, "host");
+    const std::vector<std::string> ports = itemsOf(options, "port");
+    if (hosts.empty() || (ports.size() > 1 && ports.size() != hosts.size()))
+    {
+        return false;
+    }
+    for (const std::string &port : ports)
     {
         if (!port.empty() && !isPort(port)) // an empty item is the default port
         {
             return false;
         }
     }
+    for (const std::string &host : hosts)
+    {
+        // a directory is a Unix socket, whose whole path has to fit its address (the longest port is assumed)
+        if (host.empty() || (('/' == host[0] || '@' == host[0]) &&
+                host.size() + std::strlen("/.s.PGSQL.65535") >= sizeof(sockaddr_un::sun_path)))
+        {
+            return false;
+        }
+    }
     return true;
+}
+
+std::vector<std::string> libpqVariables()
+{
+    // read outside the options: the service file, the old form of sslmode=require, the messages' directory, and the
+    // session settings of the startup packet
+    std::vector<std::string> out{ "PGSERVICEFILE", "PGSYSCONFDIR", "PGREQUIRESSL", "PGLOCALEDIR", "PGDATESTYLE", "PGTZ",
+        "PGGEQO" };
+    const Conninfo options = parseUrl(""); // every option; unlike PQconndefaults it reads no environment and no file
+    for (const PQconninfoOption *o = options.get(); nullptr != o && nullptr != o->keyword; ++o)
+    {
+        if (nullptr != o->envvar)
+        {
+            out.emplace_back(o->envvar);
+        }
+    }
+    return out;
 }
 
 }
@@ -175,6 +219,22 @@ void onNotice(void *, const PGresult *notice)
     const char *text = PQresultErrorField(notice, PG_DIAG_MESSAGE_PRIMARY);
     frontLog(nullptr != severity && 0 == std::strcmp("WARNING", severity) ? FrontLevel::WARN : FrontLevel::INFO,
         "PostgreSQL: %s", nullptr == text ? PQresultErrorMessage(notice) : text);
+}
+
+}
+
+namespace {
+
+// libpq's text of a failed connect: kept when it says what the server or the resolver answered (it names the host and
+// the port); a refusal of an option quotes the option's value, and an old password file's path follows the answer.
+std::string connectFailure(const PGconn *pg)
+{
+    const std::string text = PQerrorMessage(pg);
+    if (0 != text.rfind("connection to server ", 0) && 0 != text.rfind("could not translate host name ", 0))
+    {
+        return "libpq refused the connection settings";
+    }
+    return text.substr(0, text.find("password retrieved from file "));
 }
 
 }
@@ -222,7 +282,8 @@ bool PgConn::connect(const std::string &url, std::int64_t timeoutMs, std::string
     const std::int64_t deadline = nowNs() + budget * 1'000'000LL;
     // what is left of the budget for one setup statement (at least 1 ms: a passed deadline then fails it at once)
     auto left = [deadline] { return std::max<std::int64_t>(1, (deadline - nowNs()) / 1'000'000); };
-    if (!pg::validUrl(url))
+    const bool userElsewhere = std::any_of(options.begin(), options.end(), [](const auto &o) { return "user" == o.first; });
+    if (!pg::validUrl(url, userElsewhere))
     {
         error = "the PostgreSQL URL is not valid"; // never libpq's text, which quotes it
         return false;
@@ -239,7 +300,7 @@ bool PgConn::connect(const std::string &url, std::int64_t timeoutMs, std::string
     m_pg = PQconnectStartParams(keys.data(), values.data(), 1);
     if (nullptr == m_pg || CONNECTION_BAD == PQstatus(m_pg))
     {
-        error = nullptr == m_pg ? "out of memory" : PQerrorMessage(m_pg);
+        error = nullptr == m_pg ? "out of memory" : connectFailure(m_pg);
         close();
         return false;
     }
@@ -249,7 +310,7 @@ bool PgConn::connect(const std::string &url, std::int64_t timeoutMs, std::string
     {
         if (PGRES_POLLING_FAILED == st)
         {
-            error = PQerrorMessage(m_pg);
+            error = connectFailure(m_pg);
             close();
             return false;
         }

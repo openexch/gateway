@@ -367,7 +367,7 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
     s.pgUrl = r.requiredString("MD_PG_URL", "postgresql://... of the market history database", true);
     if (!s.pgUrl.empty())
     {
-        checkPgUrl(r, "MD_PG_URL", s.pgUrl, INVALID);
+        checkPgUrl(r, "MD_PG_URL", s.pgUrl, INVALID, "MD_PG_USER");
     }
     s.pgUser = r.requiredString("MD_PG_USER", "the writer role of the market history database");
     s.pgPasswordFile = r.requiredString("MD_PG_PASSWORD_FILE", "the absolute path of the file holding that role's password");
@@ -552,6 +552,7 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
     }
 
     r.refuseUnknown({ "MD_" });
+    checkPgEnvironment(r, env, INVALID);
     for (const std::string &e : r.errors())
     {
         out.errors.push_back(classify(e));

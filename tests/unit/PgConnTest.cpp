@@ -60,23 +60,46 @@ extern "C" int getaddrinfo(const char *node, const char *service, const addrinfo
 
 TEST(pg_url_check)
 {
-    for (const char *good : { "postgresql://gw@127.0.0.1/gw", "postgres://gw:pw@db:5432/gateway", "postgresql://db/gw",
-             "postgresql://gw:p%40s%2Fs%3A%25@db:5432/gw?sslmode=require", "postgresql://gw@a:5432,b:5433/gw",
-             "postgresql://gw@a,b/gw", "postgresql://gw@[::1]:5432/gw", "postgresql:///gw?host=/run/postgresql",
+    for (const char *good : { "postgresql://gw@127.0.0.1/gw", "postgres://gw:pw@db:5432/gateway",
+             "postgresql://oe_gateway@10.0.2.30:5432/core?passfile=/etc/openexchange/keys/oe-gateway/oe_gateway.pgpass",
+             "postgresql://gw:p%40s%2Fs%3A%25@db:5432/gw", "postgresql://gw@a:5432,b:5433/gw", "postgresql://gw@a,b/gw",
+             "postgresql://gw@[::1]:5432/gw", "postgresql://gw@%2Frun%2Fpostgresql/gw",
              "postgresql://gw@127.0.0.1:5432/gw?passfile=/etc/oe@1/pgpass", "postgresql://gw:a?b@db/gw" })
     {
         CHECK_MSG(pg::validUrl(good), good);
     }
+    // the inputs each binary refuses at its start are in tests/process/pg_settings.py; here what every connect refuses
     for (const char *bad : { "", "mysql://x", "postgresql:/gw@db/gw", "postgresql://gw:s3cret@db/gw?nope=1",
-             "postgresql://gw:s3cret%zz@db/gw", "postgresql://gw:s3cret@db:54x2/gw", "postgresql://gw:s3cret@db:0/gw",
-             "postgresql://gw:s3cret@db:65536/gw", "postgresql://gw:s3c@ret@db/gw", "postgresql://gw:s3c/ret@db/gw",
-             "postgresql://gw:s3cret/gw", "postgresql://gw:s3cret@[::1/gw", "host=db password=s3cret" })
+             "postgresql://gw:s3cret%zz@db/gw", "postgresql://gw:s3cret@db:54x2/gw", "postgresql://gw:s3c@ret@db/gw",
+             "postgresql://gw:s3c/ret@db/gw", "postgresql://gw:s3cret/gw", "postgresql://db/gw", "postgresql://gw@/gw",
+             "postgresql://gw@db", "postgresql://gw@db/gw?sslmode=s3cret", "postgresql://gw@a%2Cb:1,c:2/gw",
+             "postgresql://gw@db/gw?passfile=/a&passfile=/b", "host=db password=s3cret" })
     {
         CHECK_MSG(!pg::validUrl(bad), bad);
         PgConn c;
         std::string error;
         CHECK(!c.connect(bad, 1000, error) && error == "the PostgreSQL URL is not valid");
     }
+    // the user as a setting of its own
+    CHECK(pg::validUrl("postgresql://10.0.2.30:5432/oe_marketdata", true) && !pg::validUrl("postgresql:///gw", true));
+}
+
+// The longest Unix socket directory that fits the socket's address, and one more.
+TEST(pg_url_socket_path)
+{
+    const auto url = [](std::size_t length) { return "postgresql://gw@%2F" + std::string(length - 1, 'd') + "/gw"; };
+    CHECK(pg::validUrl(url(92)) && !pg::validUrl(url(93)));
+}
+
+// libpq quotes a value it refuses, and the caller logs the error of a connect: that text does not leave PgConn.
+TEST(pg_refused_option_is_not_quoted)
+{
+    PgConn c;
+    std::string error;
+    CHECK(!c.connect("postgresql://gw@127.0.0.1:1/gw", 1000, error, {}, 0, { { "sslmode", "s3cret" } }));
+    CHECK_MSG(error == "libpq refused the connection settings", error);
+    CHECK(!c.connect("postgresql://gw@127.0.0.1:1/gw", 1000, error)); // an answer from outside stays
+    CHECK_MSG(std::string::npos != error.find("Connection refused"), error);
 }
 
 TEST(pg_schema_stop_while_the_resolver_is_silent)

@@ -66,9 +66,19 @@ private:
 // The largest value of PostgreSQL's millisecond settings (statement_timeout); above it every connect fails.
 constexpr std::int64_t TIMEOUT_MAX_MS = 2'147'483'647;
 
-// A postgresql:// or postgres:// URL libpq can parse, whose ports are ports, and with '@' only where the user part ends
-// (libpq reads a name or password holding a plain '@', '/' or ':' as another part of the URL).
-bool validUrl(const std::string &url);
+// The largest TCP keepalive times (s) and count Linux takes; above them every connect fails.
+constexpr std::int64_t KEEPALIVE_MAX_S = 32'767;
+constexpr std::int64_t KEEPALIVE_MAX_COUNT = 127;
+
+// postgresql://user[:password]@host[:port]/database[?passfile=<path>] (or postgres://), what libpq takes at a connect:
+// user, host and database are named, `passfile` is the only parameter and comes once, the ports are ports and as many
+// as the hosts (or one), and '@' stands only where the user part ends (libpq reads a name or password holding a plain
+// '@', '/' or ':' as another part of the URL). `userElsewhere`: the user is another setting and may be left out.
+bool validUrl(const std::string &url, bool userElsewhere = false);
+
+// Every environment variable by which libpq changes a connection behind the URL: those of its options, and those it
+// reads on its own. HOME is not one of them (~/.pgpass and ~/.postgresql; systemd sets it for every unit).
+std::vector<std::string> libpqVariables();
 
 }
 

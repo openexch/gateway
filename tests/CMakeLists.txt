@@ -968,6 +968,7 @@ if(GW_TEST_BUILDS)
             --bin-dir "${PROJECT_BINARY_DIR}/bin" --image "${GW_PG_TEST_IMAGE}" --source-dir "${PROJECT_SOURCE_DIR}")
         set(GW_PROJECTOR_CASES
             "config|oe-projector|"
+            "config_postgres|oe-projector|"
             "schema|oe-projector|"
             "rebuild|oe-projector|"
             "driver_embedded|oe-projector|"
@@ -1211,7 +1212,7 @@ if(GW_TEST_BUILDS)
         endforeach()
     endif()
 
-    set(GW_PROCESS_CASES config_refused config_bad_values config_auth_files embedded_start_stop embedded_idle_modes external_start_stop
+    set(GW_PROCESS_CASES config_refused config_bad_values config_postgres config_auth_files embedded_start_stop embedded_idle_modes external_start_stop
         external_without_driver external_aeron_dir_missing external_driver_killed embedded_same_instance_refused admin_bind_in_use duty_stall)
     foreach(role gateway stream)
         foreach(case IN LISTS GW_PROCESS_CASES)
@@ -1233,7 +1234,7 @@ if(GW_TEST_BUILDS)
             gateway.public_bind_in_use)
     set_tests_properties(process.gateway.public_bind_in_use PROPERTIES TIMEOUT 120 LABELS process)
     # oe-marketdata: the same shell, both driver modes, and its public WebSocket with no credential
-    foreach(case config_refused config_bad_values embedded_start_stop external_start_stop external_without_driver
+    foreach(case config_refused config_bad_values config_postgres embedded_start_stop external_start_stop external_without_driver
             external_driver_killed)
         add_test(NAME process.marketdata.${case}
             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/process/md_process_test.py"

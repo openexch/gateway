@@ -256,6 +256,9 @@ ParseResult<ProjectorSettings> parseProjectorSettings(const Environment &env, co
     {
         checkAtMost(r, X + name, value, pg::TIMEOUT_MAX_MS, PG_TIMEOUT_WHY);
     }
+    checkAtMost(r, X + "PG_KEEPALIVE_IDLE_S", s.pgKeepaliveIdleS, pg::KEEPALIVE_MAX_S, PG_KEEPALIVE_WHY);
+    checkAtMost(r, X + "PG_KEEPALIVE_INTERVAL_S", s.pgKeepaliveIntervalS, pg::KEEPALIVE_MAX_S, PG_KEEPALIVE_WHY);
+    checkAtMost(r, X + "PG_KEEPALIVE_COUNT", s.pgKeepaliveCount, pg::KEEPALIVE_MAX_COUNT, PG_KEEPALIVE_WHY);
 
     // the writer
     s.leaseMs = r.positive(X + "LEASE_MS", s.leaseMs);
@@ -316,6 +319,7 @@ ParseResult<ProjectorSettings> parseProjectorSettings(const Environment &env, co
     }
 
     r.refuseUnknown({ X });
+    checkPgEnvironment(r, env);
     out.errors = r.errors();
     out.records = r.records();
     out.known = r.known();

@@ -48,6 +48,9 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "process"))
+import pg_settings  # noqa: E402
+
 SECRET = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 LEASE_MS = 1500
 POLL_MS = 200
@@ -371,6 +374,33 @@ def case_config(ctx):
     check("admin listening" not in out, "the admin listener bound before the configuration was accepted")
     proc = ctx.start([ctx.binary(), "--rebuld"], env, "config-arg.log")
     check(wait_exit(proc, 10) == 64 and "unknown argument '--rebuld'" in text_of(proc), text_of(proc))
+
+
+def case_config_postgres(ctx):
+    """The refused PostgreSQL inputs, one start each; then the URL as the console writes it, its password in a file,
+    with the largest keepalives: the projector connects and applies its schema."""
+    driver_dir = ctx.tmpdir("pg")
+
+    def run(extra):
+        env = ctx.env("postgresql://gw@127.0.0.1:1/x", "embedded", 1, driver_dir=driver_dir, extra=extra)
+        proc = ctx.start([ctx.binary()], env, "config-pg.log")
+        return wait_exit(proc, 10), text_of(proc)
+    keepalive = "HISTORY_PROJECTOR_PG_KEEPALIVE_"
+    wrong = pg_settings.refused_starts(run, ["HISTORY_PROJECTOR_PG_URL"], True, [
+        (keepalive + "IDLE_S", "32768"), (keepalive + "INTERVAL_S", "32768"), (keepalive + "COUNT", "128")])
+    check(wrong is None, wrong)
+
+    ctx.pg.fresh("pgpass")
+    passfile = os.path.join(ctx.work, "gw.pgpass")
+    with open(os.open(passfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(f"*:*:*:gw:{ctx.pg.password}\n")
+    p = ctx.projector(f"postgresql://gw@127.0.0.1:{ctx.pg.port}/pgpass?passfile={passfile}", "embedded", 1,
+                      "config-pg-ok.log", extra={keepalive + "IDLE_S": "32767", keepalive + "INTERVAL_S": "32767",
+                                                 keepalive + "COUNT": "127"})
+    check(wait_for(lambda: (health(p) or {}).get("projector", {}).get("schema", {}).get("state") == "applied", 20),
+          f"schema not applied:\n{text_of(p)}")
+    check(ctx.pg.password not in text_of(p) + json.dumps(health(p)), "the password is printed")
+    stop_clean(p, "the console's URL")
 
 
 def case_schema(ctx):
@@ -749,6 +779,7 @@ def case_driver_embedded(ctx):
 
 CASES = {
     "config": case_config,
+    "config_postgres": case_config_postgres,
     "schema": case_schema,
     "rebuild": case_rebuild,
     "lease_takeover": case_lease_takeover,

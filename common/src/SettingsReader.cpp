@@ -15,12 +15,26 @@ const char *const REDACTED = "(redacted)";
 
 }
 
-void checkPgUrl(SettingsReader &r, const std::string &name, const std::string &url, const std::string &prefix)
+void checkPgUrl(SettingsReader &r, const std::string &name, const std::string &url, const std::string &prefix,
+    const std::string &userSetting)
 {
-    if (!pg::validUrl(url))
+    if (!pg::validUrl(url, !userSetting.empty()))
     {
-        r.problem(prefix + name + " must be a postgresql:// or postgres:// URL (user@host:port/database; in a name or "
-            "password, '@', '/', ':' and '%' are written percent-encoded)");
+        r.problem(prefix + name + " must be a postgresql:// or postgres:// URL (" + (userSetting.empty() ? "user@" : "") +
+            "host:port/database" + (userSetting.empty() ? "" : ", the user in " + userSetting) + "; ?passfile=<path> is the "
+            "only parameter; in a name or password, '@', '/', ':' and '%' are written percent-encoded)");
+    }
+}
+
+void checkPgEnvironment(SettingsReader &r, const Environment &env, const std::string &prefix)
+{
+    for (const std::string &name : pg::libpqVariables())
+    {
+        if (nullptr != env.get(name))
+        {
+            r.problem(prefix + name + " is set: the PostgreSQL client would read it beside this process's own settings; "
+                "unset it");
+        }
     }
 }
 

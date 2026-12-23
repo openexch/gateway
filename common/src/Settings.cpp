@@ -1182,6 +1182,7 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
     g.faucetBurst = r.positive("GATEWAY_FAUCET_BURST", std::max<std::int64_t>(1, g.faucetRate.count));
 
     r.refuseUnknown({ "GATEWAY_" });
+    checkPgEnvironment(r, env);
     out.errors = r.errors();
     out.records = r.records();
     out.known = r.known();
@@ -1370,6 +1371,7 @@ ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt
     // the GATEWAY_ names oe-stream reads (the auth keys both binaries share) and nothing else: an oe-gateway setting in
     // oe-stream's environment would be ignored here, so it is refused
     r.refuseUnknown({ "STREAM_", "GATEWAY_" });
+    checkPgEnvironment(r, env);
     out.errors = r.errors();
     out.records = r.records();
     out.known = r.known();
