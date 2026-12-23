@@ -95,6 +95,7 @@ struct SourceView
     std::int64_t blockedUntilNs = 0;           // back-off: not chosen before this
     bool unreachable = false;                  // last left because its archive could not be reached or read (connect,
                                                // replay open, image or archive lost, stall); cleared by a delivery
+    bool loginRefused = false;                 // the last answer of its archive was a refused login
     Mark mark = Mark::NONE;
     std::int64_t missingFrom = 0;              // BELOW_RANGE, HOLE: the range this source does not hold
     std::int64_t missingTo = 0;
@@ -111,6 +112,16 @@ std::optional<std::size_t> chooseSource(const std::vector<SourceView> &sources, 
 
 // True when a source of a better tier than `current`'s can be read now (the attached one is then left for it).
 bool betterSourceAvailable(const std::vector<SourceView> &sources, std::int64_t nowNs, std::size_t current);
+
+// ---- a refused login
+
+// True when a failed connect was the archive's own refusal of the login: the message carries the text the Aeron archive
+// answers with ("authentication rejected"), which the client raises as a plain EINVAL. Every other failure, a timeout
+// included, is not known to be one.
+bool loginRefusedBy(const std::string &connectError);
+// What an operator is told (it fits one log record with a source name before it).
+constexpr const char *LOGIN_REFUSED_TEXT = "the core member's archive refused the login: check that "
+    "CORE_ARCHIVE_READER_KEY_IDS on every core member lists this projector's key id, and the key in CORE_AUTH_KEYS";
 
 // ---- the back-off of one source
 

@@ -1090,6 +1090,7 @@ if(GW_TEST_BUILDS)
                 "regenesis|oe-projector-nc-epoch-from-first-record|projection built from a previous genesis|embedded"
                 "mtu|oe-projector-nc-no-mtu-check|replay opened with a different MTU|embedded"
                 "long_overlap|oe-projector-nc-compares-not-delivery|BEHIND left a source that was comparing the overlap|embedded"
+                "archive_login|oe-projector||embedded"
                 "beat|oe-projector-tc-faults||embedded" "beat_epoch|oe-projector||embedded"
                 "beat|oe-projector-tc-faults-nc-beat-always|beat without a fresh head|embedded"
                 "beat_epoch|oe-projector-nc-beat-no-epoch|beat across genesis ids|embedded"

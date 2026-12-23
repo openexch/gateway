@@ -602,7 +602,7 @@ private:
             if (s < m_sources.size())
             {
                 m_sources[s].backoff->progress();
-                m_sources[s].view.unreachable = false;
+                delivered(s);
                 if (m_current && *m_current == s)
                 {
                     m_behind.onDelivered();
@@ -622,7 +622,7 @@ private:
             // a source re-reading history the projection holds, its bytes verified: it delivers
             if (s < m_sources.size())
             {
-                m_sources[s].view.unreachable = false;
+                delivered(s);
 #ifndef PROJ_NC_COMPARES_NOT_DELIVERY
                 if (m_current && *m_current == s)
                 {
@@ -851,8 +851,20 @@ private:
             now - m_writerSinceNs < m_settings.nodeFirstRoundMs * MS;
     }
 
+    void delivered(std::size_t source)
+    {
+        SourceView &v = m_sources[source].view;
+        v.unreachable = false;
+        if (v.loginRefused)
+        {
+            v.loginRefused = false;
+            log(rt::LogLevel::INFO, "source " + m_names[source] + ": the login is accepted now");
+        }
+    }
+
     void leave(std::size_t source, Mark mark, const std::string &why, std::int64_t from, std::int64_t to,
-        std::int64_t now, TimePoint tp, bool unreachable = false)
+        std::int64_t now, TimePoint tp, bool unreachable = false,
+        bool quiet = false)
     {
         if (source >= m_sources.size())
         {
@@ -868,8 +880,11 @@ private:
         }
         s.view.blockedUntilNs = s.backoff->leave(now);
         m_view.switches++;
-        log(Mark::NONE == mark ? rt::LogLevel::WARN : rt::LogLevel::ERROR, "source " + m_names[source] + " left: " +
-            why + " (next request to it in " + std::to_string((s.view.blockedUntilNs - now) / MS) + " ms)");
+        if (!quiet)
+        {
+            log(Mark::NONE == mark ? rt::LogLevel::WARN : rt::LogLevel::ERROR, "source " + m_names[source] + " left: " +
+                why + " (next request to it in " + std::to_string((s.view.blockedUntilNs - now) / MS) + " ms)");
+        }
         if (m_current && *m_current == source)
         {
             m_followers[source]->policy().detach(tp);
@@ -1141,10 +1156,24 @@ private:
             default:
                 break;
         }
+        const bool refused = ar::FaultKind::CONNECT_FAILED == f.kind && loginRefusedBy(f.detail);
+        if (f.source < m_sources.size())
+        {
+            SourceView &v = m_sources[f.source].view;
+            if (refused)
+            {
+                m_view.refusedLogins++;
+                if (!v.loginRefused) // once, not per try
+                {
+                    log(rt::LogLevel::ERROR, "source " + m_names[f.source] + ": " + LOGIN_REFUSED_TEXT);
+                }
+            }
+            v.loginRefused = refused;
+        }
         if (m_current && *m_current == f.source)
         {
             // the archive could not be reached or read: until it delivers again it does not hold the leader back
-            leave(f.source, Mark::NONE, std::string(ar::faultName(f.kind)) + ": " + f.detail, 0, 0, now, tp, true);
+            leave(f.source, Mark::NONE, std::string(ar::faultName(f.kind)) + ": " + f.detail, 0, 0, now, tp, true, refused);
         }
     }
 
@@ -1390,9 +1419,15 @@ private:
         v.halt = m_halt;
         v.foreignEpochRecordings = ar::ArchiveMetrics::get(m_metrics.foreignEpochRecordings);
         v.sourceStates.clear();
+        v.loginRefusedBy.clear();
         const std::vector<SourceView> vs = views(now);
-        for (const SourceView &s : vs)
+        for (std::size_t i = 0; i < vs.size(); ++i)
         {
+            const SourceView &s = vs[i];
+            if (s.loginRefused)
+            {
+                v.loginRefusedBy.push_back(m_names[i]);
+            }
             v.sourceStates.push_back(std::string(nameOf(s.mark)) + "/" + nameOf(s.role) + "/" +
                 std::to_string(std::max<std::int64_t>(0, (s.blockedUntilNs - now) / MS)) + "ms" +
                 (budgetFull(s) ? "/budget-full" : ""));
