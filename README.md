@@ -49,10 +49,15 @@ Every setting comes from the environment. Every problem is reported in one pass 
 unknown name with the process's own prefix is refused, and `oe-stream` also refuses every `GATEWAY_` name it does not
 read (the shared auth keys `GATEWAY_ALLOW_DEV_AUTH`, `GATEWAY_API_KEYS_FILE`, `GATEWAY_JWT_SECRET_FILE`,
 `GATEWAY_PG_URL`, `GATEWAY_TOKEN_CACHE_TTL_MS` and `GATEWAY_TOKEN_STALE_MS`): an `oe-gateway` setting in its
-environment would be ignored. A PostgreSQL URL is `postgresql://user@host:port/database`, with `?passfile=<path>` as
-its only parameter (`MD_PG_URL` may leave out the user, which is `MD_PG_USER`), and every `PG` variable the PostgreSQL
-client library reads for itself (`PGHOST`, `PGOPTIONS`, `PGSSLMODE`, `PGSERVICE` and the others) is refused. All
-binaries accept `--version`. The projector also accepts `--rebuild`.
+environment would be ignored. All binaries accept `--version`. The projector also accepts `--rebuild`.
+
+A PostgreSQL URL is `postgresql://user@host:port/database` (`MD_PG_URL` may leave out the user; one it names must be
+`MD_PG_USER`). Its parameters are `passfile=<path>`, `sslmode` and `sslrootcert`, each at most once. `sslmode=require`
+demands TLS; `verify-ca` and `verify-full` also check the server's certificate against `sslrootcert=<absolute path>`,
+which they need and which must be readable at the start. No other `sslmode` is taken; without it TLS is used when the
+server offers it, unchecked. Every `PG` variable the PostgreSQL client library reads for itself (`PGHOST`, `PGOPTIONS`,
+`PGSSLMODE`, `PGSERVICE` and the others) is refused.
+
 Every binary also accepts `--describe`: one JSON line of the environment keys its settings pass reads, the
 interfaces it provides (the public API version, the history and market history database schemas, the capabilities
 such as `market-catalog`) and the version range each of its decoders accepts. The package manifest (contract 2) is

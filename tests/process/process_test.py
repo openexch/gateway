@@ -336,7 +336,7 @@ def case_config_bad_values(ctx, role):
 
 
 def case_config_postgres(ctx, role):
-    """The refused PostgreSQL inputs, one start each; then the URLs as the console writes them, a password file each."""
+    """The refused PostgreSQL inputs, one start each; then every accepted form."""
     binary = ctx.binary("oe-gateway" if role == "gateway" else "oe-stream")
     parent = tmpfs_parent(ctx, f"pg-{role}")
 
@@ -350,14 +350,17 @@ def case_config_postgres(ctx, role):
     passfile = os.path.join(ctx.work, f"oe_{role}.pgpass")
     with open(os.open(passfile, os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
         f.write(f"*:*:*:*:{pg_settings.SECRET}\n")
-    urls = {"GATEWAY_PG_URL": f"postgresql://oe_{role}@127.0.0.1:1/oe_gateway?passfile={passfile}"}
-    if role == "gateway":
-        urls["GATEWAY_MONEY_PG_URL"] = f"postgresql://oe_gateway@localhost:1/core?passfile={passfile}"
-    env = ctx.env(role, "embedded", driver_dir=parent, extra=dict(urls, HOME=ctx.work))
-    proc = ctx.start([binary], env, f"config-pg-ok-{role}.log")
-    wait_healthy(proc, admin_port(env), "the console's URLs")
-    check(pg_settings.SECRET not in text_of(proc) + http(admin_port(env), "/health")[1], "the password is printed")
-    stop_clean(proc, "the console's URLs")
+    authority = os.path.join(ctx.work, "authority.pem")
+    open(authority, "w").close()
+    for query in pg_settings.accepted_queries(authority, passfile):
+        extra = {"HOME": ctx.work, "GATEWAY_PG_URL": f"postgresql://oe_{role}@127.0.0.1:1/oe_gateway{query}"}
+        if role == "gateway":
+            extra["GATEWAY_MONEY_PG_URL"] = f"postgresql://oe_gateway@localhost:1/core{query}"
+        env = ctx.env(role, "embedded", driver_dir=parent, extra=extra)
+        proc = ctx.start([binary], env, f"config-pg-ok-{role}.log")
+        wait_healthy(proc, admin_port(env), query)
+        check(pg_settings.SECRET not in text_of(proc) + http(admin_port(env), "/health")[1], f"{query}: password printed")
+        stop_clean(proc, query)
     shutil.rmtree(parent, ignore_errors=True)
 
 

@@ -370,6 +370,11 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
         checkPgUrl(r, "MD_PG_URL", s.pgUrl, INVALID, "MD_PG_USER");
     }
     s.pgUser = r.requiredString("MD_PG_USER", "the writer role of the market history database");
+    if (const std::string named = pg::urlOption(s.pgUrl, "user"); !named.empty() && !s.pgUser.empty() &&
+        named != s.pgUser && pg::validUrl(s.pgUrl))
+    {
+        r.problem(INVALID + std::string("MD_PG_URL: names another user than MD_PG_USER"));
+    }
     s.pgPasswordFile = r.requiredString("MD_PG_PASSWORD_FILE", "the absolute path of the file holding that role's password");
     if (!s.pgPasswordFile.empty() && '/' != s.pgPasswordFile.front())
     {

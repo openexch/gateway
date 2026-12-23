@@ -1,5 +1,7 @@
 """What the four processes accept and refuse of a PostgreSQL connection at their start, shared by the process tests
 (process_test.py, md_process_test.py, projector_it.py): each input goes to the real binary."""
+import os
+import tempfile
 
 SECRET = "s3cret"  # in every refused value: none of it may be printed
 
@@ -14,11 +16,23 @@ PGLOCALEDIR PGDATESTYLE PGTZ PGGEQO""".split()
 REFUSED = [
     "db/", "/gw", ":5432/gw", "db", "db:0/gw", "db:65536/gw", "db:54x2/gw", "a,,b/gw", "a%2Cb:5432,c:5433/gw",
     "%2F" + "d" * 100 + "/gw", "[::1/gw",
-    "db/gw?", "db/gw?passfile=", "db/gw?passfile=/s3cret&passfile=/s3cret", "db/gw?passfile=/s3cret&sslmode=require",
+    "db/gw?", "db/gw?passfile=", "db/gw?passfile=/s3cret&passfile=/s3cret",
+    "db/gw?sslmode=require&sslmode=require", "db/gw?sslmode=require&", "db/gw?sslmode=", "%2Frun/gw?sslmode=require",
 ] + [f"db/gw?{p}" for p in (
     "service=s3cret", "options=-c%20s3cret", "hostaddr=10.0.0.9", "host=s3cret", "port=1", "user=s3cret",
-    "password=s3cret", "dbname=s3cret", "sslmode=require", "sslmode=s3cret", "ssl=true", "application_name=s3cret",
-    "connect_timeout=1", "nope=s3cret", "%70assfile=/s3cret")]
+    "password=s3cret", "dbname=s3cret", "ssl=true", "application_name=s3cret",
+    "connect_timeout=1", "nope=s3cret", "%70assfile=/s3cret", "sslcert=/s3cret",
+    "sslmode=disable", "sslmode=allow", "sslmode=prefer", "sslmode=s3cret", "sslmode=Require", "sslmode=verify-ca",
+    "sslmode=verify-full", "sslrootcert=/s3cret", "sslmode=verify-full&sslrootcert=system",
+    "sslmode=verify-full&sslrootcert=s3cret.pem", "sslmode=verify-full&sslrootcert=/s3cret/missing.pem",
+    "sslmode=require&sslrootcert=/s3cret/missing.pem", "sslmode=verify-ca&sslrootcert=/")]
+
+
+def accepted_queries(authority, passfile):
+    """Every accepted form of the parameters; both files exist."""
+    return ["", f"?passfile={passfile}", "?sslmode=require", f"?sslmode=require&sslrootcert={authority}",
+            f"?sslmode=verify-ca&sslrootcert={authority}",
+            f"?passfile={passfile}&sslmode=verify-full&sslrootcert={authority}"]
 
 
 def refused_urls(user_in_url):
@@ -41,7 +55,12 @@ def refused_starts(run, url_names, user_in_url, refused_settings=()):
         if missing or SECRET in out:
             return f"{what}: not named {missing}, or the value is printed:\n{out}"
         return None
-    starts = [({n: u}, [n], f"{n}={u}") for n in url_names for u in refused_urls(user_in_url)]
+    urls = refused_urls(user_in_url)
+    unreadable = tempfile.NamedTemporaryFile(prefix=f"{SECRET}-", suffix=".pem")
+    os.chmod(unreadable.name, 0)
+    if os.geteuid() != 0:  # root reads it all the same
+        urls.append(f"postgresql://{'gw@' if user_in_url else ''}db/gw?sslmode=verify-ca&sslrootcert={unreadable.name}")
+    starts = [({n: u}, [n], f"{n}={u}") for n in url_names for u in urls]
     starts += [({v: SECRET}, [v], v) for v in ("PGHOSTADDR", "PGSERVICE")] + [({"PGOPTIONS": ""}, ["PGOPTIONS"], "empty")]
     starts += [({v: SECRET for v in VARIABLES}, VARIABLES, "every libpq variable")]
     starts += [({n: v}, [n], f"{n}={v}") for n, v in refused_settings]

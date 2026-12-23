@@ -969,6 +969,7 @@ if(GW_TEST_BUILDS)
         set(GW_PROJECTOR_CASES
             "config|oe-projector|"
             "config_postgres|oe-projector|"
+            "postgres_tls|oe-projector|"
             "schema|oe-projector|"
             "rebuild|oe-projector|"
             "driver_embedded|oe-projector|"

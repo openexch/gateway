@@ -64,18 +64,20 @@ TEST(pg_url_check)
              "postgresql://oe_gateway@10.0.2.30:5432/core?passfile=/etc/openexchange/keys/oe-gateway/oe_gateway.pgpass",
              "postgresql://gw:p%40s%2Fs%3A%25@db:5432/gw", "postgresql://gw@a:5432,b:5433/gw", "postgresql://gw@a,b/gw",
              "postgresql://gw@[::1]:5432/gw", "postgresql://gw@%2Frun%2Fpostgresql/gw",
-             "postgresql://gw@127.0.0.1:5432/gw?passfile=/etc/oe@1/pgpass", "postgresql://gw:a?b@db/gw" })
+             "postgresql://gw@127.0.0.1:5432/gw?passfile=/etc/oe@1/pgpass", "postgresql://gw@db/gw?sslmode=require",
+             "postgresql://gw:a?b@db/gw" })
     {
-        CHECK_MSG(pg::validUrl(good), good);
+        CHECK_MSG(pg::validUrl(good) && pg::tlsProblem(good).empty(), good);
     }
     // the inputs each binary refuses at its start are in tests/process/pg_settings.py; here what every connect refuses
     for (const char *bad : { "", "mysql://x", "postgresql:/gw@db/gw", "postgresql://gw:s3cret@db/gw?nope=1",
              "postgresql://gw:s3cret%zz@db/gw", "postgresql://gw:s3cret@db:54x2/gw", "postgresql://gw:s3c@ret@db/gw",
              "postgresql://gw:s3c/ret@db/gw", "postgresql://gw:s3cret/gw", "postgresql://db/gw", "postgresql://gw@/gw",
-             "postgresql://gw@db", "postgresql://gw@db/gw?sslmode=s3cret", "postgresql://gw@a%2Cb:1,c:2/gw",
+             "postgresql://gw@db", "postgresql://gw@db/gw?sslmode=s3cret", "postgresql://gw@db/gw?sslmode=prefer",
+             "postgresql://gw@a%2Cb:1,c:2/gw",
              "postgresql://gw@db/gw?passfile=/a&passfile=/b", "host=db password=s3cret" })
     {
-        CHECK_MSG(!pg::validUrl(bad), bad);
+        CHECK_MSG(!pg::validUrl(bad) || !pg::tlsProblem(bad).empty(), bad);
         PgConn c;
         std::string error;
         CHECK(!c.connect(bad, 1000, error) && error == "the PostgreSQL URL is not valid");

@@ -343,8 +343,8 @@ def case_config_bad_values(ctx):
 
 
 def case_config_postgres(ctx):
-    """The refused PostgreSQL inputs, one start each. The accepted form of the console (no user in the URL) is the one
-    every other case starts with."""
+    """The refused PostgreSQL inputs, one start each; then every accepted form, without a user in the URL and with the
+    user of MD_PG_USER."""
     parent = tmpfs_parent(ctx, "pg")
 
     def run(extra):
@@ -352,6 +352,20 @@ def case_config_postgres(ctx):
         return wait_exit(proc, 10), text_of(proc)
     wrong = pg_settings.refused_starts(run, ["MD_PG_URL"], False, [("MD_PG_STATEMENT_TIMEOUT_MS", "715827883")])
     check(wrong is None, wrong)
+    code, out = run({"MD_PG_URL": "postgresql://s3cret@db/gw", "MD_PG_USER": "s3cret2"})
+    check(code == 78 and "MD_PG_URL: names another user than MD_PG_USER" in out and "1 configuration problem " in out and
+          pg_settings.SECRET not in out, f"two users: exit {code}:\n{out}")
+
+    authority, passfile = (os.path.join(ctx.work, name) for name in ("authority.pem", "md.pgpass"))
+    for path in (authority, passfile):
+        open(path, "w").close()
+    for user in ("", "oe_marketdata_writer@"):
+        for query in pg_settings.accepted_queries(authority, passfile):
+            env = ctx.env("embedded", driver_dir=parent,
+                          extra={"MD_PG_URL": f"postgresql://{user}127.0.0.1:1/oe_marketdata{query}"})
+            proc = ctx.start([ctx.binary("oe-marketdata")], env, "config-pg-ok.log")
+            check(wait_for_line(proc, "Aeron client connected", 20), f"{user}{query} is refused:\n{text_of(proc)}")
+            stop_clean(proc, user + query)
     shutil.rmtree(parent, ignore_errors=True)
 
 

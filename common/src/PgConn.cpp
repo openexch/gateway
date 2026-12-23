@@ -115,6 +115,24 @@ std::vector<std::string> itemsOf(const Conninfo &options, const char *keyword)
     return out;
 }
 
+std::string valueOf(const Conninfo &options, const char *keyword)
+{
+    for (const PQconninfoOption *o = options.get(); nullptr != o && nullptr != o->keyword; ++o)
+    {
+        if (0 == std::strcmp(keyword, o->keyword) && nullptr != o->val)
+        {
+            return o->val;
+        }
+    }
+    return {};
+}
+
+// A Unix socket's directory (or abstract name) instead of a host name.
+bool isSocket(const std::string &host)
+{
+    return !host.empty() && ('/' == host[0] || '@' == host[0]);
+}
+
 bool isPort(const std::string &text)
 {
     return !text.empty() && text.size() <= 5 && std::string::npos == text.find_first_not_of("0123456789") &&
@@ -142,17 +160,22 @@ bool validUrl(const std::string &url, bool userElsewhere)
     {
         return false;
     }
-    if (std::string::npos != query) // passfile=<path>, once, and nothing else
+    if (std::string::npos != query)
     {
-        const std::string parameter = rest.substr(query + 1);
-        if (0 != parameter.rfind("passfile=", 0) || std::string::npos != parameter.find('&'))
+        std::set<std::string> left{ "passfile", "sslmode", "sslrootcert" };
+        std::string parameters = rest.substr(query + 1) + '&';
+        for (std::size_t at; std::string::npos != (at = parameters.find('&')); parameters.erase(0, at + 1))
         {
-            return false;
+            const std::size_t equals = parameters.find('=');
+            // each once and with a value: libpq reads an empty one as its default
+            if (std::string::npos == equals || equals + 1 >= at || 0 == left.erase(parameters.substr(0, equals)))
+            {
+                return false;
+            }
         }
     }
     const Conninfo options = parseUrl(url);
-    if (!options || (!userElsewhere && itemsOf(options, "user").empty()) || itemsOf(options, "dbname").empty() ||
-        (std::string::npos != query && itemsOf(options, "passfile").empty())) // empty: libpq reads ~/.pgpass
+    if (!options || (!userElsewhere && itemsOf(options, "user").empty()) || itemsOf(options, "dbname").empty())
     {
         return false;
     }
@@ -172,13 +195,53 @@ bool validUrl(const std::string &url, bool userElsewhere)
     for (const std::string &host : hosts)
     {
         // a directory is a Unix socket, whose whole path has to fit its address (the longest port is assumed)
-        if (host.empty() || (('/' == host[0] || '@' == host[0]) &&
-                host.size() + std::strlen("/.s.PGSQL.65535") >= sizeof(sockaddr_un::sun_path)))
+        if (host.empty() || (isSocket(host) && host.size() + std::strlen("/.s.PGSQL.65535") >= sizeof(sockaddr_un::sun_path)))
         {
             return false;
         }
     }
     return true;
+}
+
+std::string tlsProblem(const std::string &url)
+{
+    const Conninfo options = parseUrl(url);
+    const std::string mode = valueOf(options, "sslmode");
+    const std::string authority = valueOf(options, "sslrootcert");
+    if (mode.empty())
+    {
+        return authority.empty() ? "" : "sslrootcert needs sslmode (require, verify-ca or verify-full): without it the "
+            "connection may go on without TLS";
+    }
+    if ("disable" == mode || "allow" == mode || "prefer" == mode)
+    {
+        return "sslmode must be require, verify-ca or verify-full: any other one lets the connection go on without TLS";
+    }
+    if ("require" != mode && "verify-ca" != mode && "verify-full" != mode)
+    {
+        return "sslmode must be exactly require, verify-ca or verify-full";
+    }
+    if (authority.empty() && "require" != mode)
+    {
+        return "sslmode verify-ca and verify-full need sslrootcert, the file of the certificate authority";
+    }
+    if (!authority.empty() && '/' != authority[0])
+    {
+        return "sslrootcert must be an absolute path";
+    }
+    for (const std::string &host : itemsOf(options, "host"))
+    {
+        if (isSocket(host))
+        {
+            return "sslmode has no effect on a Unix socket: name a host, or leave it out";
+        }
+    }
+    return {};
+}
+
+std::string urlOption(const std::string &url, const char *keyword)
+{
+    return valueOf(parseUrl(url), keyword);
 }
 
 std::vector<std::string> libpqVariables()
@@ -226,15 +289,21 @@ void onNotice(void *, const PGresult *notice)
 namespace {
 
 // libpq's text of a failed connect: kept when it says what the server or the resolver answered (it names the host and
-// the port); a refusal of an option quotes the option's value, and an old password file's path follows the answer.
-std::string connectFailure(const PGconn *pg)
+// the port); a refusal of an option quotes the option's value, an old password file's path follows the answer, and a
+// certificate authority that cannot be read is named by its path.
+std::string connectFailure(const PGconn *pg, const std::string &authority)
 {
-    const std::string text = PQerrorMessage(pg);
+    std::string text = PQerrorMessage(pg);
     if (0 != text.rfind("connection to server ", 0) && 0 != text.rfind("could not translate host name ", 0))
     {
         return "libpq refused the connection settings";
     }
-    return text.substr(0, text.find("password retrieved from file "));
+    text.erase(std::min(text.size(), text.find("password retrieved from file ")));
+    for (std::size_t at; !authority.empty() && std::string::npos != (at = text.find(authority));)
+    {
+        text.replace(at, authority.size(), "(sslrootcert)");
+    }
+    return text;
 }
 
 }
@@ -283,11 +352,12 @@ bool PgConn::connect(const std::string &url, std::int64_t timeoutMs, std::string
     // what is left of the budget for one setup statement (at least 1 ms: a passed deadline then fails it at once)
     auto left = [deadline] { return std::max<std::int64_t>(1, (deadline - nowNs()) / 1'000'000); };
     const bool userElsewhere = std::any_of(options.begin(), options.end(), [](const auto &o) { return "user" == o.first; });
-    if (!pg::validUrl(url, userElsewhere))
+    if (!pg::validUrl(url, userElsewhere) || !pg::tlsProblem(url).empty())
     {
         error = "the PostgreSQL URL is not valid"; // never libpq's text, which quotes it
         return false;
     }
+    const std::string authority = pg::urlOption(url, "sslrootcert");
     std::vector<const char *> keys{ "dbname" };
     std::vector<const char *> values{ url.c_str() };
     for (const auto &[key, value] : options)
@@ -300,7 +370,7 @@ bool PgConn::connect(const std::string &url, std::int64_t timeoutMs, std::string
     m_pg = PQconnectStartParams(keys.data(), values.data(), 1);
     if (nullptr == m_pg || CONNECTION_BAD == PQstatus(m_pg))
     {
-        error = nullptr == m_pg ? "out of memory" : connectFailure(m_pg);
+        error = nullptr == m_pg ? "out of memory" : connectFailure(m_pg, authority);
         close();
         return false;
     }
@@ -310,7 +380,7 @@ bool PgConn::connect(const std::string &url, std::int64_t timeoutMs, std::string
     {
         if (PGRES_POLLING_FAILED == st)
         {
-            error = connectFailure(m_pg);
+            error = connectFailure(m_pg, authority);
             close();
             return false;
         }

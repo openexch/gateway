@@ -403,6 +403,58 @@ def case_config_postgres(ctx):
     stop_clean(p, "the console's URL")
 
 
+def case_postgres_tls(ctx):
+    """sslmode against a server without TLS (no fallback), then with it: the authority and the host name decide, and a
+    file of the authority that is gone is not named by its path."""
+    def attempt(query, instance, host="127.0.0.1"):
+        url = ctx.pg.fresh("tls").replace("@127.0.0.1:", f"@{host}:")
+        return ctx.projector(url + query, "embedded", instance, f"tls-{instance}.log")
+
+    def refused(p, answer):
+        check(wait_for(lambda: answer in text_of(p), 20), f"no '{answer}':\n{text_of(p)}")
+        time.sleep(4 * PG_RETRY_MS / 1000.0)
+        state = health(p)["projector"]["schema"]["state"]
+        tables = ctx.pg.sql("tls", "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
+        check(state not in ("applied", "present") and tables == "0", f"connected all the same: {state}, {tables} tables")
+
+    def connected(p, what):
+        check(wait_for(lambda: (health(p) or {}).get("projector", {}).get("schema", {}).get("state") == "applied", 20),
+              f"{what}: not connected:\n{text_of(p)}")
+        on = ctx.pg.sql("tls", "SELECT bool_and(s.ssl) FROM pg_stat_ssl s JOIN pg_stat_activity a USING (pid) WHERE "
+                               "a.application_name = 'oe-projector'")
+        check(on == "t", f"{what}: a connection without TLS ({on})")
+        stop_clean(p, what)
+
+    p = attempt("?sslmode=require", 1)
+    refused(p, "server does not support SSL, but SSL was required")
+    stop_clean(p, "require without TLS")
+
+    authority, key, other = (os.path.join(ctx.work, n) for n in ("server.crt", "server.key", "other.crt"))
+    for crt, name in ((authority, key), (other, key + ".other")):
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=gw-test",
+                        "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", name, "-out", crt], check=True,
+                       capture_output=True)
+    data = "/var/lib/postgresql/data/"
+    docker("cp", authority, f"{ctx.pg.name}:{data}server.crt")
+    docker("cp", key, f"{ctx.pg.name}:{data}server.key")
+    docker("exec", ctx.pg.name, "sh", "-c", f"chown postgres {data}server.* && chmod 600 {data}server.key")
+    ctx.pg.sql("postgres", "ALTER SYSTEM SET ssl = on")
+    ctx.pg.sql("postgres", "SELECT pg_reload_conf()")
+
+    connected(attempt("?sslmode=require", 2), "require")
+    connected(attempt(f"?sslmode=verify-full&sslrootcert={authority}", 3), "verify-full")
+    connected(attempt(f"?sslmode=verify-ca&sslrootcert={authority}", 4, "localhost"), "verify-ca")
+    p = attempt(f"?sslmode=verify-full&sslrootcert={authority}", 5, "localhost")
+    refused(p, "does not match host name")
+    stop_clean(p, "another host name")
+    p = attempt(f"?sslmode=verify-ca&sslrootcert={other}", 6)
+    refused(p, "certificate verify failed")
+    os.remove(other)
+    refused(p, 'root certificate file "(sslrootcert)" does not exist')
+    check(other not in text_of(p) + json.dumps(health(p)), "the authority's path is printed")
+    stop_clean(p, "another authority")
+
+
 def case_schema(ctx):
     url = ctx.pg.fresh("schema1")
     a = ctx.projector(url, "embedded", 1, "schema-a.log")
@@ -780,6 +832,7 @@ def case_driver_embedded(ctx):
 CASES = {
     "config": case_config,
     "config_postgres": case_config_postgres,
+    "postgres_tls": case_postgres_tls,
     "schema": case_schema,
     "rebuild": case_rebuild,
     "lease_takeover": case_lease_takeover,

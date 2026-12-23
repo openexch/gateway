@@ -1,6 +1,8 @@
 #include "gateway/common/SettingsReader.h"
 
 #include <charconv>
+#include <filesystem>
+#include <fstream>
 
 #include "gateway/common/PgConn.h"
 
@@ -21,8 +23,21 @@ void checkPgUrl(SettingsReader &r, const std::string &name, const std::string &u
     if (!pg::validUrl(url, !userSetting.empty()))
     {
         r.problem(prefix + name + " must be a postgresql:// or postgres:// URL (" + (userSetting.empty() ? "user@" : "") +
-            "host:port/database" + (userSetting.empty() ? "" : ", the user in " + userSetting) + "; ?passfile=<path> is the "
-            "only parameter; in a name or password, '@', '/', ':' and '%' are written percent-encoded)");
+            "host:port/database" + (userSetting.empty() ? "" : ", the user in " + userSetting) + "; the parameters are "
+            "passfile, sslmode and sslrootcert, each once; in a name or password, '@', '/', ':' and '%' are written percent-encoded)");
+        return;
+    }
+    std::string problem = pg::tlsProblem(url);
+    const std::string authority = pg::urlOption(url, "sslrootcert");
+    std::error_code ec;
+    if (problem.empty() && !authority.empty() &&
+        (!std::filesystem::is_regular_file(authority, ec) || !std::ifstream(authority)))
+    {
+        problem = "the file of sslrootcert does not exist or cannot be read";
+    }
+    if (!problem.empty())
+    {
+        r.problem(prefix + name + ": " + problem);
     }
 }
 

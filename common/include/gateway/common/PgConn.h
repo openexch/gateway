@@ -70,11 +70,19 @@ constexpr std::int64_t TIMEOUT_MAX_MS = 2'147'483'647;
 constexpr std::int64_t KEEPALIVE_MAX_S = 32'767;
 constexpr std::int64_t KEEPALIVE_MAX_COUNT = 127;
 
-// postgresql://user[:password]@host[:port]/database[?passfile=<path>] (or postgres://), what libpq takes at a connect:
-// user, host and database are named, `passfile` is the only parameter and comes once, the ports are ports and as many
+// postgresql://user[:password]@host[:port]/database (or postgres://), what libpq takes at a connect: user, host and
+// database are named, the only parameters are passfile, sslmode and sslrootcert, each once, the ports are ports and as many
 // as the hosts (or one), and '@' stands only where the user part ends (libpq reads a name or password holding a plain
 // '@', '/' or ':' as another part of the URL). `userElsewhere`: the user is another setting and may be left out.
 bool validUrl(const std::string &url, bool userElsewhere = false);
+
+// What is wrong with the TLS parameters of a valid URL, "" when nothing is; never a value. A URL that names sslmode
+// demands TLS (require, verify-ca, verify-full), and a verified one names its certificate authority, so that neither a
+// fallback nor libpq's default file decides. Without sslmode the connection is libpq's default.
+std::string tlsProblem(const std::string &url);
+
+// One option of a valid URL as libpq reads it (user, sslrootcert, ...), "" when the URL has none.
+std::string urlOption(const std::string &url, const char *keyword);
 
 // Every environment variable by which libpq changes a connection behind the URL: those of its options, and those it
 // reads on its own. HOME is not one of them (~/.pgpass and ~/.postgresql; systemd sets it for every unit).
