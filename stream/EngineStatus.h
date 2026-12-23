@@ -26,6 +26,9 @@
 //
 // Fields and where each comes from (null = no source; a UI renders null as a dash):
 //   node.id                  the configured member id (STREAM_*_NODE_ENDPOINTS), checked against <p>member_id
+//   node.machine             the machine the node runs on, as configured (STREAM_*_NODE_MACHINES), never measured: there
+//                            for an unreachable node too. Null = not configured; a part left empty is null. Public with
+//                            the rest of the frame
 //   node.role                /health role (leader, follower, candidate); unreachable = this node's own poll failed
 //   node.live                /health status 200
 //   node.recovery            /health recovery (the node's own readiness reason, "ready" when ready)

@@ -2,6 +2,7 @@
 #define GATEWAY_COMMON_SETTINGS_H
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -205,17 +206,32 @@ struct GatewaySettings
     std::vector<std::string> warnings;           // boot WARN lines (a setting accepted but not recommended)
 };
 
+// The machine a node runs on, as configured (nothing measures it). A part that was left empty is nullopt; at least one
+// is known.
+struct NodeMachine
+{
+    std::optional<std::string> type;
+    std::optional<std::int64_t> vcpu;
+    std::optional<std::int64_t> memoryMiB;
+    std::optional<std::string> zone;
+};
+
 // One cluster node's own probe endpoint (cluster-kit NodeEndpoint: /health, /ready, /metrics), as configured.
 struct NodeEndpoint
 {
     std::int64_t memberId = 0;
     std::string host;
     std::uint16_t port = 0;
+    std::optional<NodeMachine> machine{}; // from STREAM_*_NODE_MACHINES; nullopt = not configured
 };
 
 // "<memberId>@<host>:<port>[,...]" -> the list, or nullopt with `error`. Member ids are distinct (one row per node). An
 // IPv6 host is written in brackets ("0@[fd00::1]:9090"); `host` holds the address without them.
 std::optional<std::vector<NodeEndpoint>> parseNodeEndpoints(const std::string &text, std::string &error);
+
+// "<memberId>@<type>;<vcpu>;<memoryMiB>;<zone>[,...]" -> member id to machine, or nullopt with `error`. A part may be
+// empty (unknown), not all four. Member ids are distinct.
+std::optional<std::map<std::int64_t, NodeMachine>> parseNodeMachines(const std::string &text, std::string &error);
 
 struct StreamSettings
 {

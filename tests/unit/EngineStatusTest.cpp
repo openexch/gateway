@@ -409,6 +409,36 @@ TEST(engine_version_and_build_commit)
     CHECK(!node(core, 2).version && !node(core, 2).buildCommit);
 }
 
+// machine is configuration: there before the first poll and for a node that does not answer; null without an entry, a
+// null part where it is unknown, escaped like every string, and nothing of the endpoint beside it.
+TEST(engine_node_machine)
+{
+    std::vector<en::NodeEndpointSpec> specs = three();
+    specs[0].machine = openexchange::gateway::NodeMachine{ "e2-standard-2", 2, 8192, "europe-west1-b" };
+    specs[1].machine = openexchange::gateway::NodeMachine{ std::nullopt, 4, std::nullopt, "a\"b" };
+    const en::ClusterModel noneMe(en::Flavor::MATCHING_ENGINE, {});
+    en::ClusterModel core(en::Flavor::CORE, specs);
+    for (const bool polled : { false, true })
+    {
+        if (polled)
+        {
+            core.ingest({ silent(), answered(health("LEADER", 3, 10, 10), coreMetrics(1, 8192, 5)), silent() }, 50'000);
+        }
+        const std::string text = en::engineFrame(core, noneMe);
+        const json::object f = parsed(text);
+        const json::array &rows = f.at("core").at("nodes").as_array();
+        CHECK(json::parse(R"({"type":"e2-standard-2","vcpu":2,"memoryMiB":8192,"zone":"europe-west1-b"})") ==
+            rows.at(0).at("machine"));
+        CHECK(json::parse(R"({"type":null,"vcpu":4,"memoryMiB":null,"zone":"a\"b"})") == rows.at(1).at("machine"));
+        CHECK(rows.at(2).at("machine").is_null());
+        CHECK(std::string::npos == text.find("10.0.0."));
+        if (polled)
+        {
+            CHECK("unreachable" == rows.at(0).at("role").as_string());
+        }
+    }
+}
+
 TEST(engine_null_fields)
 {
     // nothing configured: both blocks all null, no node rows
@@ -432,8 +462,8 @@ TEST(engine_null_fields)
     CHECK(3 == rows.size());
     for (const json::value &r : rows)
     {
-        for (const char *k : { "role", "live", "term", "commitPosition", "appliedPosition", "behindBytes", "entriesBehind",
-                 "version", "buildCommit", "error" })
+        for (const char *k : { "machine", "role", "live", "term", "commitPosition", "appliedPosition", "behindBytes",
+                 "entriesBehind", "version", "buildCommit", "error" })
         {
             CHECK_MSG(r.at(k).is_null(), std::string(k) + " is not null before the first poll");
         }
