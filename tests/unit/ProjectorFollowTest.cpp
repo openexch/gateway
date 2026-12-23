@@ -718,3 +718,20 @@ TEST(follow_fuzz_recovers)
         CHECK_MSG(false, "no recovery in the seed set");
     }
 }
+
+TEST(follow_login_refused_is_the_archives_own_answer)
+{
+    const std::string at = "\n[aeron_archive_async_connect_poll, aeron_archive_async_connect.c:386] ";
+    CHECK(loginRefusedBy("(22) Invalid argument" + at + "authentication rejected"));
+    CHECK(loginRefusedBy("(22) Invalid argument" + at + "authentication rejected\n[f, f.c:1] "));
+    for (const std::string &other : { std::string(), std::string("(22) Invalid argument"),
+             "(22) Invalid argument" + at + "unexpected response code: code=4",
+             "(22) Invalid argument" + at + "authentication rejected for another reason",
+             "(110) Connection timed out" + at + "archive connect timeout",
+             std::string("archive is not connected") })
+    {
+        CHECK_MSG(!loginRefusedBy(other), other);
+    }
+    // it fits a log record (247 characters) after the thread's and the longest usual source name
+    CHECK(std::string(LOGIN_REFUSED_TEXT).size() <= 200);
+}

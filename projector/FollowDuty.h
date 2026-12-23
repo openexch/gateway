@@ -134,6 +134,7 @@ struct FollowView
     std::uint64_t beatsDropped = 0;         // of those, the oldest dropped at HISTORY_PROJECTOR_BEAT_CANDIDATES
     HaltState halt;
     std::vector<std::string> sourceStates;  // per source: "<mark>/<role>/<blocked ms>"
+    std::vector<std::string> loginRefusedBy; // the sources whose archive refused the login at the last try
     std::uint64_t switches = 0;
     std::uint64_t holes = 0;
     std::uint64_t belowRange = 0;
@@ -144,6 +145,7 @@ struct FollowView
     std::uint64_t leaderAvoided = 0;
     std::uint64_t budgetSkips = 0;
     std::uint64_t refusedReplays = 0;
+    std::uint64_t refusedLogins = 0;        // tries, not sources
     std::uint64_t epochZeroRecords = 0;
     std::uint64_t foreignEpochRecordings = 0;
     std::uint64_t reReads = 0;

@@ -34,6 +34,10 @@ Cases (one per run, each starts its own cluster):
                EPOCH_MISMATCH, nothing written
   mtu          a projector whose HISTORY_PROJECTOR_JOURNAL_MTU differs from the recordings': every source refused with
                "replay MTU differs from the recording", nothing read, /ready false, the halt MTU
+  archive_login  the projector's key is not in CORE_ARCHIVE_READER_KEY_IDS on any member: the log names each member
+               and that setting once, /health and the counter say refused login, nothing is read; every member
+               restarted with the key: the state clears, the projection reaches the head. Then a member that is down is
+               not reported as a refusal
 
 On oe-projector-tc-faults (the frame sink drops or delays records of a configured source before the forward rule):
   holes        both followers holed, each lacking a record the other holds: read past each hole from the other, no
@@ -208,8 +212,8 @@ class Cluster:
             env = dict(os.environ, CLUSTER_NODE=str(m), CLUSTER_ADDRESSES="localhost,localhost,localhost",
                        CLUSTER_PORT_BASE=str(self.args.port_base), CLUSTER_PORT_STRIDE="100", BASE_DIR=d,
                        CORE_AUTH_KEYS=CORE_KEYS, CORE_NODE_PORT=str(self.node_port(m)),
-                       CORE_ARCHIVE_REPLAY_PROBE_STREAM=str(REPLAY_STREAM), **session_it.CORE_PROFILE_ENV,
-                       **self.extra)
+                       CORE_ARCHIVE_REPLAY_PROBE_STREAM=str(REPLAY_STREAM),
+                       **{**session_it.CORE_PROFILE_ENV, **self.extra})
             aeron_dir = f"{self.shm}/core{m}-core-{m}-driver"
             if self.args.core_driver == "external":
                 # the member's own external driver (its host's aeronmd): it outlives a member crash, like on a host
@@ -975,6 +979,59 @@ def case_mtu(args, cluster, pg, orders):
     pj.stop()
 
 
+def login_state(pj):
+    f = pj.follow()
+    _, body = http(pj.admin, "/metrics")
+    m = re.search(r"refused_logins_total (\d+)$", body or "", re.M)
+    return f.get("loginRefused"), f.get("counts", {}).get("refusedLogins"), int(m.group(1)) if m else None
+
+
+def case_archive_login(args, cluster, pg, orders):
+    setting = "CORE_ARCHIVE_READER_KEY_IDS"
+    check(orders.create(5) == 5, "5 orders acked")
+    pj = Projector(args, cluster, pg.fresh("pj_login"), 9, "l").start()
+    members = sorted(cluster.archive(i) for i in range(3))
+    check(wait_for(lambda: sorted((login_state(pj)[0] or {}).get("sources", [])) == members, 60),
+          "key missing: /health names every member as refusing the login", login_state(pj))
+    before = login_state(pj)[1] or 0
+    check(wait_for(lambda: (login_state(pj)[1] or 0) >= before + 6, 60), "key missing: the tries go on, counted")
+    refused, count, metric = login_state(pj)
+    check(refused is not None and setting in refused.get("detail", ""), "key missing: /health names the setting", refused)
+    check(metric is not None and metric >= count, "key missing: the counter of /metrics counts them", f"{count} {metric}")
+    status, _ = http(pj.admin, "/health")
+    check(status == 200 and not pj.ready() and pj.follow().get("appliedSeq") == 0, "key missing: up, not ready, nothing read")
+    time.sleep(1)  # the log is written behind the counters
+    lines = [x for x in pj.run_log().splitlines() if setting in x]
+    print("\n".join(lines), flush=True)
+    check(len(lines) == 3 and all(any(m in x for x in lines) for m in members),
+          "key missing: one line per member, not one per try", lines)
+    check("left: CONNECT_FAILED" not in pj.run_log(), "key missing: no line that reads like an unreachable source")
+
+    cluster.extra.pop(setting)  # the members' profile lists the key again
+    for i in range(3):
+        cluster.kill(i)
+    time.sleep(8)  # every connect now times out: no answer is not a refusal
+    check(wait_for(lambda: login_state(pj)[0] is None, 60), "members down: no refusal is reported", login_state(pj))
+    down = login_state(pj)[1]
+    time.sleep(5)
+    check(login_state(pj)[1] == down, "members down: nothing counted as a refusal", f"{down} {login_state(pj)}")
+    cluster.start()
+    check(wait_for(lambda: cluster.leader() is not None, 90, 0.5), "key listed: the core elected a leader")
+    ok, took, f = caught_up(pj, at_least=5)
+    check(ok, f"key listed: applied_seq reached the head in {took:.1f} s", f)
+    check(wait_for(pj.ready, 30), "key listed: ready")
+    check(login_state(pj)[0] is None and login_state(pj)[1] == down, "key listed: no refusal", login_state(pj))
+
+    m = member_of(cluster, pj.follow().get("endpoint"))
+    cluster.kill(m)
+    check(wait_for(lambda: member_of(cluster, pj.follow().get("endpoint")) not in (None, m), 60),
+          f"member {m} down: another source is read")
+    time.sleep(5)
+    check(login_state(pj)[0] is None and login_state(pj)[1] == down, "one member down: no refusal", login_state(pj))
+    print("\n".join(x for x in pj.run_log().splitlines() if "source " in x), flush=True)
+    pj.stop()
+
+
 def case_replay_cap(args, cluster, pg, orders):
     leader = cluster.leader()
     m = next(i for i in range(3) if i != leader)
@@ -1447,7 +1504,7 @@ def case_halt_restart(args, cluster, pg, orders):
 
 
 CASES = {"follow": case_follow, "successor": case_successor, "replays": case_replays, "epoch": case_epoch,
-         "mtu": case_mtu, "replay_cap": case_replay_cap, "long_overlap": case_long_overlap,
+         "mtu": case_mtu, "replay_cap": case_replay_cap, "archive_login": case_archive_login, "long_overlap": case_long_overlap,
          "regenesis": case_regenesis, "holes": case_holes, "above_one": case_above_one, "slow": case_slow,
          "writer_reset": case_writer_reset, "beat": case_beat, "beat_epoch": case_beat_epoch,
          "halt_restart": case_halt_restart}
@@ -1479,6 +1536,8 @@ def main():
     if args.case == "replay_cap":
         # one replay per archive and none reserved: the archive itself refuses a second reader (its cap is the only one)
         extra = {"CORE_ARCHIVE_MAX_CONCURRENT_REPLAYS": "1", "CORE_ARCHIVE_CLUSTER_RESERVED_REPLAYS": "0"}
+    if args.case == "archive_login":
+        extra = {"CORE_ARCHIVE_READER_KEY_IDS": ""}  # no reader is admitted
     cluster = Cluster(args, extra)
     driver = None
     pg = None

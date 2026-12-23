@@ -179,12 +179,26 @@ public:
         {
             out += (i ? "," : "") + q(f.sourceStates[i]);
         }
-        out += "]";
+        out += "],\"loginRefused\":";
+        if (f.loginRefusedBy.empty())
+        {
+            out += "null";
+        }
+        else
+        {
+            out += "{\"sources\":[";
+            for (std::size_t i = 0; i < f.loginRefusedBy.size(); ++i)
+            {
+                out += (i ? "," : "") + q(f.loginRefusedBy[i]);
+            }
+            out += "],\"detail\":" + q(projector::LOGIN_REFUSED_TEXT) + "}";
+        }
         out += ",\"counts\":{\"switches\":" + n(f.switches) + ",\"holes\":" + n(f.holes) + ",\"belowRange\":" +
             n(f.belowRange) + ",\"payloadConflicts\":" + a(m_stats.payloadConflicts) + ",\"schemaRefusals\":" +
             n(f.schemaRefusals) + ",\"mtuRefusals\":" + n(f.mtuRefusals) + ",\"behind\":" + n(f.behind) +
             ",\"leaderAvoided\":" + n(f.leaderAvoided) + ",\"budgetSkips\":" + n(f.budgetSkips) +
-            ",\"refusedReplays\":" + n(f.refusedReplays) + ",\"epochZeroRecords\":" + n(f.epochZeroRecords) +
+            ",\"refusedReplays\":" + n(f.refusedReplays) + ",\"refusedLogins\":" + n(f.refusedLogins) +
+            ",\"epochZeroRecords\":" + n(f.epochZeroRecords) +
             ",\"foreignEpochRecordings\":" + n(f.foreignEpochRecordings) + ",\"reReads\":" + n(f.reReads) +
             ",\"replaysStarted\":" + n(f.replaysStarted) + ",\"replayStops\":" + n(f.replayStops) +
             ",\"recordsApplied\":" + a(m_stats.recordsApplied) + ",\"skips\":" + a(m_stats.skips) +
@@ -247,6 +261,8 @@ public:
             std::to_string(f.foreignEpochRecordings));
         line("counter", "refused_replays_total", "Replay requests a source archive refused (its replay cap).",
             std::to_string(f.refusedReplays));
+        line("counter", "refused_logins_total", "Connects a source archive answered with a refused login (check "
+            "CORE_ARCHIVE_READER_KEY_IDS on the core members).", std::to_string(f.refusedLogins));
         line("counter", "behind_total", "Sources left for BEHIND.", std::to_string(f.behind));
         line("counter", "leader_avoided_total", "Switches away from the leader's archive.", std::to_string(f.leaderAvoided));
         return out;

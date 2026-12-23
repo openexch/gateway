@@ -200,6 +200,21 @@ bool betterSourceAvailable(const std::vector<SourceView> &sources, std::int64_t 
     return false;
 }
 
+bool loginRefusedBy(const std::string &connectError)
+{
+    // the client's message is "(22) Invalid argument" and, on a line of its own, "[function, file:line] <the answer>"
+    const std::string answer = "] authentication rejected";
+    for (std::size_t at = connectError.find(answer); std::string::npos != at; at = connectError.find(answer, at + 1))
+    {
+        const std::size_t end = at + answer.size();
+        if (end == connectError.size() || '\n' == connectError[end])
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::int64_t Backoff::leave(std::int64_t nowNs) noexcept
 {
 #ifdef PROJ_NC_NO_BACKOFF
