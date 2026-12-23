@@ -95,6 +95,17 @@ namespace json = boost::json;
 
 namespace {
 
+// The user ids of the demo market simulator (openexch/tools market-sim, its -bot-base, -bots-per-market and -canary-bot
+// defaults): ten bots for each of its seven markets, 900001 to 900070, and one canary. A market added there moves the end.
+constexpr std::int64_t SIMULATOR_FIRST_BOT = 900001;
+constexpr std::int64_t SIMULATOR_LAST_BOT = SIMULATOR_FIRST_BOT + 7 * 10 - 1;
+constexpr std::int64_t SIMULATOR_CANARY = 900999;
+
+bool isSimulatorUser(std::int64_t userId) noexcept
+{
+    return (userId >= SIMULATOR_FIRST_BOT && userId <= SIMULATOR_LAST_BOT) || SIMULATOR_CANARY == userId;
+}
+
 // Manual limits are valid only for the same asset the operator reviewed.
 // A stale asset number must not authorize a different asset after a reset.
 bool matchesAsset(const GatewaySettings &settings, std::int64_t id, const std::string &code)
@@ -1829,8 +1840,7 @@ void GatewayApi::moneyCommand(const Ex &ex, bool isDeposit)
             // The simulator has dedicated API-key identities. Neither a
             // bearer token nor a key for another user grants bot funding.
             std::int64_t limit = p.mode == PrincipalMode::DEMO ? limits.manual : 0;
-            if (m_s.fundedDemo && isDeposit && p.mode == PrincipalMode::API_KEY &&
-                ((p.userId >= 900001 && p.userId <= 900050) || p.userId == 900999))
+            if (m_s.fundedDemo && isDeposit && p.mode == PrincipalMode::API_KEY && isSimulatorUser(p.userId))
             {
                 limit = limits.simulator;
             }
