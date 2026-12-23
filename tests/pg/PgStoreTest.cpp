@@ -1,13 +1,15 @@
 // The users store against a real PostgreSQL (tests/pg/pg_it.py starts a throwaway container and removes it):
 // migration applied once under concurrency and recorded with its sha256, verify-only refusal, schema mismatch,
-// the users round trip with hashed tokens, a bounded wait on an unreachable server, and the demo-token stale window
-// over the real store (PG down with a cached token is served, then 503 after the stale bound).
+// a migration past its deadline (never half applied, tried again by the next call), the users round trip with hashed
+// tokens, a bounded wait on an unreachable server, and the demo-token stale window over the real store (PG down with a
+// cached token is served, then 503 after the stale bound).
 //
 // env: GW_TEST_PG_URL (the container's database), GW_TEST_PG_ADMIN_URL (the same server's postgres database, to create
 // fresh databases), GW_TEST_PG_PAUSE / GW_TEST_PG_UNPAUSE (shell commands that freeze and thaw the server).
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <optional>
@@ -44,6 +46,62 @@ PgSettings settingsFor(const std::string &url, bool migrate = true, int workers 
 std::string hashOf(const std::string &token)
 {
     return std::string(crypto::view(crypto::sha256(token)));
+}
+
+// The users schema under a normal deadline, for the cases whose store has a short one.
+void schemaUp(const std::string &url)
+{
+    PgUserStore s(settingsFor(url, true, 1, 10'000));
+    StoredUser u;
+    CHECK_MSG(StoreStatus::NOT_FOUND == s.findByToken(0, hashOf("none"), u), s.state());
+}
+
+// Waits until `query` answers `want` (at most 20 s); false when it never did.
+bool answers(const std::string &url, const std::string &query, const std::string &want)
+{
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (sql(url, query) != want)
+    {
+        if (std::chrono::steady_clock::now() > until)
+        {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return true;
+}
+
+// Calls the store until the schema is verified (at most 20 s); every refused call must be UNAVAILABLE.
+bool callsUntilReady(PgUserStore &s)
+{
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    StoredUser u;
+    StoreStatus st = s.findByToken(0, hashOf("none"), u);
+    while (StoreStatus::UNAVAILABLE == st && std::chrono::steady_clock::now() < until)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        st = s.findByToken(0, hashOf("none"), u);
+    }
+    return StoreStatus::NOT_FOUND == st;
+}
+
+// The sessions still at work besides the asking one: the store's own, also after the client dropped it.
+constexpr const char *OTHER_SESSIONS = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND "
+    "pid <> pg_backend_pid() AND backend_type = 'client backend' AND state <> 'idle' AND application_name <> 'locker'";
+
+// Calls the store until the migration itself passed the deadline (a slow machine may pass it on a step before), and
+// waits until the server is done with the dropped session.
+void migrationPastDeadline(PgUserStore &s, const std::string &url)
+{
+    StoredUser u;
+    bool reached = false;
+    for (int i = 0; i < 40 && !reached; ++i)
+    {
+        CHECK(StoreStatus::UNAVAILABLE == s.findByToken(0, hashOf("none"), u));
+        reached = 0 == s.state().find("migration failed");
+        CHECK_MSG(answers(url, OTHER_SESSIONS, "0"), "the dropped session never ended");
+    }
+    CHECK_MSG(reached, s.state());
 }
 
 }
@@ -166,6 +224,47 @@ TEST(pg_verify_only_and_mismatch)
     CHECK_MSG(older.state().find("schema mismatch: version 99 is recorded but unknown to this build") == 0, older.state());
 }
 
+// The first migration passes the deadline: the call is UNAVAILABLE, nothing of the migration stays, and the next calls
+// of the same store apply it whole.
+TEST(pg_migration_past_deadline_rolled_back_and_retried)
+{
+    const std::string url = freshDatabase("gw_late");
+    // the record table alone, held by another session: the migration creates its sequence and table, then waits here
+    sql(url, "CREATE TABLE gateway_schema_migrations (version INT PRIMARY KEY, name TEXT NOT NULL, sha256 TEXT NOT NULL, "
+        "applied_at TIMESTAMPTZ NOT NULL DEFAULT now())");
+    PGconn *locker = PQconnectdb(url.c_str());
+    PGresult *r = PQexec(locker, "SET application_name = 'locker'; BEGIN; LOCK TABLE gateway_schema_migrations IN SHARE MODE");
+    CHECK_MSG(PGRES_COMMAND_OK == PQresultStatus(r), PQresultErrorMessage(r));
+    PQclear(r);
+    PgUserStore s(settingsFor(url, true, 1, 500));
+    migrationPastDeadline(s, url);
+    CHECK(sql(url, "SELECT count(*) FROM gateway_schema_migrations") == "0");
+    CHECK(sql(url, "SELECT to_regclass('users') IS NULL AND to_regclass('demo_user_seq') IS NULL") == "t");
+    PQclear(PQexec(locker, "COMMIT"));
+    PQfinish(locker);
+    CHECK_MSG(callsUntilReady(s), s.state());
+    CHECK(s.state() == "ready");
+    CHECK(sql(url, "SELECT count(*) FROM gateway_schema_migrations") == "1");
+    CHECK(sql(url, "SELECT to_regclass('users') IS NOT NULL AND to_regclass('demo_user_seq') IS NOT NULL") == "t");
+}
+
+// The client leaves at its deadline while no single statement is over the server's: the server may still commit. Then
+// the migration is there whole and recorded, and the next calls verify it instead of applying it again.
+TEST(pg_migration_committed_after_deadline_is_not_applied_twice)
+{
+    const std::string url = freshDatabase("gw_late_commit");
+    const char *slow = "CREATE TABLE users (token_hash BYTEA, user_id BIGINT, username TEXT, password_hash TEXT, "
+        "token_issued_at TIMESTAMPTZ);\nSELECT pg_sleep(1.3);\nSELECT pg_sleep(1.3);\nCREATE TABLE late_b (x INT);";
+    PgUserStore s(settingsFor(url), { Migration{ 1, "slow", slow, "sha-of-slow" } });
+    migrationPastDeadline(s, url);
+    const std::string recorded = sql(url, "SELECT count(*) FROM gateway_schema_migrations");
+    const std::string tables = sql(url, "SELECT count(*) FROM pg_tables WHERE tablename IN ('users', 'late_b')");
+    std::printf("after the deadline: recorded=%s tables=%s\n", recorded.c_str(), tables.c_str());
+    CHECK_MSG("1" == recorded && "2" == tables, "recorded " + recorded + ", tables " + tables);
+    CHECK_MSG(callsUntilReady(s), s.state());
+    CHECK(sql(url, "SELECT count(*) FROM gateway_schema_migrations") == "1");
+}
+
 TEST(pg_unreachable_is_bounded)
 {
     // nothing listens: refused at once
@@ -178,6 +277,7 @@ TEST(pg_unreachable_is_bounded)
 
     // a frozen server: the statement deadline bounds the wait, then the connection is replaced
     const std::string url = freshDatabase("gw_frozen");
+    schemaUp(url);
     PgUserStore s(settingsFor(url, true, 1, 500));
     CHECK(StoreStatus::NOT_FOUND == s.findByToken(0, hashOf("t"), u));
     run("GW_TEST_PG_PAUSE");
@@ -194,6 +294,7 @@ TEST(pg_unreachable_is_bounded)
 TEST(pg_demo_token_stale_window)
 {
     const std::string url = freshDatabase("gw_stale");
+    schemaUp(url);
     PgSettings ps = settingsFor(url, true, 1, 500);
     ps.retryMs = 300;
     PgUserStore store(ps);
