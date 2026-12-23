@@ -238,6 +238,8 @@ public:
         return b;
     }
 
+    bool marketHalted = false; // market 1 in the next config reports
+
     std::vector<std::uint8_t> configReport(std::int64_t correlationId)
     {
         std::vector<std::uint8_t> b(1024, 0);
@@ -255,7 +257,7 @@ public:
                 .maxPrice(1'000'000'000'000'000LL).lotSize(1).minQuantity(1).maxQuantity(1'000'000).minNotional(0)
                 .maxNotional(1'000'000'000'000LL).riskConfigVersion(1).gateState(money::GateState::OPEN);
             m.gateReasons().clear();
-            m.circuitBreaker(money::BoolFlag::FALSE);
+            m.circuitBreaker(marketHalted ? money::BoolFlag::TRUE : money::BoolFlag::FALSE);
         }
         auto &a = r.assetsCount(configVersion > 0 ? 2 : 0);
         if (configVersion > 0)
@@ -303,14 +305,16 @@ public:
         return b;
     }
 
-    std::vector<std::uint8_t> admission(std::int32_t marketId, money::GateState::Value state, std::int64_t position)
+    // haltedBy other than NONE: the market is halted (circuitBreaker TRUE)
+    std::vector<std::uint8_t> admission(std::int32_t marketId, money::GateState::Value state, std::int64_t position,
+        money::HaltedBy::Value haltedBy = money::HaltedBy::NONE, bool startCheck = false)
     {
         std::vector<std::uint8_t> b(128, 0);
         money::AdmissionState a;
         a.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
-            .marketId(marketId).gateState(state).gateReason(money::GateReason::ADMIN).circuitBreaker(money::BoolFlag::FALSE)
-            .atUs(1).logPosition(position);
-        a.gateReasons().clear().admin(money::GateState::SUSPENDED == state);
+            .marketId(marketId).gateState(state).gateReason(money::GateReason::ADMIN).circuitBreaker(money::HaltedBy::NONE == haltedBy ? money::BoolFlag::FALSE : money::BoolFlag::TRUE)
+            .atUs(1).logPosition(position).haltedBy(haltedBy);
+        a.gateReasons().clear().admin(money::GateState::SUSPENDED == state && !startCheck).startCheck(startCheck);
         b.resize(money::MessageHeader::encodedLength() + a.encodedLength());
         return b;
     }

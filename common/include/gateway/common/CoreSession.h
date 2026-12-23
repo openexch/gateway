@@ -54,7 +54,7 @@
 //
 // Queries (53, 54, 55, 56) take a token of the session's query bucket (queryRateCount per queryRatePeriodMs, burst
 // queryBurst) before their offer and wait for one in submission order; commands never wait behind a query.
-// RequestOrderSnapshot replies (106, money schema 12) carry the request's correlation id, like the OrderSnapshotEnd: every
+// RequestOrderSnapshot replies (106) carry the request's correlation id, like the OrderSnapshotEnd: every
 // batch and its entries go to the request that id names, and only from the leadership term it was offered in; a batch
 // for an id the table no longer holds (a query that timed out) is dropped and counted as a late reply, never added to
 // another query. A requeued request takes no frame until it is offered again (its old offer's late frames are dropped),
@@ -132,6 +132,7 @@ struct SessionCounters
     std::uint64_t snapshotCountMismatch = 0; // snapshot replies whose End counted other rows than arrived (INTERNAL)
     std::uint64_t commandsOfferedUnregistered = 0; // stays 0: no command before the registration ack; counted where that rule would break
     std::uint64_t refusalWarnings = 0;   // WARN lines written for refused egress frames (rate limited)
+    std::uint64_t startCheckWarnings = 0; // start checks that lasted START_CHECK_QUIET_MS (logged once each)
 };
 
 template<typename Client>
@@ -220,6 +221,7 @@ public:
         const std::int64_t now = m_client.nanoTime(); // one clock for both passes (see "Requests")
         work += offerPass(now);
         work += expire(now);
+        watchStartCheck(now);
         return work;
     }
 
@@ -234,9 +236,13 @@ public:
         s.registered = registeredNow();
         s.sessionEpoch = static_cast<std::int64_t>(m_client.sessionEpoch());
         s.leaderMemberId = s.connected ? m_client.leaderMemberId() : -1;
+        s.coreUnknownVersion = m_coreUnknownVersion;
         s.lastKeepaliveOfferNs = m_lastKeepaliveNs;
         s.configLoaded = m_config.current().loaded();
         s.gateOpen = m_config.current().gateOpen();
+        const GateView &gate = m_config.current().global;
+        s.startCheckMs = m_startCheckSinceNs >= 0 && START_CHECK_BIT == gate.reasons
+            ? (m_client.nanoTime() - m_startCheckSinceNs) / MS : -1;
         s.timeoutStreak = m_timeoutStreak;
         s.inflight = static_cast<std::uint64_t>(m_entries.size());
         s.reoffers = m_counters.reoffers;
@@ -255,6 +261,8 @@ public:
         s.storageStarvedSeconds = m_storage.starvedSeconds(m_client.nanoTime());
     }
 
+    // the money schema version of the core's last frame when this build does not read it, -1 otherwise
+    std::int32_t coreUnknownVersion() const { return m_coreUnknownVersion; }
     const SessionCounters &counters() const { return m_counters; }
     static constexpr std::int64_t NO_TERM = INT64_MIN; // a leadership term no egress frame carries
     const Registrar &registrar() const { return m_registrar; }
@@ -777,6 +785,7 @@ private:
         }
 #endif
         const wire::Refusal refusal = m_decoder.decode(message.payload, message.length, *this);
+        noteCoreVersion(message, refusal);
         if (wire::Refusal::NONE != refusal)
         {
             const std::uint64_t refused = m_decoder.counters().refusedTotal();
@@ -792,6 +801,53 @@ private:
             finishFrame();
         }
         m_message = nullptr;
+    }
+
+    static constexpr std::uint32_t START_CHECK_BIT = 1u << wire::money::GateReason::START_CHECK;
+
+    // How long the core has been checking itself after a leader change. Every leader change has such a check and it
+    // ends within milliseconds; one that lasts START_CHECK_QUIET_MS is logged once.
+    void watchStartCheck(std::int64_t now)
+    {
+        const GateView &gate = m_config.current().global;
+        if (!gate.known() || 0 == (gate.reasons & START_CHECK_BIT))
+        {
+            m_startCheckSinceNs = -1;
+            m_startCheckLogged = false;
+            return;
+        }
+        if (m_startCheckSinceNs < 0)
+        {
+            m_startCheckSinceNs = now;
+        }
+        if (!m_startCheckLogged && now - m_startCheckSinceNs >= START_CHECK_QUIET_MS * MS)
+        {
+            m_startCheckLogged = true;
+            m_counters.startCheckWarnings++;
+            logLine(cluster_tools::runtime::LogLevel::WARN,
+                "session: the core has been checking itself after a leader change for %" PRId64
+                " ms; new orders and withdrawals are not taken", (now - m_startCheckSinceNs) / MS);
+        }
+    }
+
+    // The version the core speaks, from its last frame of the session's term: one this build does not read turns
+    // readiness red (nothing of the frame was read), a frame that passed the version gate clears it.
+    void noteCoreVersion(const cl::EgressMessage &message, wire::Refusal refusal)
+    {
+        if (message.leadershipTermId < m_client.leadershipTermId() || wire::Refusal::TRUNCATED == refusal ||
+            wire::Refusal::WRONG_SCHEMA == refusal)
+        {
+            return; // a stopped leader's late frame, or one that names no version of the money schema
+        }
+        const std::int32_t unknown = wire::Refusal::WRONG_VERSION == refusal
+            ? static_cast<std::int32_t>(m_decoder.lastRefusal().version) : -1;
+        if (unknown >= 0 && unknown != m_coreUnknownVersion)
+        {
+            logLine(cluster_tools::runtime::LogLevel::ERROR,
+                "session: the core sends money schema version %d, this build reads version %u only: not ready", unknown,
+                static_cast<unsigned>(wire::MONEY_SCHEMA_VERSION));
+        }
+        m_coreUnknownVersion = unknown;
     }
 
     // a frame that carried a head and its group entries is complete once decode() returned
@@ -865,8 +921,17 @@ private:
         }
     }
 
+    void noteConfigSource()
+    {
+        if (nullptr != m_message)
+        {
+            m_config.onSource(m_client.sessionEpoch(), m_message->leadershipTermId);
+        }
+    }
+
     void onAdmissionState(const wire::AdmissionState &admission) override
     {
+        noteConfigSource();
         m_config.onAdmission(admission);
         if (nullptr != m_listener)
         {
@@ -1082,6 +1147,7 @@ private:
     {
         m_frameTemplate = wire::tid::CORE_CONFIG_REPORT;
         m_frameCorrelation = head.correlationId;
+        noteConfigSource();
         m_config.beginReport(head);
     }
 
@@ -1177,6 +1243,9 @@ private:
     std::uint64_t m_keepalivesSeen = 0;
     std::int64_t m_lastKeepaliveNs = -1;
     std::uint32_t m_timeoutStreak = 0;
+    std::int32_t m_coreUnknownVersion = -1;
+    std::int64_t m_startCheckSinceNs = -1; // the first duty cycle that saw the global gate closed by START_CHECK
+    bool m_startCheckLogged = false;
     int m_exitCode = 0;
     cluster_tools::runtime::StorageStarvation m_storage;
     cluster_tools::runtime::ClientStorageFeed<Client> m_storageFeed;

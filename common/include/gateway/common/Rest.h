@@ -100,8 +100,16 @@ const char *nameOf(money::EventKind::Value v);
 bool terminal(money::OrderStatus::Value v);
 // The GateReasons bits as a JSON array of the schema's names ("BIT_<n>" for a bit this build does not name).
 std::string gateReasonsJson(std::uint32_t bits);
+// Who halted a market: "NONE" while it is not halted, "OPERATOR", "AUTOMATIC", or null when it is halted and the core
+// has not said by whom.
+std::string haltedByJson(bool circuitBreaker, std::optional<money::HaltedBy::Value> haltedBy);
+// The client text of a 503 answer to a core reject.
+const char *unavailableText(std::string_view code) noexcept;
 
 // ---- the status table: core reject -> HTTP status, code, keyFinal
+
+// The wait a START_CHECK answer asks for: the check after an ordinary leader change lasts about 5 ms.
+inline constexpr std::int64_t START_CHECK_RETRY_MS = 10;
 
 struct Mapping
 {
@@ -109,6 +117,7 @@ struct Mapping
     const char *code = "INTERNAL";
     bool keyFinal = false;          // a retry with the same Idempotency-Key replays this answer
     std::int64_t retryAfterMs = -1; // >= 0: send Retry-After
+    bool retryHint = false;         // and name the milliseconds in the body (START_CHECK)
     bool critical = false;          // a deployment error: logged CRITICAL
     bool defect = false;            // cannot reach a gateway (or a gateway defect): 500, logged ERROR
 };

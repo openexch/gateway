@@ -97,7 +97,8 @@ ApiResponse error(ErrorSpec s)
     r.status = s.status;
     r.body = "{\"error\":" + quote(s.text) + ",\"code\":" + quote(s.code) + ",\"reason\":" +
         (s.reason ? quote(*s.reason) : "null") + ",\"detail\":" + (s.detail ? quote(*s.detail) : "null") +
-        ",\"keyFinal\":" + (s.keyFinal ? "true" : "false") + "}";
+        ",\"keyFinal\":" + (s.keyFinal ? "true" : "false") +
+        (s.retryHint && s.retryAfterMs >= 0 ? ",\"retryAfterMs\":" + std::to_string(s.retryAfterMs) : std::string()) + "}";
     if (s.retryAfterMs >= 0)
     {
         const std::int64_t seconds = std::max<std::int64_t>(1, (s.retryAfterMs + 999) / 1000);

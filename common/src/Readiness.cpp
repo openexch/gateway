@@ -2,6 +2,8 @@
 
 #include <string_view>
 
+#include "gateway/common/Wire.h"
+
 namespace openexchange { namespace gateway {
 
 namespace {
@@ -9,6 +11,39 @@ namespace {
 bool fresh(std::int64_t lastNs, std::int64_t nowNs, std::int64_t boundMs)
 {
     return lastNs >= 0 && nowNs - lastNs <= boundMs * 1'000'000LL;
+}
+
+Condition coreVersion(const Status &s)
+{
+    Condition c{ condition::CORE_VERSION, s.coreUnknownVersion < 0 };
+    if (!c.ok)
+    {
+        c.detail = "the core sends money schema version " + std::to_string(s.coreUnknownVersion) +
+            ", this build reads version " + std::to_string(wire::MONEY_SCHEMA_VERSION) + " only";
+    }
+    return c;
+}
+
+Condition gateOpen(const Status &s)
+{
+    const bool checking = !s.gateOpen && s.startCheckMs >= 0;
+    Condition c{ condition::GATE_OPEN, s.gateOpen || (checking && s.startCheckMs < START_CHECK_QUIET_MS) };
+    if (!c.ok && checking)
+    {
+        c.detail = "the core has been checking itself after a leader change for " + std::to_string(s.startCheckMs) + " ms";
+    }
+    return c;
+}
+
+Condition matchVersion(const Status &s)
+{
+    Condition c{ condition::MATCH_VERSION, s.mdUnknownVersion < 0 };
+    if (!c.ok)
+    {
+        c.detail = "the matching engine sends order schema version " + std::to_string(s.mdUnknownVersion) +
+            ", which this build does not read";
+    }
+    return c;
 }
 
 }
@@ -20,8 +55,9 @@ std::vector<Condition> gatewayReadyConditions(const Status &s, std::int64_t nowN
         { condition::STORAGE_SPACE, !s.storageStarved },
         { condition::SESSION_CONNECTED, s.connected },
         { condition::SESSION_REGISTERED, s.registered },
+        coreVersion(s),
         { condition::CONFIG_LOADED, s.configLoaded },
-        { condition::GATE_OPEN, s.gateOpen },
+        gateOpen(s),
         { condition::KEEPALIVE_FRESH, fresh(s.lastKeepaliveOfferNs, nowNs, bounds.readyStaleMs) },
         { condition::TIMEOUT_STREAK, static_cast<std::int64_t>(s.timeoutStreak) < bounds.timeoutStreak },
         { condition::PUBLIC_LISTENER, s.publicListenerAccepting },
@@ -34,6 +70,7 @@ std::vector<Condition> gatewaySessionConditions(const Status &s)
         { condition::DRIVER_CONNECTED, s.driverConnected },
         { condition::SESSION_CONNECTED, s.connected },
         { condition::SESSION_REGISTERED, s.registered },
+        coreVersion(s),
     };
 }
 
@@ -42,6 +79,7 @@ std::vector<Condition> streamReadyConditions(const Status &s, std::int64_t nowNs
     return {
         { condition::DRIVER_CONNECTED, s.driverConnected },
         { condition::SESSION_REGISTERED, s.registered },
+        coreVersion(s),
         { condition::EVENT_GAP, !s.gapOpen },
         { condition::HEAD_PROBE_FRESH, fresh(s.lastHeadProbeNs, nowNs, bounds.readyStaleMs) },
         { condition::WS_LISTENER, s.wsListenerAccepting },
@@ -54,6 +92,7 @@ std::vector<Condition> projectorReadyConditions(const Status &s, std::int64_t no
         { condition::DRIVER_CONNECTED, s.driverConnected },
         { condition::LEASE_HELD, s.leaseHeld },
         { condition::SESSION_REGISTERED, s.registered },
+        coreVersion(s),
         { condition::HEAD_PROBE_FRESH, fresh(s.lastHeadProbeNs, nowNs, bounds.headFreshMs) },
         { condition::NOT_HALTED, !s.halted },
         { condition::BEAT_FRESH, s.lastBeatNs >= 0 && nowNs - s.lastBeatNs < bounds.readyLagMs * 1'000'000LL },
@@ -145,6 +184,7 @@ std::vector<Condition> marketDataReadyConditions(const Status &s, std::int64_t n
     return {
         { condition::DRIVER_CONNECTED, s.driverConnected },
         { condition::ME_SESSION, mdSession(s, nowNs, bounds) },
+        matchVersion(s),
         { condition::BOOK_FRESH, mdBooksFresh(s, nowNs, bounds) },
         { condition::JOURNAL_ATTACHED, s.mdJournalAttached },
         { condition::JOURNAL_FRESH, s.mdJournalFresh },
@@ -162,6 +202,7 @@ std::vector<Condition> marketDataBookConditions(const Status &s, std::int64_t no
 #endif
     return {
         { condition::ME_SESSION, mdSession(s, nowNs, bounds) },
+        matchVersion(s),
         { condition::BOOK_FRESH, mdBooksFresh(s, nowNs, bounds) },
         { condition::CLIENTS_SERVED, s.mdClientsServed },
     };
@@ -169,7 +210,7 @@ std::vector<Condition> marketDataBookConditions(const Status &s, std::int64_t no
 
 std::vector<Condition> marketDataSessionConditions(const Status &s, std::int64_t nowNs, const MarketDataReadyBounds &bounds)
 {
-    return { { condition::ME_SESSION, mdSession(s, nowNs, bounds) } };
+    return { { condition::ME_SESSION, mdSession(s, nowNs, bounds) }, matchVersion(s) };
 }
 
 std::vector<Condition> gatewayEdgeConditions(const Status &s, std::int64_t nowNs, const GatewayReadyBounds &bounds)
@@ -199,7 +240,8 @@ std::vector<Condition> marketDataEdgeConditions(const Status &s, std::int64_t no
     return { { condition::DRIVER_CONNECTED, s.driverConnected }, { condition::ME_SESSION, mdSession(s, nowNs, bounds) },
         { condition::BOOK_FRESH, mdBooksFresh(s, nowNs, bounds) } };
 #else
-    return { { condition::DRIVER_CONNECTED, s.driverConnected }, { condition::ME_SESSION, mdSession(s, nowNs, bounds) } };
+    return { { condition::DRIVER_CONNECTED, s.driverConnected }, { condition::ME_SESSION, mdSession(s, nowNs, bounds) },
+        matchVersion(s) };
 #endif
 }
 

@@ -72,6 +72,8 @@ const Golden IGNORED_FRAMES[] = {
     { "SettlementApplied", &JAVA_SETTLEMENT_APPLIED },
     { "SettleFault", &JAVA_SETTLE_FAULT },
     { "SettlementAppliedBatch", &JAVA_SETTLEMENT_APPLIED_BATCH },
+    { "ReferencePriceAck", &JAVA_REFERENCE_PRICE_ACK },
+    { "StartCheckState", &JAVA_START_CHECK_STATE },
 };
 
 // Counts every handler call; a refused frame must leave it at zero.
@@ -194,12 +196,12 @@ TEST(wire_refuses_every_other_version_by_name)
 {
     for (const Golden &g : REPLIES)
     {
-        for (const std::uint16_t version : { 0, 5, 6, 7, 8, 9, 10, 11, 13, 0xFFFF })
+        for (const std::uint16_t version : { 0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 0xFFFF })
         {
             std::vector<std::uint8_t> frame = *g.frame;
             putU16(frame, 6, version);
             expectRefused(std::string(g.name) + " version " + std::to_string(version), frame, Refusal::WRONG_VERSION,
-                "wrong_version (version " + std::to_string(version) + ", this build reads schema 2 version 12 only)");
+                "wrong_version (version " + std::to_string(version) + ", this build reads schema 2 version 14 only)");
         }
     }
 }
@@ -229,7 +231,7 @@ TEST(wire_refuses_unknown_templates)
 {
     // ids outside the money schema, and money templates the gateway neither reads nor ignores (commands it sends, the
     // forwarder's and the bridge's traffic, frames of channels it does not subscribe to); OrderFault 113 is ignored
-    for (const std::uint16_t id : { 0, 3, 7, 50, 54, 56, 60, 77, 80, 104, 105, 108, 114, 119, 0xFFFF })
+    for (const std::uint16_t id : { 0, 3, 7, 50, 54, 56, 60, 77, 80, 104, 105, 108, 114, 121, 0xFFFF })
     {
         std::vector<std::uint8_t> frame = JAVA_ADMIN_ACK_REGISTER;
         putU16(frame, 2, id);
@@ -301,11 +303,16 @@ TEST(wire_refuses_values_the_schema_does_not_name)
     flag[duplicateAt] = 2;
     expectRefused("OrderAck duplicate 2", flag, Refusal::BAD_VALUE, "(duplicate)");
 
-    // AdmissionState: gateReasons with bit 9 (no such GateReasons choice)
+    // AdmissionState: gateReasons with bit 12 (no such GateReasons choice)
     std::vector<std::uint8_t> reasons = JAVA_ADMISSION_STATE;
     const std::size_t reasonsAt = 8 + money::AdmissionState::gateReasonsEncodingOffset();
-    reasons[reasonsAt + 1] |= 0x02;
-    expectRefused("AdmissionState gateReasons bit 9", reasons, Refusal::BAD_VALUE, "(gateReasons)");
+    reasons[reasonsAt + 1] |= 0x10;
+    expectRefused("AdmissionState gateReasons bit 12", reasons, Refusal::BAD_VALUE, "(gateReasons)");
+
+    // AdmissionState: a haltedBy the schema does not name
+    std::vector<std::uint8_t> halted = JAVA_ADMISSION_STATE;
+    halted[8 + money::AdmissionState::haltedByEncodingOffset()] = 3;
+    expectRefused("AdmissionState haltedBy 3", halted, Refusal::BAD_VALUE, "(haltedBy)");
 
     // OrderReject reason 22 (a gap in CoreRejectReason)
     std::vector<std::uint8_t> reject = JAVA_ORDER_REJECT;
@@ -349,6 +356,9 @@ TEST(wire_an_ignored_template_is_still_checked)
         std::vector<std::uint8_t> v13 = *g.frame;
         putU16(v13, 6, 13);
         expectRefused(name + " v13", v13, Refusal::WRONG_VERSION);
+        std::vector<std::uint8_t> v15 = *g.frame;
+        putU16(v15, 6, 15);
+        expectRefused(name + " v15", v15, Refusal::WRONG_VERSION);
         std::vector<std::uint8_t> schema = *g.frame;
         putU16(schema, 4, 1);
         expectRefused(name + " schema 1", schema, Refusal::WRONG_SCHEMA);

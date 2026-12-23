@@ -164,7 +164,7 @@ public:
                 "session: %s", line->c_str());
         }
         m_bridge.publishConfig(std::move(config));
-        m_bridge.publishRegistered(m_session.registrar().isRegistered());
+        m_bridge.publishRegistered(m_session.registrar().isRegistered() && m_session.coreUnknownVersion() < 0);
         return work;
     }
     void fillStatus(Status &status) const override

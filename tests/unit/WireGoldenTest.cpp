@@ -231,7 +231,7 @@ TEST(wire_golden_corpus_is_the_pinned_core)
             " (tests/golden/regen.sh)");
     CHECK(GW_MONEY_SCHEMA_ID == MONEY_SCHEMA_ID);
     CHECK(GW_MONEY_SCHEMA_VERSION == MONEY_SCHEMA_VERSION);
-    CHECK(12 == MONEY_SCHEMA_VERSION);
+    CHECK(14 == MONEY_SCHEMA_VERSION);
 }
 
 namespace {
@@ -314,7 +314,8 @@ void replyCases()
     });
     replyCase(tid::ADMISSION_STATE, JAVA_ADMISSION_STATE, "AdmissionState", [](const Recorder &r) {
         return r.admission == AdmissionState{ i(109, 0, 1), money::GateState::SUSPENDED, money::GateReason::RECOVERY,
-            true, v(109, 0, 5), v(109, 0, 6), (1u << 3) | (1u << 8) };
+            true, v(109, 0, 5), v(109, 0, 6), (1u << money::GateReason::RECOVERY) | (1u << money::GateReason::ME_BEHAVIOR) |
+                (1u << money::GateReason::START_CHECK) | (1u << money::GateReason::MATCH_BEHIND), money::HaltedBy::OPERATOR };
     });
     replyCase(tid::CONFIG_APPLIED, JAVA_CONFIG_APPLIED, "ConfigApplied", [](const Recorder &r) {
         return r.configApplied == ConfigApplied{ money::ConfigKind::LIMITS, 0, static_cast<std::uint32_t>(i(112, 0, 3)),
@@ -461,6 +462,9 @@ void ignoredCases()
     ignoredCase(tid::SETTLEMENT_APPLIED, JAVA_SETTLEMENT_APPLIED);
     ignoredCase(tid::SETTLE_FAULT, JAVA_SETTLE_FAULT);
     ignoredCase(tid::SETTLEMENT_APPLIED_BATCH, JAVA_SETTLEMENT_APPLIED_BATCH);
+    // the reference price answer (to the price sender only) and the start check broadcast on CH_CONTROL
+    ignoredCase(tid::REFERENCE_PRICE_ACK, JAVA_REFERENCE_PRICE_ACK);
+    ignoredCase(tid::START_CHECK_STATE, JAVA_START_CHECK_STATE);
 }
 
 // Writes a little-endian int64 at a byte offset of a frame.
@@ -546,7 +550,7 @@ TEST(wire_decodes_max_wire_version_from_v12_frames)
 {
     constexpr std::size_t HEADER = 8;
     CHECK(59 == getBlockLength(JAVA_CORE_CONFIG_REPORT));
-    CHECK(12 == getU16(JAVA_CORE_CONFIG_REPORT, 6));
+    CHECK(14 == getU16(JAVA_CORE_CONFIG_REPORT, 6));
     {
         Recorder r;
         CHECK(decodeOnce(JAVA_CORE_CONFIG_REPORT, r));

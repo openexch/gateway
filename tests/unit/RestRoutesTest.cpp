@@ -530,6 +530,30 @@ TEST(routes_markets_and_status)
     const json::array adm = b.at("admission").as_array();
     CHECK(adm.size() == 2 && str(adm.at(0).as_object(), "marketId") == "0" && str(adm.at(0).as_object(), "gate") == "OPEN");
     CHECK(str(adm.at(1).as_object(), "circuitBreaker") == "true");
+    CHECK(str(adm.at(0).as_object(), "haltedBy") == "NONE");
+    // who halted a market, or null when the core has not said it
+    for (const auto &[who, text] : std::initializer_list<std::pair<std::optional<money::HaltedBy::Value>, const char *>>{
+             { money::HaltedBy::OPERATOR, "\"haltedBy\":\"OPERATOR\"" }, { money::HaltedBy::AUTOMATIC, "\"haltedBy\":\"AUTOMATIC\"" },
+             { std::nullopt, "\"haltedBy\":null" } })
+    {
+        auto halted = std::make_shared<session::CoreConfig>(*makeConfig());
+        halted->marketGates[0].haltedBy = who;
+        rig.setConfig(halted);
+        r = rig.call("GET", "/api/v2/status");
+        CHECK_MSG(r.body.find(std::string("\"circuitBreaker\":true,") + text + "}") != std::string::npos, what(r));
+    }
+    // the reasons of the start check and of a core or a matching engine that is behind
+    for (const auto &[bit, text] : std::initializer_list<std::pair<money::GateReason::Value, const char *>>{
+             { money::GateReason::START_CHECK, "START_CHECK" }, { money::GateReason::CORE_BEHIND, "CORE_BEHIND" },
+             { money::GateReason::MATCH_BEHIND, "MATCH_BEHIND" } })
+    {
+        auto closed = std::make_shared<session::CoreConfig>(*makeConfig(money::GateState::SUSPENDED));
+        closed->global.reasons = 1u << bit;
+        rig.setConfig(closed);
+        r = rig.call("GET", "/api/v2/status");
+        CHECK_MSG(str(body(r), "ready") == "false" && r.body.find(std::string("\"reasons\":[\"") + text + "\"]") != std::string::npos,
+            what(r));
+    }
     // gate SUSPENDED: status says so, with its reasons, and ready is false
     rig.setConfig(makeConfig(money::GateState::SUSPENDED));
     r = rig.call("GET", "/api/v2/status");
@@ -674,7 +698,7 @@ TEST(routes_reject_table_through_create)
     };
     rig.start();
     using R = money::CoreRejectReason;
-    for (const R::Value v : { R::INSUFFICIENT_FUNDS, R::GATE_CLOSED, R::CIRCUIT_BREAKER, R::RATE_LIMIT,
+    for (const R::Value v : { R::START_CHECK, R::CORE_BEHIND, R::MATCH_BEHIND, R::INSUFFICIENT_FUNDS, R::GATE_CLOSED, R::CIRCUIT_BREAKER, R::RATE_LIMIT,
              R::TOO_MANY_PENDING_REQUESTS, R::PRICE_OFF_TICK, R::UNKNOWN_MARKET, R::REQUEST_ID_PAYLOAD_MISMATCH,
              R::UNSUPPORTED_TIF, R::INVALID, R::UNAUTHORIZED_CLASS, R::HOLD_FAULT, R::ME_REJECTED })
     {
@@ -691,6 +715,84 @@ TEST(routes_reject_table_through_create)
     const HttpResult r = rig.call("POST", "/api/v2/orders", LIMIT_BUY, as(7, KEY_A));
     CHECK_MSG(503 == r.status && str(body(r), "code") == "ADMISSION_CLOSED" && str(body(r), "keyFinal") == "false" &&
             r.headers.count("retry-after"), what(r));
+}
+
+// An order the exchange did not take because it checks itself: a code and a text of its own, Retry-After, and the same
+// request (same key, same clientOrderId) is taken once afterwards, never answered as a duplicate of the refused one.
+TEST(routes_start_check_then_the_same_order_is_taken_once)
+{
+    Rig rig;
+    std::atomic<bool> checking{ true };
+    rig.core.hook = [&checking](const session::Command &c) -> std::optional<session::Outcome> {
+        if (checking.load())
+        {
+            return rejectOf(money::CoreRejectReason::START_CHECK, session::templateOf(c));
+        }
+        return std::nullopt;
+    };
+    rig.start();
+    const std::string order = R"({"marketId":"1","side":"BUY","type":"LIMIT","timeInForce":"GTC","price":"100",)"
+        R"("quantity":"0.5","clientOrderId":"0fa1b2c3-d4e5-4f60-8172-93a4b5c6d7e8"})";
+    for (int i = 0; i < 2; ++i)
+    {
+        const HttpResult r = rig.call("POST", "/api/v2/orders", order, as(7, KEY_A));
+        const json::object b = body(r);
+        CHECK_MSG(503 == r.status && str(b, "code") == "START_CHECK" && str(b, "keyFinal") == "false" &&
+                r.headers.count("retry-after") && "1" == r.headers.at("retry-after") && str(b, "retryAfterMs") == "10" &&
+                str(b, "error").find("send the same request again") != std::string::npos, what(r));
+    }
+    CHECK(0 == rig.core.applied.load());
+    checking = false;
+    HttpResult r = rig.call("POST", "/api/v2/orders", order, as(7, KEY_A));
+    CHECK_MSG(201 == r.status && str(body(r), "duplicate") == "false", what(r));
+    const std::string orderId = str(body(r), "orderId");
+    r = rig.call("POST", "/api/v2/orders", order, as(7, KEY_A));
+    CHECK_MSG(200 == r.status && str(body(r), "duplicate") == "true" && str(body(r), "orderId") == orderId, what(r));
+    CHECK(1 == rig.core.applied.load());
+    // every attempt reached the core with the same ids: the gateway kept nothing of the refused ones
+    std::lock_guard<std::mutex> l(rig.core.mutex);
+    CHECK(4 == rig.core.seen.size());
+    for (const session::Command &c : rig.core.seen)
+    {
+        const auto &create = std::get<wire::CreateOrder>(c);
+        CHECK(0x0fa1b2c3d4e54f60LL == create.clientOrderIdHigh && 0x1111111122224333LL == create.requestIdHigh);
+    }
+}
+
+// The withdraw reasons through the route, and the same withdrawal taken once afterwards.
+TEST(routes_withdraw_start_check_and_core_behind)
+{
+    using M = money::RejectReason;
+    Rig rig;
+    rig.treasury = true;
+    std::atomic<int> reason{ M::START_CHECK };
+    rig.core.hook = [&reason](const session::Command &c) -> std::optional<session::Outcome> {
+        if (!std::holds_alternative<session::Withdraw>(c) || M::NONE == reason.load())
+        {
+            return std::nullopt;
+        }
+        wire::WithdrawReject w;
+        w.reason = static_cast<M::Value>(reason.load());
+        session::Outcome o;
+        o.templateId = wire::tid::WITHDRAW;
+        o.reply = w;
+        return o;
+    };
+    rig.start();
+    HttpResult r = rig.call("POST", "/api/v2/balances/deposit", R"({"assetId":"2","amount":"5"})", as(7, KEY_A));
+    CHECK_MSG(200 == r.status, what(r));
+    const std::string withdraw = R"({"assetId":"2","amount":"2"})";
+    r = rig.call("POST", "/api/v2/balances/withdraw", withdraw, as(7, "w1"));
+    CHECK_MSG(503 == r.status && str(body(r), "code") == "START_CHECK" && str(body(r), "keyFinal") == "false" &&
+            r.headers.count("retry-after"), what(r));
+    reason = M::CORE_BEHIND;
+    r = rig.call("POST", "/api/v2/balances/withdraw", withdraw, as(7, "w1"));
+    CHECK_MSG(503 == r.status && str(body(r), "code") == "CORE_BEHIND" && str(body(r), "keyFinal") == "false" &&
+            r.body.find("retryAfterMs") == std::string::npos &&
+            0 == r.headers.count("retry-after"), what(r));
+    reason = M::NONE;
+    r = rig.call("POST", "/api/v2/balances/withdraw", withdraw, as(7, "w1"));
+    CHECK_MSG(200 == r.status && str(body(r), "available") == "3" && str(body(r), "duplicate") == "false", what(r));
 }
 
 TEST(routes_outcomes_504_503_overloaded)

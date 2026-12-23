@@ -164,7 +164,8 @@ public final class GoldenGateway {
         final AdmissionStateEncoder admission = new AdmissionStateEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
                 .marketId(i(109, 0, 1)).gateState(GateState.SUSPENDED).gateReason(GateReason.RECOVERY)
                 .circuitBreaker(BoolFlag.TRUE).atUs(v(109, 0, 5)).logPosition(v(109, 0, 6));
-        admission.gateReasons().clear().recovery(true).meBehavior(true);
+        admission.gateReasons().clear().recovery(true).meBehavior(true).startCheck(true).matchBehind(true);
+        admission.haltedBy(HaltedBy.OPERATOR);
         print("JAVA_ADMISSION_STATE", admission.encodedLength());
 
         final ConfigAppliedEncoder applied = new ConfigAppliedEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
@@ -339,6 +340,24 @@ public final class GoldenGateway {
             lines.next().tradeId(v(24, e, 1)).buyerUserId(v(24, e, 2)).sellerUserId(v(24, e, 3));
         }
         print("JAVA_SETTLEMENT_APPLIED_BATCH", batch.encodedLength());
+
+        // ORIGIN to a session that sent reference prices: never this gateway, but a known template all the same
+        final ReferencePriceAckEncoder prices = new ReferencePriceAckEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
+                .correlationId(v(119, 0, 1)).accepted(i(119, 0, 2)).refused(i(119, 0, 3))
+                .firstRefusedMarketId(i(119, 0, 4)).firstReason(ReferencePriceRefusal.NONE);
+        print("JAVA_REFERENCE_PRICE_ACK", prices.encodedLength());
+
+        // BROADCAST on CH_CONTROL on every change of a start check, and ORIGIN after a registration with that channel
+        final StartCheckStateEncoder check = new StartCheckStateEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
+                .atUs(v(120, 0, 1)).logPosition(v(120, 0, 2)).checksDropped(BoolFlag.FALSE)
+                .behindCause(CoreBehindCause.NONE).behindSeq(0).behindOrderId(0).behindSinceUs(0);
+        check.openParts().clear().match(true).money(true);
+        check.olderParts().clear().money(true);
+        final StartCheckStateEncoder.ChecksEncoder checks = check.checksCount(2);
+        for (int e = 1; e <= 2; e++) {
+            checks.next().term(v(120, e, 1)).checkTimeUs(v(120, e, 2));
+        }
+        print("JAVA_START_CHECK_STATE", check.encodedLength());
     }
 
     public static void main(final String[] args) {

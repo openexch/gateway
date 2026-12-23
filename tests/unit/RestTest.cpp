@@ -230,6 +230,9 @@ TEST(rest_status_table)
         { R::TOO_MANY_PENDING_REQUESTS, 429, "RATE_LIMITED", false, true },
         { R::GATE_CLOSED, 503, "ADMISSION_CLOSED", false, true },
         { R::CIRCUIT_BREAKER, 503, "ADMISSION_CLOSED", true, true },
+        { R::START_CHECK, 503, "START_CHECK", false, true }, // nothing recorded: send the same request again
+        { R::CORE_BEHIND, 503, "CORE_BEHIND", false, false },
+        { R::MATCH_BEHIND, 503, "MATCH_BEHIND", false, false },
     };
     std::set<int> covered;
     for (const Row &r : rows)
@@ -295,4 +298,16 @@ TEST(rest_status_table)
         }
     }
     CHECK(rest::mapMoneyReject(M::UNKNOWN_HOLD).defect);
+    // a withdrawal the core did not take: nothing recorded for its key; only the start check ends by itself
+    for (const auto &[reason, code, retryAfter] : std::initializer_list<std::tuple<M::Value, const char *, bool>>{
+             { M::START_CHECK, "START_CHECK", true }, { M::CORE_BEHIND, "CORE_BEHIND", false } })
+    {
+        const rest::Mapping m = rest::mapMoneyReject(reason);
+        CHECK_MSG(503 == m.status && std::string(m.code) == code && !m.defect && (m.retryAfterMs >= 0) == retryAfter,
+            M::c_str(reason));
+        if (m.keyFinal)
+        {
+            CHECK_MSG(false, std::string("keyFinal wrong for ") + M::c_str(reason));
+        }
+    }
 }

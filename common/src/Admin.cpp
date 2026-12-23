@@ -35,8 +35,23 @@ std::vector<Condition> readyConditions(const AdminView &v)
     return projectorReadyConditions(v.status, v.nowNs, v.projectorBounds);
 }
 
-// `extra`: members placed after "ready" (",\"role\":\"standby\"" for a projector).
-rt::HttpResponse readyResponse(const std::vector<Condition> &conditions, const std::string &extra = "")
+// {"core_version":"the core sends ..."}: the failing conditions that say why; empty when none does.
+std::string reasonsJson(const std::vector<Condition> &conditions)
+{
+    std::string out;
+    for (const Condition &c : conditions)
+    {
+        if (!c.ok && !c.detail.empty())
+        {
+            out += (out.empty() ? "{" : ",") + q(c.name) + ":" + q(c.detail);
+        }
+    }
+    return out.empty() ? out : out + "}";
+}
+
+// `extra`: members placed after "ready" (",\"role\":\"standby\"" for a projector). `reasons`: say why a condition
+// fails (the admin bind; the public listener names the conditions only).
+rt::HttpResponse readyResponse(const std::vector<Condition> &conditions, const std::string &extra = "", bool reasons = true)
 {
     rt::HttpResponse r;
     const std::vector<std::string> names = failing(conditions);
@@ -54,7 +69,12 @@ rt::HttpResponse readyResponse(const std::vector<Condition> &conditions, const s
     {
         r.body += (0 == i ? "" : ",") + q(names[i]);
     }
-    r.body += "]}\n";
+    r.body += "]";
+    if (const std::string why = reasonsJson(conditions); reasons && !why.empty())
+    {
+        r.body += ",\"reasons\":" + why;
+    }
+    r.body += "}\n";
     return r;
 }
 
@@ -180,6 +200,10 @@ std::string renderHealth(const AdminView &v, int &status)
     }
     out += v.frontHealth;
     out += ",\"ready\":" + std::string(b(failing(conditions).empty())) + ",\"conditions\":" + conditionsJson(conditions);
+    if (const std::string why = reasonsJson(conditions); !why.empty())
+    {
+        out += ",\"reasons\":" + why;
+    }
     out += ",\"aeronErrors\":" + std::to_string(s.aeronErrors) + ",\"logDropped\":" + std::to_string(v.logDropped);
     out += ",\"settings\":{";
     if (nullptr != v.settings)
@@ -368,7 +392,7 @@ rt::HttpResponse edgeRoute(std::string_view method, std::string_view target, con
     }
     // the id is a DNS label (parseEnvironmentId): nothing to escape
     return readyResponse(edgeConditions(view),
-        view.environmentId.empty() ? std::string() : ",\"environment\":\"" + view.environmentId + "\"");
+        view.environmentId.empty() ? std::string() : ",\"environment\":\"" + view.environmentId + "\"", false);
 }
 
 }}

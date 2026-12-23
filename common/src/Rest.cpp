@@ -456,6 +456,36 @@ std::string gateReasonsJson(std::uint32_t bits)
     return out + "]";
 }
 
+std::string haltedByJson(bool circuitBreaker, std::optional<money::HaltedBy::Value> haltedBy)
+{
+    if (!circuitBreaker)
+    {
+        return "\"NONE\"";
+    }
+    if (!haltedBy || money::HaltedBy::NONE == *haltedBy)
+    {
+        return "null";
+    }
+    return api::quote(money::HaltedBy::c_str(*haltedBy));
+}
+
+const char *unavailableText(std::string_view code) noexcept
+{
+    if (api::code::START_CHECK == code)
+    {
+        return "the exchange is checking itself after a leader change; nothing was recorded, send the same request again";
+    }
+    if (api::code::CORE_BEHIND == code)
+    {
+        return "the exchange is closed: its core is behind and an operator has to act; nothing was recorded";
+    }
+    if (api::code::MATCH_BEHIND == code)
+    {
+        return "the exchange is closed: its matching engine is behind; nothing was recorded";
+    }
+    return "order entry is closed";
+}
+
 bool namesOrder(std::uint16_t templateId) noexcept
 {
     return wire::tid::CANCEL_ORDER == templateId || wire::tid::AMEND_ORDER == templateId;
@@ -546,6 +576,17 @@ Mapping mapOrderReject(money::CoreRejectReason::Value reason, std::uint16_t refT
         case R::CIRCUIT_BREAKER:
             set(503, api::code::ADMISSION_CLOSED, true, 1000);
             break;
+        // the core recorded nothing for these three: neither the request id nor the client order id is taken
+        case R::START_CHECK:
+            set(503, api::code::START_CHECK, false, START_CHECK_RETRY_MS);
+            m.retryHint = true;
+            break;
+        case R::CORE_BEHIND:
+            set(503, api::code::CORE_BEHIND, false); // no Retry-After: it does not end by itself
+            break;
+        case R::MATCH_BEHIND:
+            set(503, api::code::MATCH_BEHIND, false);
+            break;
         default:
             // HOLD_FAULT, the ME_* family (an ME decision is never synchronous), FEED_HALTED and ME_LANE_INACTIVE
             // (ADMIN acks only), UNREGISTERED_SESSION and NOT_RESUMABLE (the session answers those itself), NONE
@@ -574,6 +615,16 @@ Mapping mapMoneyReject(money::RejectReason::Value reason)
         case R::REQUEST_ID_MISMATCH:
             m.status = 409;
             m.code = api::code::CONFLICT;
+            break;
+        case R::START_CHECK: // a withdrawal: nothing was recorded for its request id
+            m.status = 503;
+            m.code = api::code::START_CHECK;
+            m.retryAfterMs = START_CHECK_RETRY_MS;
+            m.retryHint = true;
+            break;
+        case R::CORE_BEHIND:
+            m.status = 503;
+            m.code = api::code::CORE_BEHIND;
             break;
         default:
             m.defect = true; // UNKNOWN_HOLD cannot reach a gateway; NONE is never a reject

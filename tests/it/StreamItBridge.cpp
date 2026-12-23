@@ -236,7 +236,7 @@ int main(int argc, char **argv)
                     }
                     else if ("bind" == verb)
                     {
-                        // the ME's genesis record as the ME journals it: config 1, ME behaviour 2 and wire ceiling 13
+                        // the ME's genesis record as the ME journals it: config 1, ME behaviour 2 and wire ceiling 14
                         // (the release genesis of the matching engine; the core records it, it does not gate on it), a
                         // ledger capacity above any run's orders; FRESH at journalSeq 1 under meEpoch = genesisId
                         std::vector<std::uint8_t> b(256, 0);
@@ -248,7 +248,7 @@ int main(int argc, char **argv)
                             .configVersion(1)
                             .behaviorVersion(2)
                             .ledgerCapacity(1'000'000)
-                            .maxWireVersion(13)
+                            .maxWireVersion(14)
                             .decision(money::ConfigDecision::FRESH);
                         b.resize(money::MessageHeader::encodedLength() + c.encodedLength());
                         queue.push_back(Frame{ std::move(b), "bind" });
@@ -263,7 +263,7 @@ int main(int argc, char **argv)
                         int market, buy;
                         in >> tradeId >> market >> takerOrder >> takerUser >> makerOrder >> makerUser >> price >> qty >> buy;
                         std::vector<std::uint8_t> b(256, 0);
-                        // the ME's own clock (epoch microseconds, money schema 12), as the matching engine stamps a
+                        // the ME's own clock (epoch microseconds, money schema 14), as the matching engine stamps a
                         // trade; never 0
                         const std::int64_t meNowUs = std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::system_clock::now().time_since_epoch()).count();

@@ -125,17 +125,20 @@ Admin endpoints are served on the admin bind only, from the moment the process b
 `/metrics` (Prometheus). Exact paths, `GET` only, no query string (405, 404, 400).
 
 `/ready` conditions, each failing one listed by name: `driver_connected`, `storage_space`,
-`session_connected`, `session_registered`, `config_loaded`, `gate_open`, `keepalive_fresh`, `timeout_streak`,
-`public_listener`. `/ready/session` checks only the driver and the session. `config_loaded` needs a core
-that has applied a configuration (config version above 0).
+`session_connected`, `session_registered`, `core_version`, `config_loaded`, `gate_open`, `keepalive_fresh`, `timeout_streak`,
+`public_listener`. `/ready/session` checks only the driver, the session and `core_version`. `config_loaded` needs a core
+that has applied a configuration (config version above 0). `core_version` fails while the core sends another money schema
+version than this build reads (`match_version` of `oe-marketdata`: the matching engine and the order schema); the answer
+names the version seen under `reasons`.
 
 `GET /ready/edge` is the one readiness served on the public listener of `oe-gateway`, `oe-stream` and
 `oe-marketdata`, for a load balancer's health check of that backend: the same answer shape as `/ready`, plus
 `"environment":"<id>"` when `<P>_ENVIRONMENT_ID` is set (a check from outside proves which environment answers at a
 public name), nothing else.
 oe-gateway: every `/ready` condition except `gate_open` (the gate is global, so it never tells one backend from
-another; while it is closed the routes answer for themselves and cancels, balances and withdrawals still flow).
-oe-stream: its `/ready`. oe-marketdata: `driver_connected` and `me_session` (never `book_fresh`: books are empty
+another; while it is closed the routes answer for themselves and cancels, balances and withdrawals still flow, withdrawals not
+while the core checks itself after a leader change or is behind).
+oe-stream: its `/ready`. oe-marketdata: `driver_connected`, `me_session` and `match_version` (never `book_fresh`: books are empty
 until the first order). `GET` only (405), no query string (400). On `oe-gateway` it is counted in
 `requests_total{route="ready_edge"}` and has its own per-source budget (`GATEWAY_EDGE_READY_SOURCE_RATE` 10/s, burst
 `GATEWAY_EDGE_READY_SOURCE_BURST` 20; a 429 with `Retry-After` past it).
@@ -154,7 +157,7 @@ exits 70, so the service manager restarts it.
 
 ## Wire
 
-Both binaries speak exactly the money schema `dependencies.lock` pins (id 2, version 12), through the
+Both binaries speak exactly the money schema `dependencies.lock` pins (id 2, version 14), through the
 cluster-tools codecs. Every egress frame is checked before any field is read. A wrong schema, any other
 version, an unknown template, wrong lengths, trailing bytes and unnamed enum values are refused. Refusals
 are counted in `gateway_decode_refused_total` and logged rate-limited (the first, then every 1000th, with
@@ -351,7 +354,7 @@ coalesce to the latest; fill frames never do. If the client has stopped reading,
 the blocked write and the connection ends as a socket close after `STREAM_WS_IDLE_MS`. The duty thread and
 other clients are not affected.
 
-`/ready` requires a registered session, no open event gap, a head probe answered within
+`/ready` requires a registered session, a core of this build's money schema version (`core_version`), no open event gap, a head probe answered within
 `STREAM_READY_STALE_MS` and the listener accepting. A closed admission gate does not affect it. `STREAM_READY_STALE_MS` must be above `STREAM_HEAD_PROBE_MS` and `STREAM_WS_PING_MS` below `STREAM_WS_IDLE_MS`; otherwise the process stops at boot.
 
 Engine status. Every connection gets an `engine` frame on connect and again on change, at most once per

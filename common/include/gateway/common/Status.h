@@ -12,7 +12,7 @@
 
 namespace openexchange { namespace gateway {
 
-inline constexpr std::size_t WIRE_IGNORED_SLOTS = 4; // at least wire::IGNORED_TEMPLATES.size() (CoreSession asserts it)
+inline constexpr std::size_t WIRE_IGNORED_SLOTS = 6; // at least wire::IGNORED_TEMPLATES.size() (CoreSession asserts it)
 // One readiness slot per supported catalog ID. Only expected markets participate in book freshness.
 inline constexpr std::size_t MD_MARKET_SLOTS = 64;
 
@@ -37,6 +37,10 @@ enum class TrustedProxyUse : std::uint8_t
 };
 const char *nameOf(TrustedProxyUse use) noexcept;
 
+// A start check is an ordinary part of a leader change and lasts milliseconds: up to this long it neither fails
+// readiness nor is logged.
+inline constexpr std::int64_t START_CHECK_QUIET_MS = 5000;
+
 struct Status
 {
     std::uint64_t sequence = 0;            // StatusBoardT stamps it
@@ -46,6 +50,8 @@ struct Status
     bool registered = false;               // the registration ack arrived (not "offered")
     std::int64_t sessionEpoch = 0;         // new sessions so far
     std::int32_t leaderMemberId = -1;      // -1 = no leader known
+    std::int32_t coreUnknownVersion = -1;  // the money schema version of the core's last frame when this build does not
+                                           // read it; -1 = none seen, or a frame of this build's version came after it
     std::int64_t lastKeepaliveOfferNs = -1; // monotonic ns of the last successful keepalive offer; -1 = never
     bool storageStarved = false;           // every connect attempt of the current episode was refused for storage space
     std::uint64_t storageStarvedSeconds = 0; // every starved second so far (closed episodes plus the current one)
@@ -53,6 +59,8 @@ struct Status
     // oe-gateway
     bool configLoaded = false;             // a config report is loaded
     bool gateOpen = false;                 // the global admission gate is OPEN
+    std::int64_t startCheckMs = -1;        // how long the global gate has been closed by the start check alone (the core
+                                           // checks itself after a leader change), as this session saw it; -1 = it is not
     std::uint32_t timeoutStreak = 0;       // request deadlines missed in a row (cleared by one reply)
     bool publicListenerAccepting = false;  // the REST listener accepts connections
     std::uint64_t inflight = 0;            // requests the session holds (offered or waiting to be offered)
@@ -80,6 +88,7 @@ struct Status
     std::int64_t mdLastHeartbeatNs = -1;   // monotonic ns of the last ClusterHeartbeat of this session; -1 = none
     std::int64_t mdLastMeFrameNs = -1;     // monotonic ns of the last ME frame of this session (heartbeat or any
                                            // order-schema frame of its term): the me_session liveness; -1 = none
+    std::int32_t mdUnknownVersion = -1;    // as coreUnknownVersion, of the ME's order schema
     std::int64_t mdMeEpoch = 0;            // the meEpoch of the last heartbeat (0 = none yet)
     std::array<MdMarketStatus, MD_MARKET_SLOTS> mdMarkets{};
     bool mdClientsServed = true;           // no frame waits for a client longer than MD_SEND_STALL_MS

@@ -29,6 +29,7 @@
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
 #include "com_openexchange_core_infrastructure_generated/OrderSnapshotBatch.h"
 #include "com_openexchange_core_infrastructure_generated/OrderSnapshotEnd.h"
+#include "com_openexchange_core_infrastructure_generated/ReferencePriceAck.h"
 #include "com_openexchange_core_infrastructure_generated/RegisterSession.h"
 #include "com_openexchange_core_infrastructure_generated/RequestCoreConfig.h"
 #include "com_openexchange_core_infrastructure_generated/RequestOrderEvents.h"
@@ -37,6 +38,7 @@
 #include "com_openexchange_core_infrastructure_generated/SettleFault.h"
 #include "com_openexchange_core_infrastructure_generated/SettlementApplied.h"
 #include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
 #include "com_openexchange_core_infrastructure_generated/UserBalances.h"
 #include "com_openexchange_core_infrastructure_generated/Withdraw.h"
 #include "com_openexchange_core_infrastructure_generated/WithdrawAck.h"
@@ -57,8 +59,8 @@ static_assert(MONEY_SCHEMA_VERSION == GW_MONEY_SCHEMA_VERSION,
 
 namespace {
 
-// GateReasons: one choice per GateReason value, bits 0..8 in money schema v12.
-constexpr std::uint32_t GATE_REASONS_BITS = (1u << 9) - 1;
+// GateReasons: one choice per GateReason value, bits 0..11 in money schema v14.
+constexpr std::uint32_t GATE_REASONS_BITS = (1u << 12) - 1;
 
 struct Layout
 {
@@ -70,7 +72,7 @@ struct Layout
     const char *groupName[2];
 };
 
-// The templates this build decodes, with the lengths of money schema v12 (from the exported codecs).
+// The templates this build decodes, with the lengths of money schema v14 (from the exported codecs).
 const Layout DECODED[] = {
     { tid::BALANCE_UPDATE, "BalanceUpdate", money::BalanceUpdate::sbeBlockLength(), 0, {}, {} },
     { tid::WITHDRAW_REJECT, "WithdrawReject", money::WithdrawReject::sbeBlockLength(), 0, {}, {} },
@@ -107,6 +109,9 @@ const Layout IGNORED[] = {
     { tid::SETTLE_FAULT, "SettleFault", money::SettleFault::sbeBlockLength(), 0, {}, {} },
     { tid::SETTLEMENT_APPLIED_BATCH, "SettlementAppliedBatch", money::SettlementAppliedBatch::sbeBlockLength(), 1,
         { money::SettlementAppliedBatch::Settlements::sbeBlockLength(), 0 }, { "settlements", "" } },
+    { tid::REFERENCE_PRICE_ACK, "ReferencePriceAck", money::ReferencePriceAck::sbeBlockLength(), 0, {}, {} },
+    { tid::START_CHECK_STATE, "StartCheckState", money::StartCheckState::sbeBlockLength(), 1,
+        { money::StartCheckState::Checks::sbeBlockLength(), 0 }, { "checks", "" } },
 };
 static_assert(std::size(IGNORED) == IGNORED_TEMPLATES.size(), "one layout per ignored template");
 
@@ -280,6 +285,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.atUs = d.atUs();
             m.logPosition = d.logPosition();
             m.gateReasons = gateReasonsOf(d.gateReasons().rawValue(), "gateReasons");
+            m.haltedBy = enumOf<money::HaltedBy>(d.haltedByRaw(), "haltedBy");
             h.onAdmissionState(m);
             return;
         }
