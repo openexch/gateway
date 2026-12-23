@@ -815,13 +815,26 @@ Order of frames after `subscribe` to `orders` and `fills`: `subscribed`, the ord
 events folded into the snapshot, then live `order` and `fill` frames above `asOf.eventSeq`. Subscribing to `fills`
 alone sends no snapshot; fills flow from the next event.
 
-`engine` frame fields: `core` and `matchingEngine` each hold `{configured, term, leaderId, nodes:[{id, role, live,
+`engine` frame fields: `core` and `matchingEngine` each hold `{configured, term, leaderId, nodes:[{id, machine, role, live,
 recovery, term, commitPosition, appliedPosition, behindBytes, entriesBehind, snapshot:{position, atUs, stateHash,
 agreement, kind}, version, buildCommit, error}], lastElection, snapshot:{position, atUs, agreement, comparedPosition,
 divergedNodes, divergedReplicas}}`
 (`lastElection` is null or `{atUs, previousLeaderId, leaderId, previousTerm, term, durationMs, observedGapMs}`);
 `bridge` is `{consumedJournalSeq, meJournalSeq, entriesBehind}`; `stream` is `{version, buildCommit}`, the build of
 the oe-stream instance that sent the frame (the values its `--version` prints). Fields with no source are `null`.
+
+A node's `machine` is `null` or `{type, vcpu, memoryMiB, zone}`, the machine the node runs on, so that a reader can judge
+the engines' timings against the hardware: `{"type":"e2-standard-2","vcpu":2,"memoryMiB":8192,"zone":"europe-west1-b"}`.
+`type` and `zone` are strings, `vcpu` and `memoryMiB` JSON integers; an unknown part is `null`. It is what the operator
+configured, not a measurement, so an `unreachable` node has it too. Two optional settings give it, both unset by default:
+
+| Setting | Value |
+|---|---|
+| `STREAM_CORE_NODE_MACHINES` | `<memberId>@<type>;<vcpu>;<memoryMiB>;<zone>[,...]` for nodes of `STREAM_CORE_NODE_ENDPOINTS` |
+| `STREAM_ME_NODE_MACHINES` | the same for nodes of `STREAM_ME_NODE_ENDPOINTS` |
+
+**Setting either one makes these values public**: the `engine` frame goes to anonymous connections, so anyone who can open
+the stream can read them. A node's address and host name are never part of the frame.
 
 `lastElection` is the election that made the present leader leader. `atUs`, `term` and `leaderId` come from that leader,
 so they are there for a cluster in its first term and after a restart of oe-stream; `previousLeaderId`, `previousTerm`

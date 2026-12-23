@@ -49,6 +49,13 @@ std::string boolean(const std::optional<bool> &v)
     return v ? (*v ? "true" : "false") : "null";
 }
 
+std::string machineJson(const std::optional<NodeMachine> &m)
+{
+    return m ? "{\"type\":" + str(m->type) + ",\"vcpu\":" + num(m->vcpu) + ",\"memoryMiB\":" + num(m->memoryMiB) +
+            ",\"zone\":" + str(m->zone) + "}"
+             : std::string("null");
+}
+
 std::string ids(const std::vector<std::int64_t> &v)
 {
     std::string out = "[";
@@ -732,7 +739,8 @@ std::string ClusterModel::json() const
     {
         const NodeView &n = m_nodes[i];
         out += (i ? ",{" : "{");
-        out += "\"id\":" + std::to_string(n.id) + ",\"role\":" + str(n.role) + ",\"live\":" + boolean(n.live) +
+        out += "\"id\":" + std::to_string(n.id) + ",\"machine\":" + machineJson(m_specs[i].machine) +
+            ",\"role\":" + str(n.role) + ",\"live\":" + boolean(n.live) +
             ",\"recovery\":" + str(n.recovery) + ",\"term\":" + num(n.term) + ",\"commitPosition\":" +
             num(n.commitPosition) + ",\"appliedPosition\":" + num(n.appliedPosition) + ",\"behindBytes\":" +
             num(n.behindBytes) + ",\"entriesBehind\":null,\"snapshot\":{\"position\":" + num(n.snapshot.position) +

@@ -374,6 +374,16 @@ build without a release stamp shows `unknown`. Fields no node supplies are null 
 behind, election duration, first entry position, order entry reopened. Each instance
 makes 2 x nodes HTTP requests per poll and adds nothing to the cluster log.
 
+A node's row can also say what machine it runs on, so that timings are read against the hardware. Set
+`STREAM_CORE_NODE_MACHINES` and `STREAM_ME_NODE_MACHINES` (both unset by default) to
+`<memberId>@<type>;<vcpu>;<memoryMiB>;<zone>[,...]`, for example
+`0@e2-standard-2;2;8192;europe-west1-b,1@e2-standard-2;2;8192;europe-west1-c`. A part may be empty (unknown), but there
+are always three semicolons and at least one known part. `type` and `zone` take 1 to 63 of `[A-Za-z0-9._-]`, `vcpu` 1 to
+4096, `memoryMiB` 1 to 67108864. A malformed value, a member id named twice or one the matching `_NODE_ENDPOINTS` does
+not list stops the process at boot (exit 78); a listed node without an entry has `machine` null. The values are
+configured, not measured. **Setting them makes them public**: the `engine` frame goes to anonymous connections too, so
+anyone who can open the stream can read them. Addresses and host names are never part of the frame.
+
 New settings with defaults: `STREAM_REQUEST_TIMEOUT_MS` 5000, `STREAM_WS_MAX_MESSAGE_BYTES` 65536,
 `STREAM_PG_QUEUE` 64, `STREAM_PG_STATEMENT_TIMEOUT_MS` 2000, `STREAM_PG_RETRY_MS` 1000,
 `STREAM_WS_SEND_BUFFER_BYTES` (default: the OS buffer), `STREAM_ENGINE_POLL_MS` 1000,

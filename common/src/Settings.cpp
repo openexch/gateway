@@ -69,6 +69,10 @@
 //   STREAM_CORE_NODE_ENDPOINTS and STREAM_ME_NODE_ENDPOINTS unset (<memberId>@<host>:<port>,...: each core and matching
 //   engine node's own HTTP endpoint, CLUSTER_PORT_BASE + nodeId x CLUSTER_PORT_STRIDE + 6, polled for the engine status
 //   feed; unset = that block is all null),
+//   STREAM_CORE_NODE_MACHINES and STREAM_ME_NODE_MACHINES unset (<memberId>@<type>;<vcpu>;<memoryMiB>;<zone>,...: the
+//   machine each of those nodes runs on, shown in the engine frame and so PUBLIC to anyone who can open the stream. A
+//   part may be empty (unknown), not all four; type and zone 1 to 63 of [A-Za-z0-9._-], vcpu 1 to 4096, memoryMiB 1 to
+//   67108864; every member id is one the matching _NODE_ENDPOINTS lists, a listed node may have no entry),
 //   STREAM_ENGINE_POLL_MS 1000 (one round of GET /health and GET /metrics on every configured node),
 //   STREAM_ENGINE_POLL_TIMEOUT_MS 500 (one request's deadline; a node that misses it is unreachable for that round),
 //   STREAM_ENGINE_FRAME_MIN_MS 1000 (the rate cap of the engine frame: a changed frame waits until the last one is this
@@ -1244,6 +1248,95 @@ std::optional<std::vector<NodeEndpoint>> parseNodeEndpoints(const std::string &t
     return out;
 }
 
+std::optional<std::map<std::int64_t, NodeMachine>> parseNodeMachines(const std::string &text, std::string &error)
+{
+    constexpr std::int64_t MAX_VCPU = 4096;
+    constexpr std::int64_t MAX_MEMORY_MIB = 67'108'864;
+    constexpr std::size_t MAX_NAME = 63;
+    static const std::string FORM = "expected <memberId>@<type>;<vcpu>;<memoryMiB>;<zone>[,...]";
+    const std::optional<std::vector<std::string>> items = splitList(text);
+    if (!items)
+    {
+        error = FORM + ", got an empty item in '" + text + "'";
+        return std::nullopt;
+    }
+    // an empty part is unknown (nullopt); false = a part that is neither empty nor valid
+    const auto name = [](const std::string &part, std::optional<std::string> &out) {
+        if (part.empty())
+        {
+            return true;
+        }
+        if (part.size() > MAX_NAME ||
+            part.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") != std::string::npos)
+        {
+            return false;
+        }
+        out = part;
+        return true;
+    };
+    const auto count = [](const std::string &part, std::int64_t max, std::optional<std::int64_t> &out) {
+        if (part.empty())
+        {
+            return true;
+        }
+        std::int64_t v = 0;
+        if (!parsePositiveDecimal(part, v) || v > max)
+        {
+            return false;
+        }
+        out = v;
+        return true;
+    };
+    std::map<std::int64_t, NodeMachine> out;
+    for (const std::string &item : *items)
+    {
+        const std::size_t at = item.find('@');
+        std::int64_t memberId = 0;
+        const bool idZero = at == 1 && '0' == item[0];
+        if (at == std::string::npos || !(idZero || parsePositiveDecimal(item.substr(0, at), memberId)))
+        {
+            error = FORM + " (memberId >= 0), got '" + item + "'";
+            return std::nullopt;
+        }
+        std::vector<std::string> parts;
+        for (std::size_t start = at + 1;;)
+        {
+            const std::size_t semicolon = item.find(';', start);
+            if (semicolon == std::string::npos)
+            {
+                parts.push_back(item.substr(start));
+                break;
+            }
+            parts.push_back(item.substr(start, semicolon - start));
+            start = semicolon + 1;
+        }
+        if (4 != parts.size())
+        {
+            error = FORM + " (always three semicolons, an unknown part left empty), got '" + item + "'";
+            return std::nullopt;
+        }
+        NodeMachine m;
+        if (!name(parts[0], m.type) || !count(parts[1], MAX_VCPU, m.vcpu) ||
+            !count(parts[2], MAX_MEMORY_MIB, m.memoryMiB) || !name(parts[3], m.zone))
+        {
+            error = FORM + " (type and zone 1 to 63 of [A-Za-z0-9._-], vcpu 1..4096, memoryMiB 1..67108864), got '" + item +
+                "'";
+            return std::nullopt;
+        }
+        if (!m.type && !m.vcpu && !m.memoryMiB && !m.zone)
+        {
+            error = "no part is known in '" + item + "' (leave the node out)";
+            return std::nullopt;
+        }
+        if (!out.emplace(memberId, std::move(m)).second)
+        {
+            error = "member id " + std::to_string(memberId) + " named twice (one machine per node)";
+            return std::nullopt;
+        }
+    }
+    return out;
+}
+
 ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt::DirProbe &probe)
 {
     ParseResult<StreamSettings> out;
@@ -1339,22 +1432,59 @@ ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt
         r.record("STREAM_WS_SEND_BUFFER_BYTES", "os", "default");
     }
 
-    for (const auto &[key, target] : { std::pair{ "STREAM_CORE_NODE_ENDPOINTS", &s.coreNodeEndpoints },
-             std::pair{ "STREAM_ME_NODE_ENDPOINTS", &s.meNodeEndpoints } })
+    struct NodeKeys
     {
-        const std::optional<std::string> text = r.optionalString(key, "<memberId>@<host>:<port>[,...]");
-        if (!text)
-        {
-            continue; // unset: no node of that engine is polled (recorded "(unset)")
-        }
+        std::string endpoints;
+        std::string machines;
+        std::vector<NodeEndpoint> *target;
+    };
+    for (const NodeKeys &k : { NodeKeys{ "STREAM_CORE_NODE_ENDPOINTS", "STREAM_CORE_NODE_MACHINES", &s.coreNodeEndpoints },
+             NodeKeys{ "STREAM_ME_NODE_ENDPOINTS", "STREAM_ME_NODE_MACHINES", &s.meNodeEndpoints } })
+    {
+        // unset: no node of that engine is polled (recorded "(unset)")
+        const std::optional<std::string> text = r.optionalString(k.endpoints, "<memberId>@<host>:<port>[,...]");
         std::string error;
-        const std::optional<std::vector<NodeEndpoint>> nodes = parseNodeEndpoints(*text, error);
-        if (!nodes)
+        bool endpointsRead = !r.isSet(k.endpoints);
+        if (text)
         {
-            r.problem(std::string(key) + ": " + error);
+            std::optional<std::vector<NodeEndpoint>> nodes = parseNodeEndpoints(*text, error);
+            if (nodes)
+            {
+                *k.target = std::move(*nodes);
+                endpointsRead = true;
+            }
+            else
+            {
+                r.problem(k.endpoints + ": " + error);
+            }
+        }
+        const std::optional<std::string> machinesText =
+            r.optionalString(k.machines, "<memberId>@<type>;<vcpu>;<memoryMiB>;<zone>[,...]");
+        if (!machinesText)
+        {
             continue;
         }
-        *target = *nodes;
+        const std::optional<std::map<std::int64_t, NodeMachine>> machines = parseNodeMachines(*machinesText, error);
+        if (!machines)
+        {
+            r.problem(k.machines + ": " + error);
+            continue;
+        }
+        if (!endpointsRead)
+        {
+            continue; // the endpoint list is the problem already reported; there are no member ids to check against
+        }
+        for (const auto &[memberId, machine] : *machines)
+        {
+            const auto node = std::find_if(k.target->begin(), k.target->end(),
+                [id = memberId](const NodeEndpoint &n) { return n.memberId == id; });
+            if (node == k.target->end())
+            {
+                r.problem(k.machines + ": member id " + std::to_string(memberId) + " is not in " + k.endpoints);
+                break;
+            }
+            node->machine = machine;
+        }
     }
     s.enginePollMs = r.positive("STREAM_ENGINE_POLL_MS", s.enginePollMs);
     s.enginePollTimeoutMs = r.positive("STREAM_ENGINE_POLL_TIMEOUT_MS", s.enginePollTimeoutMs);

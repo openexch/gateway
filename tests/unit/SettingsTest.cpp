@@ -1037,6 +1037,59 @@ TEST(stream_engine_settings)
         "STREAM_ENGINE_POLL_TIMEOUT_MS");
 }
 
+// The machine of each node: optional, configured per member id of the matching endpoint list, every bad form named.
+TEST(stream_node_machines)
+{
+    const std::pair<const std::string, std::string> coreNodes{ "STREAM_CORE_NODE_ENDPOINTS", "0@a:1,1@b:1,2@c:1" };
+    const std::pair<const std::string, std::string> meNodes{ "STREAM_ME_NODE_ENDPOINTS", "0@d:1" };
+    const auto unset = st(with(streamEnv(), { coreNodes }));
+    CHECK_MSG(unset.ok(), joined(unset.errors));
+    for (const NodeEndpoint &n : unset.settings.coreNodeEndpoints)
+    {
+        CHECK(!n.machine);
+    }
+    // matched by member id, not by position; node 1 has no entry
+    const auto r = st(with(streamEnv(), { coreNodes, meNodes,
+                                          { "STREAM_CORE_NODE_MACHINES", "2@;;;zone_c,0@e2-standard-2;2;8192;europe-west1-b" },
+                                          { "STREAM_ME_NODE_MACHINES", "0@" + std::string(63, 'x') + ";4096;67108864;" } }));
+    CHECK_MSG(r.ok(), joined(r.errors));
+    if (3 == r.settings.coreNodeEndpoints.size() && 1 == r.settings.meNodeEndpoints.size())
+    {
+        const auto &zero = r.settings.coreNodeEndpoints[0].machine;
+        CHECK(zero && "e2-standard-2" == zero->type.value_or("") && 2 == zero->vcpu.value_or(0) &&
+            8192 == zero->memoryMiB.value_or(0) && "europe-west1-b" == zero->zone.value_or(""));
+        CHECK(!r.settings.coreNodeEndpoints[1].machine);
+        const auto &two = r.settings.coreNodeEndpoints[2].machine;
+        CHECK(two && !two->type && !two->vcpu && !two->memoryMiB && "zone_c" == two->zone.value_or(""));
+        const auto &me = r.settings.meNodeEndpoints[0].machine;
+        CHECK(me && 63 == me->type.value_or("").size() && 4096 == me->vcpu.value_or(0) &&
+            67'108'864 == me->memoryMiB.value_or(0) && !me->zone);
+    }
+    else
+    {
+        CHECK_MSG(false, "the endpoint lists were not read");
+    }
+    for (const std::string &bad : std::vector<std::string>{ "", "0", "@t;1;1;z", "x@t;1;1;z", "-1@t;1;1;z", "0@", "0@;;;",
+             "0@t;1;1", "0@t;1;1;z;", "0@t;1;1;z,", "0@t;1;1;z,,1@t;1;1;z", "0@t;0;1;z", "0@t;4097;1;z", "0@t;-1;1;z",
+             "0@t;2x;1;z", "0@t;1;0;z", "0@t;1;67108865;z", "0@t;1;99999999999999999999;z", "0@a b;1;1;z", "0@t;1;1;z\"",
+             "0@t;1;1;a/b", "0@" + std::string(64, 'x') + ";1;1;z", "0@t;1;1;" + std::string(64, 'z') })
+    {
+        onlyProblem(st(with(streamEnv(), { coreNodes, { "STREAM_CORE_NODE_MACHINES", bad } })), "STREAM_CORE_NODE_MACHINES");
+    }
+    onlyProblem(st(with(streamEnv(), { coreNodes, { "STREAM_CORE_NODE_MACHINES", "0@t;1;1;z,0@u;1;1;z" } })),
+        "STREAM_CORE_NODE_MACHINES", "member id 0 named twice");
+    // a member id the matching endpoint list does not have; the other engine's list does not count
+    onlyProblem(st(with(streamEnv(), { coreNodes, { "STREAM_CORE_NODE_MACHINES", "3@t;1;1;z" } })),
+        "STREAM_CORE_NODE_MACHINES", "member id 3 is not in STREAM_CORE_NODE_ENDPOINTS");
+    onlyProblem(st(with(streamEnv(), { coreNodes, meNodes, { "STREAM_ME_NODE_MACHINES", "1@t;1;1;z" } })),
+        "STREAM_ME_NODE_MACHINES", "member id 1 is not in STREAM_ME_NODE_ENDPOINTS");
+    onlyProblem(st(with(streamEnv(), { { "STREAM_CORE_NODE_MACHINES", "0@t;1;1;z" } })), "STREAM_CORE_NODE_MACHINES",
+        "is not in STREAM_CORE_NODE_ENDPOINTS");
+    // a bad endpoint list is the one problem: there are no member ids to check the machines against
+    onlyProblem(st(with(streamEnv(), { { "STREAM_CORE_NODE_ENDPOINTS", "0@a" }, { "STREAM_CORE_NODE_MACHINES", "0@t;1;1;z" } })),
+        "STREAM_CORE_NODE_ENDPOINTS");
+}
+
 // <P>_IDLE: exactly busy_spin, backoff or sleep (cluster-tools' parser); unset = backoff, recorded as the default; the
 // old `busy`, an unknown word, another case and an empty value are each the one problem, naming the key and the words.
 TEST(idle_mode_gateway_and_stream)
