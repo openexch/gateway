@@ -45,8 +45,8 @@ void requestIdOf(const Command &command, std::int64_t &high, std::int64_t &low) 
 // Writes the correlation id into a read (53, 54, 55, 56) and encodes it; the frame length, 0 for any other command
 // and when the buffer is too short. The encoder of every command, the writes included, is encodeCommand
 // (OrderEntry.h, the gw_order_entry library).
-std::size_t encodeReadCommand(Command &command, std::int64_t correlationId, std::uint8_t *buffer, std::size_t capacity) noexcept;
-using CommandEncoder = std::size_t (*)(Command &, std::int64_t, std::uint8_t *, std::size_t) noexcept;
+std::size_t encodeReadCommand(Command &command, std::int64_t correlationId, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
+using CommandEncoder = std::size_t (*)(Command &, std::int64_t, std::uint16_t, std::uint8_t *, std::size_t) noexcept;
 
 // ---- settings
 
@@ -63,6 +63,8 @@ struct SessionSettings
     std::int64_t queryBurst = 200;          // GATEWAY_QUERY_BURST
     std::int64_t reconnectDelayMs = 1000;   // <P>_RECONNECT_DELAY_MS: a closed or failed session is replaced after this
     std::int64_t registerResendMs = 5000;   // <P>_REGISTER_RESEND_MS: a RegisterSession without its ack is re-sent
+    // where the version of the command headers starts on every connection (SenderVersion); a test gives a lower one
+    std::uint16_t lowestWireVersion = wire::MONEY_GENERATION_LOWEST_VERSION;
     int pollFragments = 64;                 // egress messages per poll (a batching step, not a capacity)
     bool readConfig = true;                 // read CoreConfigReport after every registration and ConfigApplied
     std::int64_t correlationIdBase = 0x4757'0000'0000'0000LL; // request correlation ids count up from here
@@ -73,6 +75,34 @@ struct SessionSettings
 
 // Empty = valid; otherwise every problem, one per line.
 std::string validate(const SessionSettings &settings);
+
+// The schema version a sender stamps in its headers: the one of the last frame the core sent on this connection, the
+// generation's lowest until the first one arrives, and never one above what this build can encode. A new connection
+// (session epoch) starts at the lowest again.
+class SenderVersion
+{
+public:
+    constexpr SenderVersion(std::uint16_t lowest, std::uint16_t newest) noexcept :
+        m_lowest(lowest), m_newest(newest), m_received(lowest)
+    {
+    }
+    // a frame of that version arrived on the connection and passed every check of the decoder
+    void onFrame(std::uint64_t sessionEpoch, std::uint16_t version) noexcept
+    {
+        if (version >= m_lowest && version <= m_newest)
+        {
+            m_epoch = sessionEpoch;
+            m_received = version;
+        }
+    }
+    std::uint16_t of(std::uint64_t sessionEpoch) const noexcept { return sessionEpoch == m_epoch ? m_received : m_lowest; }
+
+private:
+    std::uint16_t m_lowest;
+    std::uint16_t m_newest;
+    std::uint16_t m_received;
+    std::uint64_t m_epoch = 0;
+};
 
 // ---- replies
 

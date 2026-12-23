@@ -96,7 +96,7 @@ void requestIdOf(const Command &command, std::int64_t &high, std::int64_t &low) 
         command);
 }
 
-std::size_t encodeReadCommand(Command &command, std::int64_t correlationId, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encodeReadCommand(Command &command, std::int64_t correlationId, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     return std::visit(
         [&](auto &c) -> std::size_t {
@@ -105,7 +105,7 @@ std::size_t encodeReadCommand(Command &command, std::int64_t correlationId, std:
                 std::is_same_v<T, wire::RequestUserBalances> || std::is_same_v<T, wire::RequestCoreConfig>)
             {
                 c.correlationId = correlationId;
-                return wire::encode(c, buffer, capacity);
+                return wire::encode(c, version, buffer, capacity);
             }
             else
             {

@@ -150,12 +150,17 @@ public:
         m_sink(std::move(sink)),
         m_log(log),
         m_bucket(settings.queryRateCount, settings.queryRatePeriodMs, settings.queryBurst),
-        m_nextCorrelationId(settings.correlationIdBase)
+        m_nextCorrelationId(settings.correlationIdBase),
+        m_senderVersion(settings.lowestWireVersion, wire::MONEY_SCHEMA_VERSION)
     {
     }
 
     static cl::RegistrarSettings registrarSettings(const SessionSettings &s)
     {
+        // The registrar stamps the codecs' own version. RegisterSession must carry the generation's lowest: once the two
+        // differ, the registrar has to be given it here.
+        static_assert(wire::MONEY_SCHEMA_VERSION == wire::MONEY_GENERATION_LOWEST_VERSION,
+            "RegisterSession must be sent in the generation's lowest version");
         cl::RegistrarSettings r;
         r.sessionClass = s.sessionClass;
         r.credentialClass = s.credentialClass;
@@ -263,6 +268,8 @@ public:
 
     // the money schema version of the core's last frame when this build does not read it, -1 otherwise
     std::int32_t coreUnknownVersion() const { return m_coreUnknownVersion; }
+    // the money schema version in the headers of the commands offered now
+    std::uint16_t wireVersion() const { return m_senderVersion.of(m_client.sessionEpoch()); }
     const SessionCounters &counters() const { return m_counters; }
     static constexpr std::int64_t NO_TERM = INT64_MIN; // a leadership term no egress frame carries
     const Registrar &registrar() const { return m_registrar; }
@@ -303,6 +310,7 @@ private:
         Command command;
         std::int64_t correlationId = 0;
         std::vector<std::uint8_t> frame;
+        std::uint16_t frameVersion = 0;   // the version in the frame's header
         State state = State::WAITING;
         std::uint32_t offers = 0;
         std::uint64_t offeredEpoch = 0;
@@ -318,6 +326,15 @@ private:
     };
 
     // ---- submit
+
+    // The command's frame, in the version this connection's core speaks now. Its length, 0 when the encoder refuses.
+    std::size_t encodeFrame(Entry &e)
+    {
+        e.frameVersion = wireVersion();
+        e.frame.resize(wire::maxCommandLength());
+        e.frame.resize(m_settings.encoder(e.command, e.correlationId, e.frameVersion, e.frame.data(), e.frame.size()));
+        return e.frame.size();
+    }
 
     SubmitResult enqueue(Command command, bool internal)
     {
@@ -342,16 +359,13 @@ private:
         e.correlationId = ++m_nextCorrelationId;
         e.command = std::move(command);
         requestIdOf(e.command, e.requestIdHigh, e.requestIdLow);
-        e.frame.resize(wire::maxCommandLength());
-        const std::size_t length = m_settings.encoder(e.command, e.correlationId, e.frame.data(), e.frame.size());
-        if (0 == length)
+        if (0 == encodeFrame(e))
         {
             // a command this session's encoder does not encode (a write on a read-only session): never sent
             m_nextCorrelationId--;
             r.refusal = OutcomeKind::INTERNAL;
             return r;
         }
-        e.frame.resize(length);
         e.submittedNs = now;
         e.deadlineNs = now + m_settings.requestTimeoutMs * MS;
         m_counters.submitted++;
@@ -513,8 +527,7 @@ private:
         // test-only control: a new request id minted for every attempt (the rule "same requestId on a re-offer" off)
         e.requestIdLow += 0x1000;
         setRequestId(e.command, e.requestIdHigh, e.requestIdLow);
-        e.frame.resize(wire::maxCommandLength());
-        e.frame.resize(m_settings.encoder(e.command, e.correlationId, e.frame.data(), e.frame.size()));
+        encodeFrame(e);
 #endif
     }
 
@@ -620,6 +633,10 @@ private:
             if (!m_registrar.isRegistered())
             {
                 m_counters.commandsOfferedUnregistered++; // reachable only with the GW_NC_REGISTERED_AT_OFFER control
+            }
+            if (e.frameVersion != wireVersion())
+            {
+                encodeFrame(e); // encoded before the core's version was known, or for another connection
             }
             const cl::OfferResult result = m_client.tryOffer(e.frame.data(), e.frame.size());
             switch (result.status)
@@ -831,7 +848,9 @@ private:
     }
 
     // The version the core speaks, from its last frame of the session's term: one this build does not read turns
-    // readiness red (nothing of the frame was read), a frame that passed the version gate clears it.
+    // readiness red (nothing of the frame was read), a frame that passed the version gate clears it. A frame that
+    // passed every check also names the version of the commands that follow; one of a newer version than this build
+    // reads is refused and changes nothing here.
     void noteCoreVersion(const cl::EgressMessage &message, wire::Refusal refusal)
     {
         if (message.leadershipTermId < m_client.leadershipTermId() || wire::Refusal::TRUNCATED == refusal ||
@@ -848,6 +867,10 @@ private:
                 static_cast<unsigned>(wire::MONEY_SCHEMA_VERSION));
         }
         m_coreUnknownVersion = unknown;
+        if (wire::Refusal::NONE == refusal)
+        {
+            m_senderVersion.onFrame(m_client.sessionEpoch(), wire::versionOf(message.payload));
+        }
     }
 
     // a frame that carried a head and its group entries is complete once decode() returned
@@ -1217,6 +1240,7 @@ private:
     std::unordered_map<std::int64_t, std::uint64_t> m_byCorrelation;
     std::uint64_t m_nextTicket = 0;
     std::int64_t m_nextCorrelationId;
+    SenderVersion m_senderVersion;
     std::uint64_t m_snapshotSeq = 0;   // the RequestOrderSnapshot in flight (pacing), 0 = none
     std::uint64_t m_snapshotFrameSeq = 0; // the request the 106 being decoded belongs to, 0 = none (dropped)
     std::uint64_t m_configReadTicket = 0;

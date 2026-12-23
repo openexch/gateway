@@ -18,10 +18,10 @@ using detail::wrapCommand;
 namespace {
 
 template<typename M>
-std::size_t encodeMoney(const MoneyCommand &c, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encodeMoney(const MoneyCommand &c, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     M e;
-    if (nullptr == wrapCommand(e, buffer, capacity))
+    if (nullptr == wrapCommand(e, version, buffer, capacity))
     {
         return 0;
     }
@@ -36,20 +36,20 @@ std::size_t encodeMoney(const MoneyCommand &c, std::uint8_t *buffer, std::size_t
 
 }
 
-std::size_t encodeDeposit(const MoneyCommand &command, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encodeDeposit(const MoneyCommand &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
-    return encodeMoney<money::Deposit>(command, buffer, capacity);
+    return encodeMoney<money::Deposit>(command, version, buffer, capacity);
 }
 
-std::size_t encodeWithdraw(const MoneyCommand &command, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encodeWithdraw(const MoneyCommand &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
-    return encodeMoney<money::Withdraw>(command, buffer, capacity);
+    return encodeMoney<money::Withdraw>(command, version, buffer, capacity);
 }
 
-std::size_t encode(const CreateOrder &c, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encode(const CreateOrder &c, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     money::CreateOrder e;
-    if (nullptr == wrapCommand(e, buffer, capacity))
+    if (nullptr == wrapCommand(e, version, buffer, capacity))
     {
         return 0;
     }
@@ -82,10 +82,10 @@ std::size_t encode(const CreateOrder &c, std::uint8_t *buffer, std::size_t capac
     return lengthOf(e);
 }
 
-std::size_t encode(const CancelOrder &c, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encode(const CancelOrder &c, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     money::CancelOrder e;
-    if (nullptr == wrapCommand(e, buffer, capacity))
+    if (nullptr == wrapCommand(e, version, buffer, capacity))
     {
         return 0;
     }
@@ -99,10 +99,10 @@ std::size_t encode(const CancelOrder &c, std::uint8_t *buffer, std::size_t capac
     return lengthOf(e);
 }
 
-std::size_t encode(const AmendOrder &c, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encode(const AmendOrder &c, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     money::AmendOrder e;
-    if (nullptr == wrapCommand(e, buffer, capacity))
+    if (nullptr == wrapCommand(e, version, buffer, capacity))
     {
         return 0;
     }

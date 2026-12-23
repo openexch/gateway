@@ -61,12 +61,22 @@ void commandCase(std::uint16_t id, const std::vector<std::uint8_t> &golden, Enco
 {
     covered().insert(id);
     std::uint8_t buffer[256] = {};
-    const std::size_t length = encode(buffer, sizeof(buffer));
+    const std::size_t length = encode(MONEY_GENERATION_LOWEST_VERSION, buffer, sizeof(buffer));
     CHECK(length <= maxCommandLength());
     goldenEqual(templateName(id), golden, buffer, length);
+    // another version is stamped as given, in the header's version field and nowhere else
+    for (const std::uint16_t version : { std::uint16_t{ 15 }, std::uint16_t{ 0x0102 } })
+    {
+        std::vector<std::uint8_t> expected = golden;
+        expected[6] = static_cast<std::uint8_t>(version & 0xFF);
+        expected[7] = static_cast<std::uint8_t>(version >> 8);
+        const std::size_t again = encode(version, buffer, sizeof(buffer));
+        goldenEqual((std::string(templateName(id)) + " version " + std::to_string(version)).c_str(), expected, buffer, again);
+        CHECK(version == versionOf(buffer));
+    }
     // a buffer one byte short of the frame is refused (0), never overrun
     std::vector<std::uint8_t> shortBuffer(golden.size() - 1, 0xEE);
-    CHECK_MSG(0 == encode(shortBuffer.data(), shortBuffer.size()),
+    CHECK_MSG(0 == encode(MONEY_GENERATION_LOWEST_VERSION, shortBuffer.data(), shortBuffer.size()),
         std::string(templateName(id)) + " encoded into a buffer shorter than its frame");
 }
 
@@ -232,6 +242,7 @@ TEST(wire_golden_corpus_is_the_pinned_core)
     CHECK(GW_MONEY_SCHEMA_ID == MONEY_SCHEMA_ID);
     CHECK(GW_MONEY_SCHEMA_VERSION == MONEY_SCHEMA_VERSION);
     CHECK(14 == MONEY_SCHEMA_VERSION);
+    CHECK(14 == MONEY_GENERATION_LOWEST_VERSION);
 }
 
 namespace {
@@ -242,10 +253,10 @@ void commandCases()
 {
     MoneyCommand deposit{ v(1, 0, 1), v(1, 0, 2), i(1, 0, 3), v(1, 0, 4), v(1, 0, 5), v(1, 0, 6) };
     commandCase(tid::DEPOSIT, JAVA_DEPOSIT,
-        [&](std::uint8_t *b, std::size_t n) { return encodeDeposit(deposit, b, n); });
+        [&](std::uint16_t ver, std::uint8_t *b, std::size_t n) { return encodeDeposit(deposit, ver, b, n); });
     MoneyCommand withdraw{ v(2, 0, 1), v(2, 0, 2), i(2, 0, 3), v(2, 0, 4), v(2, 0, 5), v(2, 0, 6) };
     commandCase(tid::WITHDRAW, JAVA_WITHDRAW,
-        [&](std::uint8_t *b, std::size_t n) { return encodeWithdraw(withdraw, b, n); });
+        [&](std::uint16_t ver, std::uint8_t *b, std::size_t n) { return encodeWithdraw(withdraw, ver, b, n); });
 
     CreateOrder create;
     create.correlationId = v(50, 0, 1);
@@ -266,28 +277,28 @@ void commandCases()
     create.displayQty = v(50, 0, 16);
     create.expiresAtUs = v(50, 0, 17);
     create.flags = 0;
-    commandCase(tid::CREATE_ORDER, JAVA_CREATE_ORDER, [&](std::uint8_t *b, std::size_t n) { return encode(create, b, n); });
+    commandCase(tid::CREATE_ORDER, JAVA_CREATE_ORDER, [&](std::uint16_t ver, std::uint8_t *b, std::size_t n) { return encode(create, ver, b, n); });
 
     CancelOrder cancel{ v(51, 0, 1), v(51, 0, 2), v(51, 0, 3), v(51, 0, 4), v(51, 0, 5), v(51, 0, 6), v(51, 0, 7) };
-    commandCase(tid::CANCEL_ORDER, JAVA_CANCEL_ORDER, [&](std::uint8_t *b, std::size_t n) { return encode(cancel, b, n); });
+    commandCase(tid::CANCEL_ORDER, JAVA_CANCEL_ORDER, [&](std::uint16_t ver, std::uint8_t *b, std::size_t n) { return encode(cancel, ver, b, n); });
     AmendOrder amend{ v(52, 0, 1), v(52, 0, 2), v(52, 0, 3), v(52, 0, 4), v(52, 0, 5), v(52, 0, 6), v(52, 0, 7),
         v(52, 0, 8), v(52, 0, 9) };
-    commandCase(tid::AMEND_ORDER, JAVA_AMEND_ORDER, [&](std::uint8_t *b, std::size_t n) { return encode(amend, b, n); });
+    commandCase(tid::AMEND_ORDER, JAVA_AMEND_ORDER, [&](std::uint16_t ver, std::uint8_t *b, std::size_t n) { return encode(amend, ver, b, n); });
     RequestOrderSnapshot snapshot{ v(53, 0, 1), v(53, 0, 2), v(53, 0, 3) };
     commandCase(tid::REQUEST_ORDER_SNAPSHOT, JAVA_REQUEST_ORDER_SNAPSHOT,
-        [&](std::uint8_t *b, std::size_t n) { return encode(snapshot, b, n); });
+        [&](std::uint16_t ver, std::uint8_t *b, std::size_t n) { return encode(snapshot, ver, b, n); });
     RequestOrderEvents events{ v(54, 0, 1), v(54, 0, 2), i(54, 0, 3) };
     commandCase(tid::REQUEST_ORDER_EVENTS, JAVA_REQUEST_ORDER_EVENTS,
-        [&](std::uint8_t *b, std::size_t n) { return encode(events, b, n); });
+        [&](std::uint16_t ver, std::uint8_t *b, std::size_t n) { return encode(events, ver, b, n); });
     RequestOrderEvents probe{ v(54, 1, 1), v(54, 1, 2), 0 };
     commandCase(tid::REQUEST_ORDER_EVENTS, JAVA_REQUEST_ORDER_EVENTS_HEAD_PROBE,
-        [&](std::uint8_t *b, std::size_t n) { return encode(probe, b, n); });
+        [&](std::uint16_t ver, std::uint8_t *b, std::size_t n) { return encode(probe, ver, b, n); });
     RequestUserBalances balances{ v(55, 0, 1), v(55, 0, 2) };
     commandCase(tid::REQUEST_USER_BALANCES, JAVA_REQUEST_USER_BALANCES,
-        [&](std::uint8_t *b, std::size_t n) { return encode(balances, b, n); });
+        [&](std::uint16_t ver, std::uint8_t *b, std::size_t n) { return encode(balances, ver, b, n); });
     RequestCoreConfig config{ v(56, 0, 1) };
     commandCase(tid::REQUEST_CORE_CONFIG, JAVA_REQUEST_CORE_CONFIG,
-        [&](std::uint8_t *b, std::size_t n) { return encode(config, b, n); });
+        [&](std::uint16_t ver, std::uint8_t *b, std::size_t n) { return encode(config, ver, b, n); });
 }
 
 void registerSessionCases()

@@ -980,6 +980,62 @@ TEST(session_short_start_check_keeps_readiness)
     CHECK(notReady(rig, rig.fake.now) == std::vector<std::string>{ "gate_open" });
 }
 
+// ---- the version of the command headers
+
+TEST(session_sender_version_follows_the_received_one)
+{
+    gs::SenderVersion v(14, 16);
+    CHECK(14 == v.of(0) && 14 == v.of(1)); // no frame yet
+    v.onFrame(1, 15);
+    CHECK(15 == v.of(1));
+    v.onFrame(1, 16);
+    CHECK(16 == v.of(1));
+    v.onFrame(1, 17); // above what this build can encode, and below the generation: no change
+    v.onFrame(1, 13);
+    CHECK(16 == v.of(1));
+    v.onFrame(1, 15); // the last one, not the highest
+    CHECK(15 == v.of(1));
+    CHECK(14 == v.of(2)); // a new connection
+    v.onFrame(2, 14);
+    CHECK(14 == v.of(2));
+}
+
+// This build reads one version, so the session starts one below it here to show that it follows: a command submitted
+// before the first frame of the core goes out in the version of that frame, and a reconnect starts low again.
+TEST(session_stamps_the_version_the_core_speaks)
+{
+    const auto version = [](const Offered &o) { return openexchange::gateway::wire::versionOf(o.bytes.data()); };
+    CHECK(14 == Rig().session.wireVersion());
+    gs::SessionSettings settings = sessionSettings();
+    settings.lowestWireVersion = 13;
+    Rig rig(settings);
+    submitCreate(rig, 700); // encoded before the connect
+    CHECK(13 == rig.session.wireVersion());
+    rig.answerRegistrations = false;
+    rig.connect();
+    CHECK(1 == rig.frames(80).size() && 14 == version(rig.frames(80)[0]));
+    CHECK_MSG(13 == rig.session.wireVersion(), "the version moved without a frame of the core");
+    rig.answerRegistrations = true;
+    rig.cycle(400); // the registration is sent again and answered
+    CHECK(14 == rig.session.wireVersion());
+    CHECK(1 == rig.frames(50).size() && 14 == version(rig.frames(50)[0]));
+
+    // a frame of a version this build does not read is refused and does not move it
+    std::vector<std::uint8_t> newer = rig.admission(0, money::GateState::OPEN, rig.logPosition + 10);
+    newer[6] = 15;
+    rig.push(newer);
+    rig.cycle(3);
+    CHECK(15 == rig.session.coreUnknownVersion() && 14 == rig.session.wireVersion());
+
+    rig.answerRegistrations = false;
+    rig.sessionClosedByCluster();
+    CHECK_MSG(13 == rig.session.wireVersion(), "a new connection kept the version of the old one");
+    for (const Offered &o : rig.frames())
+    {
+        CHECK_MSG(14 == version(o), "template " + std::to_string(o.templateId) + " left with version " + std::to_string(version(o)));
+    }
+}
+
 // Who halted a market comes from the AdmissionState of the halt and from every config report, the newer one: also after
 // a leader change that hid a resume and a new halt.
 TEST(session_halted_by_comes_from_admissions_and_reports)

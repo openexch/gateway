@@ -6,12 +6,12 @@
 #include "gateway/common/Wire.h"
 
 namespace openexchange { namespace gateway { namespace wire {
-std::size_t encode(const CreateOrder &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encode(const CreateOrder &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
 }}}
 
 int main()
 {
     std::uint8_t buffer[256];
     openexchange::gateway::wire::CreateOrder c;
-    return openexchange::gateway::wire::encode(c, buffer, sizeof(buffer)) > 0 ? 0 : 1;
+    return openexchange::gateway::wire::encode(c, openexchange::gateway::wire::MONEY_GENERATION_LOWEST_VERSION, buffer, sizeof(buffer)) > 0 ? 0 : 1;
 }

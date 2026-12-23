@@ -26,7 +26,9 @@
 // pins). One copy for both binaries.
 //
 // Encode: one plain struct per command, encode() writes header and body and returns the frame length (0 when the
-// buffer is shorter than the frame). RegisterSession is not here: the cluster-tools session registrar encodes it. The
+// buffer is shorter than the frame). The header carries the version the caller gives, never this build's own by itself: a
+// core drops a frame of a version above the one it runs. The session gives the one the core speaks to it (SessionParts.h,
+// SenderVersion). RegisterSession is not here: the cluster-tools session registrar encodes it. The
 // encoders of the commands that write (50, 51, 52 and the money commands 1, 2) are in OrderEntry.h, outside this file,
 // so a binary can be built without them (oe-stream).
 //
@@ -63,6 +65,11 @@ namespace money = com::openexchange::core::infrastructure::generated;
 // dependencies.lock at configure).
 inline constexpr std::uint16_t MONEY_SCHEMA_ID = money::MessageHeader::sbeSchemaId();
 inline constexpr std::uint16_t MONEY_SCHEMA_VERSION = money::MessageHeader::sbeSchemaVersion();
+// The lowest version of this build's schema generation, which a core of the generation takes in every state: what a
+// sender stamps until the core's own frames name another one. A constant of its own, not the codecs' version: that one
+// moves with every schema change inside the generation, this one does not.
+inline constexpr std::uint16_t MONEY_GENERATION_LOWEST_VERSION = 14;
+static_assert(MONEY_GENERATION_LOWEST_VERSION <= MONEY_SCHEMA_VERSION, "the codecs are older than the schema generation");
 inline constexpr std::size_t HEADER_LENGTH = money::MessageHeader::encodedLength();
 
 namespace tid {
@@ -218,10 +225,13 @@ struct RequestCoreConfig
 
 // The writes (Deposit, Withdraw, CreateOrder, CancelOrder, AmendOrder) are encoded by OrderEntry.h, a library oe-stream
 // does not link. The reads:
-std::size_t encode(const RequestOrderSnapshot &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
-std::size_t encode(const RequestOrderEvents &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
-std::size_t encode(const RequestUserBalances &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
-std::size_t encode(const RequestCoreConfig &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encode(const RequestOrderSnapshot &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encode(const RequestOrderEvents &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encode(const RequestUserBalances &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encode(const RequestCoreConfig &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
+
+// The version in the header of a frame that is at least HEADER_LENGTH long.
+std::uint16_t versionOf(const std::uint8_t *frame) noexcept;
 
 // The longest command frame above, from the schema (every command is fixed length): a buffer of this size holds
 // any of them. Derived, not a setting.

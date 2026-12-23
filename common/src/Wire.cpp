@@ -630,10 +630,10 @@ const char *templateName(std::uint16_t templateId) noexcept
     }
 }
 
-std::size_t encode(const RequestOrderSnapshot &c, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encode(const RequestOrderSnapshot &c, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     money::RequestOrderSnapshot e;
-    if (nullptr == wrapCommand(e, buffer, capacity))
+    if (nullptr == wrapCommand(e, version, buffer, capacity))
     {
         return 0;
     }
@@ -641,10 +641,10 @@ std::size_t encode(const RequestOrderSnapshot &c, std::uint8_t *buffer, std::siz
     return lengthOf(e);
 }
 
-std::size_t encode(const RequestOrderEvents &c, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encode(const RequestOrderEvents &c, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     money::RequestOrderEvents e;
-    if (nullptr == wrapCommand(e, buffer, capacity))
+    if (nullptr == wrapCommand(e, version, buffer, capacity))
     {
         return 0;
     }
@@ -652,10 +652,10 @@ std::size_t encode(const RequestOrderEvents &c, std::uint8_t *buffer, std::size_
     return lengthOf(e);
 }
 
-std::size_t encode(const RequestUserBalances &c, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encode(const RequestUserBalances &c, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     money::RequestUserBalances e;
-    if (nullptr == wrapCommand(e, buffer, capacity))
+    if (nullptr == wrapCommand(e, version, buffer, capacity))
     {
         return 0;
     }
@@ -663,15 +663,20 @@ std::size_t encode(const RequestUserBalances &c, std::uint8_t *buffer, std::size
     return lengthOf(e);
 }
 
-std::size_t encode(const RequestCoreConfig &c, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encode(const RequestCoreConfig &c, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     money::RequestCoreConfig e;
-    if (nullptr == wrapCommand(e, buffer, capacity))
+    if (nullptr == wrapCommand(e, version, buffer, capacity))
     {
         return 0;
     }
     e.correlationId(c.correlationId);
     return lengthOf(e);
+}
+
+std::uint16_t versionOf(const std::uint8_t *frame) noexcept
+{
+    return readU16(frame + 6);
 }
 
 std::size_t maxCommandLength() noexcept
