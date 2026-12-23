@@ -356,8 +356,10 @@ struct Rig
         if (g.fundedDemo || g.manualDemoTransfers)
         {
             as.modes |= auth_mode::API_KEY;
-            keys.apiKeys.add("sim-test-key-900001", 900001);
-            keys.apiKeys.add("other-test-key-900051", 900051);
+            for (const std::int64_t id : { 900000, 900001, 900050, 900051, 900070, 900071, 900998, 900999, 901000 })
+            {
+                keys.apiKeys.add("sim-test-key-" + std::to_string(id), id);
+            }
         }
         auth = std::make_unique<Authenticator>(as, std::move(keys), &store, storePool.get());
         ApiDeps d;
@@ -1020,7 +1022,7 @@ TEST(routes_funded_demo_separates_new_accounts_manual_transfers_and_bots)
     const std::string usd = R"({"assetId":"2","amount":"6"})";
     const std::string deposit = "/api/v2/balances/deposit";
     const Headers bot = { { "X-API-Key", "sim-test-key-900001" }, { "Idempotency-Key", KEY_A } };
-    const Headers other = { { "X-API-Key", "other-test-key-900051" }, { "Idempotency-Key", KEY_A } };
+    const Headers other = { { "X-API-Key", "sim-test-key-900071" }, { "Idempotency-Key", KEY_A } };
     CHECK(rig.call("POST", deposit, btc, user).status == 404);
     CHECK(rig.call("POST", deposit, usd, user).status == 422);
     CHECK(rig.call("POST", deposit, btc, as(900001, KEY_A)).status == 404);
@@ -1032,6 +1034,57 @@ TEST(routes_funded_demo_separates_new_accounts_manual_transfers_and_bots)
     CHECK(rig.call("POST", deposit, btc, bot).status == 200);
     CHECK(rig.call("POST", deposit, R"({"assetId":"2","amount":"5"})", user).status == 200);
     CHECK(rig.core.count(wire::tid::DEPOSIT) == 4);
+}
+
+// The simulator limit: users 900001 to 900070 and 900999, by API key, deposits only.
+TEST(routes_funded_demo_simulator_users)
+{
+    Rig rig;
+    rig.treasury = true;
+    rig.g.fundedDemo = true;
+    rig.g.faucetMaxAmount = { FaucetCap{ 1, "0", "BTC", 0, 5 * FP } };
+    rig.start();
+    const std::string deposit = "/api/v2/balances/deposit";
+    const std::string withdraw = "/api/v2/balances/withdraw";
+    const std::string most = R"({"assetId":"1","amount":"5"})";
+    const std::string above = R"({"assetId":"1","amount":"5.00000001"})";
+    auto key = [](std::int64_t id) {
+        return Headers{ { "X-API-Key", "sim-test-key-" + std::to_string(id) }, { "Idempotency-Key", KEY_A } };
+    };
+    std::size_t funded = 0;
+    for (const std::int64_t id : { 900001, 900050, 900051, 900070, 900999 })
+    {
+        HttpResult r = rig.call("POST", deposit, above, key(id));
+        CHECK_MSG(422 == r.status, std::to_string(id) + ": " + what(r));
+        r = rig.call("POST", withdraw, most, key(id));
+        CHECK_MSG(404 == r.status, std::to_string(id) + ": " + what(r));
+        CHECK(funded == rig.core.count(wire::tid::DEPOSIT));
+        r = rig.call("POST", deposit, most, key(id));
+        CHECK_MSG(200 == r.status, std::to_string(id) + ": " + what(r));
+        CHECK(++funded == rig.core.count(wire::tid::DEPOSIT));
+        std::lock_guard<std::mutex> lock(rig.core.mutex);
+        const auto balance = rig.core.available[{ id, 1 }];
+        CHECK_MSG(5 * FP == balance, std::to_string(id) + ": " + std::to_string(balance)); // its own account
+    }
+    for (const std::int64_t id : { 900000, 900071, 900998, 901000 })
+    {
+        const HttpResult r = rig.call("POST", deposit, most, key(id));
+        CHECK_MSG(404 == r.status && str(body(r), "code") == "FEATURE_DISABLED", std::to_string(id) + ": " + what(r));
+    }
+    // a bearer token never has it, whatever the user id: a development one and a demo account's (ids the core does not
+    // know yet: a registration is refused otherwise)
+    for (const std::int64_t id : { 900002, 900069 })
+    {
+        CHECK(404 == rig.call("POST", deposit, most, as(id, KEY_A)).status);
+        rig.store.nextId = id;
+        HttpResult r = rig.call("POST", "/api/v2/auth/register",
+            R"({"username":"user)" + std::to_string(id) + R"(","password":"secret-1"})");
+        CHECK_MSG(201 == r.status && str(body(r), "userId") == std::to_string(id), what(r));
+        r = rig.call("POST", deposit, most,
+            { { "Authorization", "Bearer " + str(body(r), "token") }, { "Idempotency-Key", KEY_A } });
+        CHECK_MSG(404 == r.status && str(body(r), "code") == "FEATURE_DISABLED", what(r));
+    }
+    CHECK(funded == rig.core.count(wire::tid::DEPOSIT) && 0 == rig.core.count(wire::tid::WITHDRAW));
 }
 
 TEST(routes_funded_demo_no_registration_on_catalog_mismatch_or_bot_only)

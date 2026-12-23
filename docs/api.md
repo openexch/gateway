@@ -992,8 +992,8 @@ Asset IDs and codes must be unique and must match the active catalog.
 - Manual amounts limit each deposit or withdrawal by a demo account.
 - Registration amounts apply only after a successful new account insert. A catalog mismatch among the
   registration assets stops the whole plan before any deposit. A login never grants funds.
-- Simulator limits apply only to deposits authenticated with the simulator's API keys for users 900001–900050
-  and 900999. A bot cannot withdraw or fund a different user.
+- Simulator limits apply only to deposits authenticated with the simulator's API keys for users 900001–900070
+  (ten bots for each of the seven simulator markets) and 900999. A bot cannot withdraw or fund a different user.
 
 For example, `2:USD:0:10000:0` grants 10,000 simulated USD to a new user if USD has ID 2.
 It leaves manual transfers and bot funding disabled for USD. Never use demo modes on production or preproduction ledgers.
