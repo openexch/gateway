@@ -171,7 +171,12 @@ stop bound hit); 75 temporary; 78 configuration (set `RestartPreventExitStatus=7
   `{"alg":"HS256","typ":"JWT"}`; the payload takes `sub` (the userId) and `exp` (both required), `nbf` and `iat`, and
   nothing else.
 - `demo`: an opaque token, stored as SHA-256 in PostgreSQL (`GATEWAY_PG_URL`). The schema is `db/migration`;
-  `oe-gateway` applies it under an advisory lock and records its sha256, `oe-stream` only verifies it.
+  `oe-gateway` applies it in the background after its start, under an advisory lock, and records its sha256;
+  `oe-stream` only verifies it and picks it up without a restart. One migration has `GATEWAY_PG_SCHEMA_TIMEOUT_MS`
+  (600000, at least `GATEWAY_PG_STATEMENT_TIMEOUT_MS`); a failure is tried again every `GATEWAY_PG_RETRY_MS`. Until then
+  requests that need the users database answer 503 AUTH_UNAVAILABLE; trading and `/ready` do not depend on it.
+  `/health` `auth.usersStore`: `schema not applied yet`, `schema not applied, retrying: <last error>`, `ready`, or
+  `schema mismatch: ...` (this build and the database disagree: not tried again before a restart).
 - `dev`: only with `GATEWAY_ALLOW_DEV_AUTH=1`.
 
 A missing or bad key or secret file stops the process with exit 78. A credential is never read from a URL, and

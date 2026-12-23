@@ -187,6 +187,7 @@ struct GatewaySettings
     std::int64_t pgStatementTimeoutMs = 2000;
     std::int64_t pgQueue = 64;
     std::int64_t pgRetryMs = 1000;
+    std::int64_t pgSchemaTimeoutMs = 600'000; // one migration of the users schema
     Rate tokenLookupRate;                 // per source: lookups of demo tokens the cache does not hold
     std::int64_t tokenLookupBurst = 20;
     std::int64_t tokenLookupInflight = 0; // in force after parsing: set, or half of pgQueue (at least 1)

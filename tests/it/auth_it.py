@@ -165,6 +165,16 @@ def main():
         session_it.check(bound and rc == 0 and rc2 == 0 and rc3 == 0,
                          "core configured, ME feed bound, gate open, user 100000 funded")
 
+        # the users schema is applied in the background after the start
+        def users_store():
+            with urllib.request.urlopen(f"http://127.0.0.1:{admin}/health", timeout=5) as r:
+                return json.load(r)["auth"]["usersStore"]
+
+        end = time.time() + 30
+        while time.time() < end and users_store() != "ready":
+            time.sleep(0.2)
+        session_it.check(users_store() == "ready", "the users schema is applied without a request", users_store())
+
         # ---- identity
         status, body, raw = http(public, "/api/v2/auth/register", "POST", {"username": "alice", "password": "secret-1"})
         session_it.check(status == 503 and body and body["code"] == "IDENTITY_STORE_INCONSISTENT",

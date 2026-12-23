@@ -77,6 +77,9 @@ public:
     const std::string &lastSqlState() const noexcept { return m_sqlState; }
     bool deadlinePassed() const noexcept { return m_deadline; }
 
+    // `cancel` (set by another thread) ends a wait of this connection within 100 ms, as a passed deadline does.
+    void cancelWith(const std::atomic<bool> *cancel) noexcept { m_cancel = cancel; }
+
     bool counted = false; // the owning store counts this connection as connected
 
 private:
@@ -85,6 +88,7 @@ private:
     PGconn *m_pg = nullptr;
     std::string m_sqlState;
     bool m_deadline = false;
+    const std::atomic<bool> *m_cancel = nullptr;
 };
 
 }}

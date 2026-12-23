@@ -10,6 +10,7 @@
 
 #include "gateway/common/PgConn.h"
 #include "gateway/common/UserStore.h"
+#include "gateway/common/WorkPool.h"
 
 // PgUserStore - UserStore over libpq (PgConn): one connection per store worker, opened on first use and re-opened after any
 // connection failure. Every connect and every statement has a client-side deadline of GATEWAY_PG_STATEMENT_TIMEOUT_MS
@@ -20,11 +21,17 @@
 // count of lines held back.
 //
 // Schema. The migrations embedded at build time (db/migration/V<n>__<name>.sql, each with its sha256) are recorded in
-// gateway_schema_migrations. With `migrate` (oe-gateway) a connection that has not seen the schema verified applies
-// every missing migration in order, each in its own transaction, under a session advisory lock (N gateways may start
-// at once); without it (oe-stream) it only verifies. A recorded migration whose sha256 differs from the embedded one,
-// or a recorded version this build does not know, is a schema mismatch: every call is UNAVAILABLE, logged CRITICAL
-// once (FrontLog), and /health names it. Nothing is ever applied over a mismatch.
+// gateway_schema_migrations.
+//   `migrate` (oe-gateway): startSchema() runs one thread with a connection of its own. It verifies the schema and
+//   applies every missing migration in order, each in one transaction with its record, under a session advisory lock (N
+//   gateways may start at once: one applies, the others try again and then verify). A migration has GATEWAY_PG_SCHEMA_
+//   TIMEOUT_MS; any failure is tried again after GATEWAY_PG_RETRY_MS, for ever, with a WARN only when the failing step
+//   changes. Until the schema is verified every call is UNAVAILABLE at once: a call never applies a migration, and
+//   neither the process start nor the core session waits for this.
+//   without it (oe-stream): never applies anything; each call verifies until the schema is there.
+// A recorded migration whose sha256 differs from the embedded one, or a recorded version this build does not know, is a
+// schema mismatch: every call is UNAVAILABLE, logged CRITICAL once (FrontLog), /health names it, and it is not tried
+// again before a restart. Nothing is ever applied over a mismatch.
 
 namespace openexchange { namespace gateway {
 
@@ -45,6 +52,7 @@ struct PgSettings
     std::int64_t statementTimeoutMs = 2000;
     bool migrate = true;
     std::int64_t retryMs = 1000; // no reconnect for this long after a failed connect; also the WARN interval
+    std::int64_t schemaTimeoutMs = 600'000; // one migration (startSchema)
 };
 
 class PgUserStore final : public UserStore
@@ -63,12 +71,31 @@ public:
     StoreStatus clearToken(int worker, std::int64_t userId, const std::string &tokenHash) override;
     std::string state() const override;
 
+    // Starts the schema thread (`migrate` only; once). Returns at once.
+    void startSchema();
+    // Ends it, a migration in progress included, inside `boundMs`; false when it did not end (the caller exits).
+    bool stopSchema(std::int64_t boundMs);
+    bool schemaReady() const noexcept { return m_schemaVerified.load(std::memory_order_acquire); }
+
     int connected() const noexcept { return m_connected.load(std::memory_order_relaxed); }
     std::uint64_t failures() const noexcept { return m_failures.load(std::memory_order_relaxed); }
     std::uint64_t connectAttempts() const noexcept { return m_connectAttempts.load(std::memory_order_relaxed); }
 
 private:
+    enum class Schema : std::uint8_t
+    {
+        READY,
+        MISSING,  // a migration is not recorded
+        MISMATCH,
+        FAILED    // the database did not answer
+    };
+
     PgConn *ready(int worker);
+    // Reads the recorded migrations and compares them with this build's; `missing` lists the ones not recorded.
+    Schema verify(PgConn &c, std::vector<const Migration *> &missing, const char *&step, std::string &error);
+    Schema apply(PgConn &c, const char *&step, std::string &error);
+    void runSchema();
+    void setReady();
     void note(const char *what, const std::string &detail);
 
     PgSettings m_settings;
@@ -87,7 +114,10 @@ private:
     std::mutex m_returnedMutex;
     std::vector<std::int64_t> m_returned;
     mutable std::mutex m_stateMutex;
-    std::string m_state = "not connected";
+    std::string m_state;
+    std::atomic<bool> m_schemaStarted{ false };
+    std::atomic<bool> m_schemaStop{ false };
+    WorkPool m_schemaPool; // the schema thread
 };
 
 }}

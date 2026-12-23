@@ -393,6 +393,7 @@ TEST(settings_token_lookup_budget_and_pg_retry)
     CHECK_MSG(p.ok(), p.errors.empty() ? "" : p.errors[0]);
     CHECK(60 == p.settings.tokenLookupRate.count && 60'000 == p.settings.tokenLookupRate.periodMs &&
         20 == p.settings.tokenLookupBurst);
+    CHECK(600'000 == p.settings.pgSchemaTimeoutMs);
     CHECK(32 == p.settings.tokenLookupInflight); // half of GATEWAY_PG_QUEUE 64
     CHECK(1000 == p.settings.pgRetryMs && 64 == p.settings.sourceV6PrefixBits);
     std::set<std::string> recorded;
@@ -402,10 +403,25 @@ TEST(settings_token_lookup_budget_and_pg_retry)
     }
     for (const char *want : { "GATEWAY_TOKEN_LOOKUP_RATE=60/min/default", "GATEWAY_TOKEN_LOOKUP_BURST=20/default",
              "GATEWAY_TOKEN_LOOKUP_INFLIGHT=32/default", "GATEWAY_PG_RETRY_MS=1000/default",
+             "GATEWAY_PG_SCHEMA_TIMEOUT_MS=600000/default",
              "GATEWAY_SOURCE_IPV6_PREFIX=64/default" })
     {
         CHECK_MSG(recorded.count(want), want);
     }
+    for (const char *bad : { "0", "-1", "10m", "" })
+    {
+        env["GATEWAY_PG_SCHEMA_TIMEOUT_MS"] = bad;
+        p = parseGatewaySettings(MapEnvironment(env), probe);
+        CHECK_MSG(!p.ok() && 0 == p.errors[0].find("GATEWAY_PG_SCHEMA_TIMEOUT_MS"), std::string("'") + bad + "' was taken");
+    }
+    env["GATEWAY_PG_SCHEMA_TIMEOUT_MS"] = "1999";
+    p = parseGatewaySettings(MapEnvironment(env), probe);
+    CHECK_MSG(1 == p.errors.size() && 0 == p.errors[0].find("GATEWAY_PG_SCHEMA_TIMEOUT_MS (1999) must be at least "
+        "GATEWAY_PG_STATEMENT_TIMEOUT_MS (2000)"), p.errors.empty() ? "taken" : p.errors[0]);
+    env["GATEWAY_PG_SCHEMA_TIMEOUT_MS"] = "2000";
+    p = parseGatewaySettings(MapEnvironment(env), probe);
+    CHECK(p.ok() && 2000 == p.settings.pgSchemaTimeoutMs);
+    env.erase("GATEWAY_PG_SCHEMA_TIMEOUT_MS");
     env["GATEWAY_PG_QUEUE"] = "10";
     p = parseGatewaySettings(MapEnvironment(env), probe);
     CHECK(p.ok() && 5 == p.settings.tokenLookupInflight);
@@ -786,6 +802,7 @@ TEST(pg_store_fails_fast_after_a_failed_connect)
     ps.workers = 1;
     ps.statementTimeoutMs = 1000;
     ps.retryMs = 60'000;
+    ps.migrate = false;
     PgUserStore slow(ps, {});
     StoredUser u;
     for (int i = 0; i < 5; ++i)

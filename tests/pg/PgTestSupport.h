@@ -4,8 +4,10 @@
 // Helpers of the PostgreSQL tests (tests/pg/pg_it.py runs them against a throwaway container):
 // env: GW_TEST_PG_URL (the container's database), GW_TEST_PG_ADMIN_URL (the same server's postgres database, to create
 // fresh databases), GW_TEST_PG_PAUSE / GW_TEST_PG_UNPAUSE (shell commands that freeze and thaw the server).
+#include <chrono>
 #include <cstdlib>
 #include <string>
+#include <thread>
 
 #include <libpq-fe.h>
 
@@ -54,6 +56,19 @@ inline std::string freshDatabase(const std::string &name)
     sql(admin, "CREATE DATABASE " + name);
     const std::string base = env("GW_TEST_PG_URL");
     return base.substr(0, base.rfind('/') + 1) + name;
+}
+
+// Starts the store's schema thread and waits until the schema is ready (at most 20 s).
+template <class Store>
+bool schemaUp(Store &store)
+{
+    store.startSchema();
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!store.schemaReady() && std::chrono::steady_clock::now() < until)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return store.schemaReady();
 }
 
 inline void run(const char *what)
