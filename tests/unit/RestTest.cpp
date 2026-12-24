@@ -233,6 +233,7 @@ TEST(rest_status_table)
         { R::START_CHECK, 503, "START_CHECK", false, true }, // nothing recorded: send the same request again
         { R::CORE_BEHIND, 503, "CORE_BEHIND", false, false },
         { R::MATCH_BEHIND, 503, "MATCH_BEHIND", false, false },
+        { R::NO_MATCHING, 503, "NO_MATCHING", false, true }, // nothing recorded: send the same request again
     };
     std::set<int> covered;
     for (const Row &r : rows)
@@ -283,7 +284,15 @@ TEST(rest_status_table)
         }
         const rest::Mapping m = rest::mapOrderReject(static_cast<R::Value>(v), wire::tid::CREATE_ORDER);
         CHECK_MSG(m.defect && 500 == m.status, name);
+        CHECK(rest::reasonName(static_cast<R::Value>(v)) == name);
     }
+    // a reason of a newer core: 500 like any other this build has no answer for, and a text that names the number
+    const auto unknown = static_cast<R::Value>(200);
+    CHECK(rest::mapOrderReject(unknown, wire::tid::CREATE_ORDER).defect);
+    CHECK(500 == rest::mapOrderReject(unknown, wire::tid::CREATE_ORDER).status);
+    CHECK(rest::reasonName(unknown) == "REASON_200" && rest::reasonName(R::NO_MATCHING) == "NO_MATCHING");
+    CHECK(rest::reasonName(static_cast<money::RejectReason::Value>(77)) == "REASON_77");
+    CHECK(rest::mapMoneyReject(static_cast<money::RejectReason::Value>(77)).defect);
 
     using M = money::RejectReason;
     for (const auto &[reason, status, code] : std::initializer_list<std::tuple<M::Value, unsigned, const char *>>{
@@ -310,4 +319,29 @@ TEST(rest_status_table)
             CHECK_MSG(false, std::string("keyFinal wrong for ") + M::c_str(reason));
         }
     }
+}
+
+// An order the matching engine refused after acceptance: 19 (TOO_LATE) reads REJECTED, nothing filled, nothing held;
+// a reason of a newer core reads as its number.
+TEST(rest_a_rejected_order_reads_its_reasons)
+{
+    wire::OrderEvent e;
+    e.orderId = 9;
+    e.userId = 7;
+    e.marketId = 1;
+    e.eventKind = money::EventKind::REJECTED;
+    e.status = money::OrderStatus::REJECTED;
+    e.reason = money::CoreRejectReason::ME_REJECTED;
+    e.meReason = 19;
+    e.side = money::Side::BUY;
+    e.orderType = money::OrderType::MARKET;
+    e.timeInForce = money::TimeInForce::IOC;
+    e.quantity = 100'000'000;
+    e.remainingQty = 100'000'000;
+    std::string text = rest::orderJson(e);
+    CHECK_MSG(text.find(R"("filledQuantity":"0","remainingQuantity":"1","status":"REJECTED","reason":"ME_REJECTED","meReason":19,)")
+        != std::string::npos && text.find(R"("remaining":"0")") != std::string::npos, text);
+    e.reason = static_cast<money::CoreRejectReason::Value>(200);
+    text = rest::orderJson(e);
+    CHECK_MSG(text.find(R"("status":"REJECTED","reason":"REASON_200","meReason":19,)") != std::string::npos, text);
 }

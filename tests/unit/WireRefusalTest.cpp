@@ -22,9 +22,12 @@
 #include "cluster_tools/client/CoreSessionRegistrar.h"
 #include "com_openexchange_core_infrastructure_generated/AdmissionState.h"
 #include "com_openexchange_core_infrastructure_generated/CoreConfigReport.h"
+#include "com_openexchange_core_infrastructure_generated/DepositReject.h"
 #include "com_openexchange_core_infrastructure_generated/OrderAck.h"
+#include "com_openexchange_core_infrastructure_generated/OrderEvent.h"
 #include "com_openexchange_core_infrastructure_generated/OrderEventBatch.h"
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
+#include "com_openexchange_core_infrastructure_generated/WithdrawReject.h"
 #include "gateway/common/Wire.h"
 
 namespace {
@@ -303,11 +306,10 @@ TEST(wire_refuses_values_the_schema_does_not_name)
     flag[duplicateAt] = 2;
     expectRefused("OrderAck duplicate 2", flag, Refusal::BAD_VALUE, "(duplicate)");
 
-    // AdmissionState: gateReasons with bit 12 (no such GateReasons choice)
+    // AdmissionState: gateReason NULL_VALUE
     std::vector<std::uint8_t> reasons = JAVA_ADMISSION_STATE;
-    const std::size_t reasonsAt = 8 + money::AdmissionState::gateReasonsEncodingOffset();
-    reasons[reasonsAt + 1] |= 0x10;
-    expectRefused("AdmissionState gateReasons bit 12", reasons, Refusal::BAD_VALUE, "(gateReasons)");
+    reasons[8 + money::AdmissionState::gateReasonEncodingOffset()] = 255;
+    expectRefused("AdmissionState gateReason 255", reasons, Refusal::BAD_VALUE, "(gateReason)");
 
     // AdmissionState: a haltedBy the schema does not name
     std::vector<std::uint8_t> halted = JAVA_ADMISSION_STATE;
@@ -320,15 +322,71 @@ TEST(wire_refuses_values_the_schema_does_not_name)
     halted[8 + money::AdmissionState::circuitBreakerEncodingOffset()] = money::BoolFlag::FALSE;
     expectRefused("AdmissionState not halted, by the operator", halted, Refusal::BAD_VALUE, "(haltedBy)");
 
-    // OrderReject reason 22 (a gap in CoreRejectReason)
+    // OrderReject reason NULL_VALUE
     std::vector<std::uint8_t> reject = JAVA_ORDER_REJECT;
-    reject[8 + money::OrderReject::reasonEncodingOffset()] = 22;
-    expectRefused("OrderReject reason 22", reject, Refusal::BAD_VALUE, "(reason)");
+    reject[8 + money::OrderReject::reasonEncodingOffset()] = 255;
+    expectRefused("OrderReject reason 255", reject, Refusal::BAD_VALUE, "(reason)");
 
     // AdminAck result 5
     std::vector<std::uint8_t> ack = JAVA_ADMIN_ACK_REGISTER;
     ack[8 + money::AdminAck::resultEncodingOffset()] = 5;
     expectRefused("AdminAck result 5", ack, Refusal::BAD_VALUE, "(result)");
+}
+
+// A reason a newer core gives is delivered as it came: the reader must not miss that the gate closed or that the order
+// was refused because this build has no name for the cause.
+TEST(wire_a_reason_without_a_name_is_delivered)
+{
+    struct Reasons : CallCounter
+    {
+        std::vector<std::uint32_t> gates;
+        std::vector<int> rejects;
+        std::vector<int> events;
+        void onAdmissionState(const AdmissionState &a) override { gates = { a.gateReasons, static_cast<std::uint32_t>(a.gateReason) }; }
+        void onCoreConfigReport(const CoreConfigHead &c) override { gates.push_back(c.gateReasons); }
+        void onCoreConfigMarket(const MarketConfig &m) override { gates.push_back(m.gateReasons); }
+        void onOrderReject(const OrderReject &r) override { rejects.push_back(r.reason); }
+        void onDepositReject(const DepositReject &r) override { rejects.push_back(r.reason); }
+        void onWithdrawReject(const WithdrawReject &r) override { rejects.push_back(r.reason); }
+        void onOrderEvent(const OrderEvent &e) override { events.push_back(e.reason); }
+    };
+    const auto decoded = [](const std::vector<std::uint8_t> &frame) {
+        Decoder decoder;
+        Reasons reasons;
+        CHECK_MSG(Refusal::NONE == decoder.decode(frame.data(), frame.size(), reasons), describe(decoder.lastRefusal()));
+        return reasons;
+    };
+    std::vector<std::uint8_t> gate = JAVA_ADMISSION_STATE;
+    const std::size_t bitsAt = 8 + money::AdmissionState::gateReasonsEncodingOffset();
+    gate[8 + money::AdmissionState::gateReasonEncodingOffset()] = 20;
+    gate[bitsAt] = 0;
+    gate[bitsAt + 1] = 0x20; // NO_MATCHING
+    gate[bitsAt + 2] = 0x10; // bit 20, no name
+    gate[bitsAt + 3] = 0;
+    CHECK((decoded(gate).gates == std::vector<std::uint32_t>{ (1u << 13) | (1u << 20), 20u }));
+
+    std::vector<std::uint8_t> report = JAVA_CORE_CONFIG_REPORT;
+    report[8 + money::CoreConfigReport::gateReasonsEncodingOffset() + 2] |= 0x10;
+    const std::size_t market = 8 + getU16(report, 0) + 4;
+    report[market + money::CoreConfigReport::Markets::gateReasonsEncodingOffset() + 2] |= 0x10;
+    const std::vector<std::uint32_t> gates = decoded(report).gates;
+    CHECK(gates.size() >= 2 && 0 != (gates[0] & (1u << 20)) && 0 != (gates[1] & (1u << 20)));
+
+    for (const std::uint8_t raw : { 50, 200 })
+    {
+        std::vector<std::uint8_t> frame = JAVA_ORDER_REJECT;
+        frame[8 + money::OrderReject::reasonEncodingOffset()] = raw;
+        CHECK((decoded(frame).rejects == std::vector<int>{ raw }));
+        frame = JAVA_ORDER_EVENT;
+        frame[8 + money::OrderEvent::reasonEncodingOffset()] = raw;
+        CHECK((decoded(frame).events == std::vector<int>{ raw }));
+        frame = JAVA_DEPOSIT_REJECT;
+        frame[8 + money::DepositReject::reasonEncodingOffset()] = raw;
+        CHECK((decoded(frame).rejects == std::vector<int>{ raw }));
+        frame = JAVA_WITHDRAW_REJECT;
+        frame[8 + money::WithdrawReject::reasonEncodingOffset()] = raw;
+        CHECK((decoded(frame).rejects == std::vector<int>{ raw }));
+    }
 }
 
 TEST(wire_a_bad_value_in_the_last_entry_delivers_nothing)

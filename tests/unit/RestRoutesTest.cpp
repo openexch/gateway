@@ -545,7 +545,8 @@ TEST(routes_markets_and_status)
     // the reasons of the start check and of a core or a matching engine that is behind
     for (const auto &[bit, text] : std::initializer_list<std::pair<money::GateReason::Value, const char *>>{
              { money::GateReason::START_CHECK, "START_CHECK" }, { money::GateReason::CORE_BEHIND, "CORE_BEHIND" },
-             { money::GateReason::MATCH_BEHIND, "MATCH_BEHIND" } })
+             { money::GateReason::MATCH_BEHIND, "MATCH_BEHIND" }, { money::GateReason::NO_MATCHING, "NO_MATCHING" },
+             { static_cast<money::GateReason::Value>(20), "BIT_20" } }) // a reason of a newer core stays readable
     {
         auto closed = std::make_shared<session::CoreConfig>(*makeConfig(money::GateState::SUSPENDED));
         closed->global.reasons = 1u << bit;
@@ -698,7 +699,7 @@ TEST(routes_reject_table_through_create)
     };
     rig.start();
     using R = money::CoreRejectReason;
-    for (const R::Value v : { R::START_CHECK, R::CORE_BEHIND, R::MATCH_BEHIND, R::INSUFFICIENT_FUNDS, R::GATE_CLOSED, R::CIRCUIT_BREAKER, R::RATE_LIMIT,
+    for (const R::Value v : { R::START_CHECK, R::CORE_BEHIND, R::MATCH_BEHIND, R::NO_MATCHING, R::INSUFFICIENT_FUNDS, R::GATE_CLOSED, R::CIRCUIT_BREAKER, R::RATE_LIMIT,
              R::TOO_MANY_PENDING_REQUESTS, R::PRICE_OFF_TICK, R::UNKNOWN_MARKET, R::REQUEST_ID_PAYLOAD_MISMATCH,
              R::UNSUPPORTED_TIF, R::INVALID, R::UNAUTHORIZED_CLASS, R::HOLD_FAULT, R::ME_REJECTED })
     {
@@ -757,6 +758,35 @@ TEST(routes_start_check_then_the_same_order_is_taken_once)
         const auto &create = std::get<wire::CreateOrder>(c);
         CHECK(0x0fa1b2c3d4e54f60LL == create.clientOrderIdHigh && 0x1111111122224333LL == create.requestIdHigh);
     }
+}
+
+// Matching is not available: a create and an amend read so in words of their own, nothing is placed, and the same
+// create is taken once when matching is back.
+TEST(routes_no_matching_then_the_same_order_is_taken_once)
+{
+    Rig rig;
+    std::atomic<int> reason{ money::CoreRejectReason::NO_MATCHING };
+    rig.core.hook = [&reason](const session::Command &c) -> std::optional<session::Outcome> {
+        if (money::CoreRejectReason::NONE == reason.load())
+        {
+            return std::nullopt;
+        }
+        return rejectOf(static_cast<money::CoreRejectReason::Value>(reason.load()), session::templateOf(c));
+    };
+    rig.start();
+    const std::string answer = R"({"error":"the exchange takes no new orders and no amends: matching is not available; )"
+        R"(nothing was placed or changed, try again shortly","code":"NO_MATCHING","reason":"NO_MATCHING","detail":null,"keyFinal":false})";
+    HttpResult r = rig.call("POST", "/api/v2/orders", LIMIT_BUY, as(7, KEY_A));
+    CHECK_MSG(503 == r.status && json::parse(r.body) == json::parse(answer) && r.headers.count("retry-after") &&
+            "1" == r.headers.at("retry-after"), what(r));
+    CHECK(0 == rig.core.applied.load());
+    // a reason this build does not know: the number, never a crash and never a timeout
+    reason = 200;
+    r = rig.call("POST", "/api/v2/orders", LIMIT_BUY, as(7, KEY_A));
+    CHECK_MSG(500 == r.status && str(body(r), "code") == "INTERNAL" && str(body(r), "reason") == "REASON_200", what(r));
+    reason = money::CoreRejectReason::NONE;
+    r = rig.call("POST", "/api/v2/orders", LIMIT_BUY, as(7, KEY_A));
+    CHECK_MSG(201 == r.status && str(body(r), "duplicate") == "false" && 1 == rig.core.applied.load(), what(r));
 }
 
 // The withdraw reasons through the route, and the same withdrawal taken once afterwards.

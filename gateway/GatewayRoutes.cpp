@@ -417,18 +417,18 @@ ApiResponse GatewayApi::failure(const session::Outcome &o, Asked asked)
     {
         const std::uint16_t templateId = 0 != r->refTemplateId ? r->refTemplateId : o.templateId;
         m = rest::mapOrderReject(r->reason, templateId);
-        reason = wire::money::CoreRejectReason::c_str(rest::clientReason(r->reason, templateId));
+        reason = rest::reasonName(rest::clientReason(r->reason, templateId));
         logged = wire::money::CoreRejectReason::NOT_OWNER == r->reason;
     }
     else if (const auto *d = std::get_if<wire::DepositReject>(&o.reply))
     {
         m = rest::mapMoneyReject(d->reason);
-        reason = wire::money::RejectReason::c_str(d->reason);
+        reason = rest::reasonName(d->reason);
     }
     else if (const auto *w = std::get_if<wire::WithdrawReject>(&o.reply))
     {
         m = rest::mapMoneyReject(w->reason);
-        reason = wire::money::RejectReason::c_str(w->reason);
+        reason = rest::reasonName(w->reason);
     }
     else
     {
@@ -1139,7 +1139,7 @@ void GatewayApi::bulkCancel(const Ex &ex)
                                 return;
                             }
                             settle(i, head + "\"FAILED\",\"code\":\"REJECTED\",\"reason\":" +
-                                api::quote(R::c_str(r->reason)) + tail, false);
+                                api::quote(rest::reasonName(r->reason)) + tail, false);
                             return;
                         }
                     }

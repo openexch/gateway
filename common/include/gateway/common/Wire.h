@@ -40,7 +40,10 @@
 //   - its block length or a group's entry block length differs from the schema's (wrong_block_length,
 //     wrong_group_block_length: the version is exact, so the lengths are too),
 //   - it carries bytes after its last group (trailing_bytes),
-//   - an enum field holds a value the schema does not name, or a set field a bit it does not name (bad_value).
+//   - an enum field holds a value the schema does not name (bad_value). A reason is the exception (the reason of a
+//     reject or an order event, gateReason and the gateReasons bits): a value the schema does not name is delivered as
+//     it came, because the frame says more than its reason (the order was refused, the gate closed) and a reason is
+//     only shown (Rest.h, reasonName and gateReasonsJson). NULL_VALUE stays refused.
 // A frame is delivered to the handler only after it decoded completely once: every value of every entry is read and
 // checked before the first handler call, so a refusal never leaves a handler with part of a batch. decode() never
 // throws (nothing, std::exception or not, leaves it) and never reads outside [payload, payload + length).
@@ -257,7 +260,7 @@ struct AdmissionState
     bool circuitBreaker = false;
     std::int64_t atUs = 0; // epoch microseconds of the core cluster time
     std::int64_t logPosition = 0;
-    std::uint32_t gateReasons = 0; // GateReasons bits
+    std::uint32_t gateReasons = 0; // GateReasons bits, also ones the schema does not name
     money::HaltedBy::Value haltedBy = money::HaltedBy::NONE; // NONE exactly when circuitBreaker is false
     bool operator==(const AdmissionState &) const = default;
 };

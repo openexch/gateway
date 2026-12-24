@@ -59,9 +59,6 @@ static_assert(MONEY_SCHEMA_VERSION == GW_MONEY_SCHEMA_VERSION,
 
 namespace {
 
-// GateReasons: one choice per GateReason value, bits 0..11 in money schema v14.
-constexpr std::uint32_t GATE_REASONS_BITS = (1u << 12) - 1;
-
 struct Layout
 {
     std::uint16_t id;
@@ -189,13 +186,18 @@ money::HaltedBy::Value haltedByOf(std::uint8_t raw, bool circuitBreaker, const c
     return who;
 }
 
-std::uint32_t gateReasonsOf(std::uint32_t raw, const char *field)
+// A reason the core gives (a reject, an order event, a gate): the value as it came, also one the schema does not name.
+// A reason decides nothing here but a text, and the frame around it says something the reader must not miss (the gate
+// closed, the order was refused); rest::reasonName and rest::gateReasonsJson show such a value as REASON_<n> or
+// BIT_<n>. NULL_VALUE (255) is no reason and stays refused.
+template<typename E>
+typename E::Value reasonOf(std::uint8_t raw, const char *field)
 {
-    if (0 != (raw & ~GATE_REASONS_BITS))
+    if (static_cast<std::uint8_t>(E::NULL_VALUE) == raw)
     {
         throw BadValue{ field };
     }
-    return raw;
+    return static_cast<typename E::Value>(raw);
 }
 
 char *bytes(const std::uint8_t *payload)
@@ -215,7 +217,7 @@ OrderEvent eventOf(D &d)
     e.marketId = d.marketId();
     e.eventKind = enumOf<money::EventKind>(d.eventKindRaw(), "eventKind");
     e.status = enumOf<money::OrderStatus>(d.statusRaw(), "status");
-    e.reason = enumOf<money::CoreRejectReason>(d.reasonRaw(), "reason");
+    e.reason = reasonOf<money::CoreRejectReason>(d.reasonRaw(), "reason");
     e.side = enumOf<money::Side>(d.sideRaw(), "side");
     e.orderType = enumOf<money::OrderType>(d.orderTypeRaw(), "orderType");
     e.timeInForce = enumOf<money::TimeInForce>(d.timeInForceRaw(), "timeInForce");
@@ -291,11 +293,11 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             AdmissionState m;
             m.marketId = d.marketId();
             m.gateState = enumOf<money::GateState>(d.gateStateRaw(), "gateState");
-            m.gateReason = enumOf<money::GateReason>(d.gateReasonRaw(), "gateReason");
+            m.gateReason = reasonOf<money::GateReason>(d.gateReasonRaw(), "gateReason");
             m.circuitBreaker = flagOf(d.circuitBreakerRaw(), "circuitBreaker");
             m.atUs = d.atUs();
             m.logPosition = d.logPosition();
-            m.gateReasons = gateReasonsOf(d.gateReasons().rawValue(), "gateReasons");
+            m.gateReasons = d.gateReasons().rawValue();
             m.haltedBy = haltedByOf(d.haltedByRaw(), m.circuitBreaker, "haltedBy");
             h.onAdmissionState(m);
             return;
@@ -344,7 +346,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.orderId = d.orderId();
             m.marketId = d.marketId();
             m.refTemplateId = d.refTemplateId();
-            m.reason = enumOf<money::CoreRejectReason>(d.reasonRaw(), "reason");
+            m.reason = reasonOf<money::CoreRejectReason>(d.reasonRaw(), "reason");
             m.meReason = d.meReason();
             m.detail = d.detail();
             m.rejectedAtUs = d.rejectedAtUs();
@@ -477,7 +479,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.requestPerUserCap = d.requestPerUserCap();
             m.orderEventRingCapacity = d.orderEventRingCapacity();
             m.gateState = enumOf<money::GateState>(d.gateStateRaw(), "gateState");
-            m.gateReasons = gateReasonsOf(d.gateReasons().rawValue(), "gateReasons");
+            m.gateReasons = d.gateReasons().rawValue();
             m.asOfLogPosition = d.asOfLogPosition();
             m.genesisId = d.genesisId();
             m.maxWireVersion = d.maxWireVersion();
@@ -513,7 +515,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
                 c.maxNotional = k.maxNotional();
                 c.riskConfigVersion = k.riskConfigVersion();
                 c.gateState = enumOf<money::GateState>(k.gateStateRaw(), "markets.gateState");
-                c.gateReasons = gateReasonsOf(k.gateReasons().rawValue(), "markets.gateReasons");
+                c.gateReasons = k.gateReasons().rawValue();
                 c.circuitBreaker = flagOf(k.circuitBreakerRaw(), "markets.circuitBreaker");
                 c.haltedBy = haltedByOf(k.haltedByRaw(), c.circuitBreaker, "markets.haltedBy");
                 h.onCoreConfigMarket(c);
@@ -580,7 +582,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.userId = d.userId();
             m.assetId = d.assetId();
             m.amount = d.amount();
-            m.reason = enumOf<money::RejectReason>(d.reasonRaw(), "reason");
+            m.reason = reasonOf<money::RejectReason>(d.reasonRaw(), "reason");
             h.onDepositReject(m);
             return;
         }
@@ -592,7 +594,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.userId = d.userId();
             m.assetId = d.assetId();
             m.amount = d.amount();
-            m.reason = enumOf<money::RejectReason>(d.reasonRaw(), "reason");
+            m.reason = reasonOf<money::RejectReason>(d.reasonRaw(), "reason");
             m.duplicate = flagOf(d.duplicateRaw(), "duplicate");
             h.onWithdrawReject(m);
             return;

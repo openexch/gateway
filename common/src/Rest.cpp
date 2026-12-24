@@ -1,6 +1,7 @@
 #include "gateway/common/Rest.h"
 
 #include <cstring>
+#include <exception>
 #include <limits>
 
 #include "gateway/common/Api.h"
@@ -394,7 +395,7 @@ std::string orderJson(const wire::OrderEvent &e)
     out += ",\"remainingQuantity\":" + moneyText(e.remainingQty);
     out += ",\"status\":" + api::quote(nameOf(e.status));
     out += ",\"reason\":" + (money::CoreRejectReason::NONE == e.reason ? std::string("null")
-            : api::quote(money::CoreRejectReason::c_str(e.reason)));
+            : api::quote(reasonName(e.reason)));
     out += ",\"meReason\":" + (255 == e.meReason ? std::string("null") : std::to_string(e.meReason));
     out += ",\"meOrderId\":" + (0 == e.meOrderId ? std::string("null") : idText(e.meOrderId));
     out += ",\"hold\":{\"assetId\":" + idText(e.holdAssetId) + ",\"amount\":" + moneyText(e.holdAmount) +
@@ -422,6 +423,33 @@ std::string fillJson(const wire::OrderEvent &e)
 const char *nameOf(money::EventKind::Value v)
 {
     return money::EventKind::c_str(v);
+}
+
+namespace {
+
+template<typename E>
+std::string nameOrNumber(typename E::Value reason)
+{
+    try
+    {
+        return E::c_str(reason);
+    }
+    catch (const std::exception &)
+    {
+        return "REASON_" + std::to_string(static_cast<unsigned>(reason));
+    }
+}
+
+}
+
+std::string reasonName(money::CoreRejectReason::Value reason)
+{
+    return nameOrNumber<money::CoreRejectReason>(reason);
+}
+
+std::string reasonName(money::RejectReason::Value reason)
+{
+    return nameOrNumber<money::RejectReason>(reason);
 }
 
 bool terminal(money::OrderStatus::Value v)
@@ -474,6 +502,11 @@ const char *unavailableText(std::string_view code) noexcept
     if (api::code::MATCH_BEHIND == code)
     {
         return "the exchange is closed: its matching engine is behind; nothing was recorded";
+    }
+    if (api::code::NO_MATCHING == code)
+    {
+        return "the exchange takes no new orders and no amends: matching is not available; nothing was placed or changed, "
+            "try again shortly";
     }
     return "order entry is closed";
 }
@@ -568,7 +601,7 @@ Mapping mapOrderReject(money::CoreRejectReason::Value reason, std::uint16_t refT
         case R::CIRCUIT_BREAKER:
             set(503, api::code::ADMISSION_CLOSED, true, 1000);
             break;
-        // the core recorded nothing for these three: neither the request id nor the client order id is taken
+        // the core recorded nothing for these four: neither the request id nor the client order id is taken
         case R::START_CHECK:
             set(503, api::code::START_CHECK, false, START_CHECK_RETRY_MS);
             m.retryHint = true;
@@ -579,9 +612,13 @@ Mapping mapOrderReject(money::CoreRejectReason::Value reason, std::uint16_t refT
         case R::MATCH_BEHIND:
             set(503, api::code::MATCH_BEHIND, false);
             break;
+        case R::NO_MATCHING:
+            set(503, api::code::NO_MATCHING, false, 1000); // ends by itself once the core reaches matching again
+            break;
         default:
             // HOLD_FAULT, the ME_* family (an ME decision is never synchronous), FEED_HALTED and ME_LANE_INACTIVE
-            // (ADMIN acks only), UNREGISTERED_SESSION and NOT_RESUMABLE (the session answers those itself), NONE
+            // (ADMIN acks only), UNREGISTERED_SESSION and NOT_RESUMABLE (the session answers those itself), NONE,
+            // and a reason a newer core gives that this build does not know
             m.defect = true;
             break;
     }

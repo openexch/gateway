@@ -92,7 +92,7 @@ ApiResponse coreFailure(const session::Outcome &o)
     }
     if (const auto *reject = std::get_if<wire::OrderReject>(&o.reply))
     {
-        const char *reason = wire::money::CoreRejectReason::c_str(reject->reason);
+        const std::string reason = rest::reasonName(reject->reason);
         const bool notOwner = wire::money::CoreRejectReason::NOT_OWNER == reject->reason; // logged by noteNotOwner
         if (notOwner || wire::money::CoreRejectReason::UNAUTHORIZED_CLASS == reject->reason)
         {
@@ -108,7 +108,7 @@ ApiResponse coreFailure(const session::Outcome &o)
             s.reason = reason;
             return api::error(std::move(s));
         }
-        frontLog(FrontLevel::ERROR, "unexpected core reject %s for a balances read", reason);
+        frontLog(FrontLevel::ERROR, "unexpected core reject %s for a balances read", reason.c_str());
         api::ErrorSpec s;
         s.status = 500;
         s.code = api::code::INTERNAL;

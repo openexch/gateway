@@ -96,6 +96,10 @@ std::string orderJson(const wire::OrderEvent &e);
 // the live stream (an event carries no maker flag).
 std::string fillJson(const wire::OrderEvent &e);
 const char *nameOf(money::EventKind::Value v);
+// The schema's name of a reject reason, REASON_<n> for a value this build's schema does not name. Never throws on a
+// value (the codecs' own c_str does).
+std::string reasonName(money::CoreRejectReason::Value reason);
+std::string reasonName(money::RejectReason::Value reason);
 // FILLED, CANCELLED, REJECTED, EXPIRED: the core keeps no such order (it left the open-order set)
 bool terminal(money::OrderStatus::Value v);
 // The GateReasons bits as a JSON array of the schema's names ("BIT_<n>" for a bit this build does not name).

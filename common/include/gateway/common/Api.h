@@ -58,6 +58,7 @@ inline constexpr const char *ADMISSION_CLOSED = "ADMISSION_CLOSED";
 inline constexpr const char *START_CHECK = "START_CHECK";
 inline constexpr const char *CORE_BEHIND = "CORE_BEHIND";
 inline constexpr const char *MATCH_BEHIND = "MATCH_BEHIND";
+inline constexpr const char *NO_MATCHING = "NO_MATCHING";
 inline constexpr const char *HISTORY_UNAVAILABLE = "HISTORY_UNAVAILABLE";
 inline constexpr const char *HISTORY_BUSY = "HISTORY_BUSY";
 inline constexpr const char *MOVEMENTS_UNAVAILABLE = "MOVEMENTS_UNAVAILABLE";

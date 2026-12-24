@@ -1,6 +1,7 @@
 #include "JournalRecord.h"
 
 #include <cstring>
+#include <exception>
 
 #include "com_openexchange_core_infrastructure_generated/OrderEvent.h"
 
@@ -42,6 +43,20 @@ static_assert(money::OrderEvent::replaceClientOrderIdLowEncodingOffset() == 184)
 static_assert(money::OrderEvent::sbeBlockLength() == 192);
 static_assert(OFF_REPLACE_LOW + 8 == RECORD_LENGTH);
 static_assert(wire::HEADER_LENGTH + RECORD_BLOCK_LENGTH == RECORD_LENGTH);
+
+#ifndef PROJ_NC_NO_ENUM_CHECK
+bool hasName(money::CoreRejectReason::Value reason)
+{
+    try
+    {
+        return nullptr != money::CoreRejectReason::c_str(reason);
+    }
+    catch (const std::exception &)
+    {
+        return false;
+    }
+}
+#endif
 
 std::int64_t le64(const std::uint8_t *at)
 {
@@ -171,6 +186,15 @@ bool decodeRecord(const std::uint8_t *bytes, std::size_t length, JournalRecord &
         return false;
     }
     r.event = capture.event;
+#ifndef PROJ_NC_NO_ENUM_CHECK
+    // The decoder delivers a reason the schema does not name, for a live reader to show. A row keeps the name for good,
+    // and a build that knows the reason would write another one, so nothing is stored under a number.
+    if (!hasName(r.event.reason))
+    {
+        why = "order event bad_value (reason has no name)";
+        return false;
+    }
+#endif
     if (r.event.orderId < 1)
     {
         why = "orderId " + std::to_string(r.event.orderId) + " below 1";

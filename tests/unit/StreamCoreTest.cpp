@@ -689,7 +689,8 @@ TEST(stream_channels_and_admission)
         return last;
     };
     for (const auto &[bit, name] : std::initializer_list<std::pair<G::Value, const char *>>{
-             { G::START_CHECK, "START_CHECK" }, { G::CORE_BEHIND, "CORE_BEHIND" }, { G::MATCH_BEHIND, "MATCH_BEHIND" } })
+             { G::START_CHECK, "START_CHECK" }, { G::CORE_BEHIND, "CORE_BEHIND" }, { G::MATCH_BEHIND, "MATCH_BEHIND" },
+             { G::NO_MATCHING, "NO_MATCHING" }, { static_cast<G::Value>(20), "BIT_20" } })
     {
         a.gateReason = bit;
         a.gateReasons = 1u << bit;

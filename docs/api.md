@@ -70,7 +70,7 @@ Every error answer has this body:
 |---|---|
 | `error` | Human text. Stable per case (listed in section 4), but match on `code`, not on this text. |
 | `code` | The machine code (table below). |
-| `reason` | The core's own reject reason name when the core decided, else `null`. |
+| `reason` | The core's own reject reason name when the core decided, else `null`. A reason this gateway has no name for reads `REASON_<number>`; treat an unknown reason as you treat its HTTP status. |
 | `detail` | More text or `null`: which field, which setting, what to do next. |
 | `retryAfterMs` | Only on 503 `START_CHECK`: the milliseconds to wait before the request is sent again. `Retry-After` counts whole seconds and cannot say less than 1. |
 | `keyFinal` | `true` only on a core reject of a request that carried an `Idempotency-Key`, when the core stored that decision under the key: a retry with the same key gets the same answer until the idempotence window ends, so a new attempt needs a new key. `false` everywhere else: a retry with the same key is evaluated again. |
@@ -99,6 +99,7 @@ Every 429 and every 503 from `oe-gateway` carries `Retry-After` in whole seconds
 | 503 | `START_CHECK` | The exchange checks itself after a leader change and did not take the create, amend or withdrawal. Nothing was recorded: send the same request again after `Retry-After`, with the same `Idempotency-Key` and the same `clientOrderId`; it is not a duplicate. The check normally ends within milliseconds: the body names the wait in `retryAfterMs`. |
 | 503 | `CORE_BEHIND` | The core found that it is behind its matching engine or its money database. Creates, amends and withdrawals are refused, nothing is recorded for them, and an operator has to act. No `Retry-After`. |
 | 503 | `MATCH_BEHIND` | The matching engine is behind the core. Creates and amends are refused and nothing is recorded for them. No `Retry-After`. |
+| 503 | `NO_MATCHING` | Matching is not available, so the exchange takes no new orders and no amends. Nothing was placed or changed: send the same request again after `Retry-After`, with the same `Idempotency-Key`. Cancels, reads and withdrawals keep working; a cancel of an order in the book is confirmed once matching is back. |
 | 503 | `CORE_UNAVAILABLE` | No registered core session before the deadline (nothing was sent), or the core config is not loaded yet. |
 | 503 | `OVERLOADED` | The gateway's command ring, request table or query budget is full. Nothing was sent. |
 | 503 | `AUTH_UNAVAILABLE` | The users store cannot answer and no cached answer is usable. |
@@ -318,7 +319,7 @@ Base path `/api/v2`. Any other path (the old `/api/v1` included) is 404 `NOT_FOU
 ### 4.3 Core reject mapping
 
 `reason` is the core's name. The `error` text follows the status: 400 `invalid request`, 403 `forbidden`, 404
-`not found`, 409 `conflict`, 422 `rejected by the core`, 429 `too many requests`, 503 `order entry is closed`. Three
+`not found`, 409 `conflict`, 422 `rejected by the core`, 429 `too many requests`, 503 `order entry is closed`. Four
 codes have a 503 text of their own:
 
 | code | `error` |
@@ -326,6 +327,7 @@ codes have a 503 text of their own:
 | `START_CHECK` | `the exchange is checking itself after a leader change; nothing was recorded, send the same request again` |
 | `CORE_BEHIND` | `the exchange is closed: its core is behind and an operator has to act; nothing was recorded` |
 | `MATCH_BEHIND` | `the exchange is closed: its matching engine is behind; nothing was recorded` |
+| `NO_MATCHING` | `the exchange takes no new orders and no amends: matching is not available; nothing was placed or changed, try again shortly` |
 
 | Core reason | HTTP | code | keyFinal (keyed request) | Retry-After |
 |---|---|---|---|---|
@@ -343,9 +345,10 @@ codes have a 503 text of their own:
 | `START_CHECK`, also on a withdrawal | 503 | `START_CHECK` | false | 1 s, `retryAfterMs` 10 |
 | `CORE_BEHIND`, also on a withdrawal | 503 | `CORE_BEHIND` | false | none |
 | `MATCH_BEHIND` | 503 | `MATCH_BEHIND` | false | none |
+| `NO_MATCHING` | 503 | `NO_MATCHING` | false | 1 s |
 | money `INSUFFICIENT_FUNDS`, `INVALID_AMOUNT`, `BALANCE_OVERFLOW` | 422 | `REJECTED` | false | |
 | money `REQUEST_ID_MISMATCH` | 409 | `CONFLICT` | false | |
-| any other (`HOLD_FAULT`, the `ME_*` family, `UNKNOWN_HOLD`, ...) | 500 | `INTERNAL` (with `reason`) | false | |
+| any other (`HOLD_FAULT`, the `ME_*` family, `UNKNOWN_HOLD`, a reason without a name here: `REASON_<number>`, ...) | 500 | `INTERNAL` (with `reason`) | false | |
 
 `keyFinal` is never `true` on a read or on an unkeyed cancel. An `ME_*` reason is never a synchronous answer: the
 matching engine's decision arrives later as an order event (section 5).
@@ -370,7 +373,7 @@ The core's configuration, as the gateway's core session holds it. No query param
 #### GET /api/v2/status
 
 ```json
-{"ready":true,"configVersion":4,"behaviorVersion":4,"idempotencyWindowMs":900000,
+{"ready":true,"configVersion":4,"behaviorVersion":5,"idempotencyWindowMs":900000,
  "admission":[{"marketId":"0","gate":"OPEN","reasons":[],"circuitBreaker":false,"haltedBy":"NONE"},
               {"marketId":"1","gate":"OPEN","reasons":[],"circuitBreaker":false,"haltedBy":"NONE"}]}
 ```
@@ -380,7 +383,9 @@ The core's configuration, as the gateway's core session holds it. No query param
 - `admission[0]` with `marketId` `"0"` is the global gate; one row per market follows. `gate` is `OPEN`, `SUSPENDED` or
   `null` (not known yet). `reasons` lists the core's gate reasons (`ADMIN`, `RETENTION_BUDGET`, `BRIDGE_HALT`,
   `RECOVERY`, `ME_CAPACITY`, `GENESIS`, `APPLY_FAULT`, `ME_LEG_LIVE`, `ME_BEHAVIOR`), and on the global gate only
-  `START_CHECK` (the exchange checks itself after a leader change), `CORE_BEHIND` and `MATCH_BEHIND` (1.2).
+  `START_CHECK` (the exchange checks itself after a leader change), `CORE_BEHIND`, `MATCH_BEHIND` and `NO_MATCHING`
+  (matching is not available) (1.2). A new exchange shows `GENESIS` and `NO_MATCHING` until its matching is connected and
+  an operator opens it. A reason this gateway has no name for reads `BIT_<number>`.
 - `haltedBy`: who halted the market: `NONE` exactly when `circuitBreaker` is `false`, else `OPERATOR` or `AUTOMATIC` (the
   exchange itself).
 - Before a config is loaded: `{"ready":false,"configVersion":null,"behaviorVersion":null,"idempotencyWindowMs":null,"admission":[]}`.
@@ -402,11 +407,11 @@ the stream reads `GET /orders/{orderId}`.
 | `PENDING_TRIGGER` | a stop or trailing stop waiting for its trigger | no |
 | `NEW` | resting in the book | no |
 | `PARTIALLY_FILLED` | resting, partly filled | no |
-| `PENDING_CANCEL` | a cancel is accepted and on its way | no |
+| `PENDING_CANCEL` | a cancel is accepted and on its way; it is confirmed once matching answers, so it can last while the gate shows `START_CHECK` or `NO_MATCHING` | no |
 | `PENDING_REPLACE` | an amend is accepted and on its way | no |
 | `FILLED` | fully filled | yes |
 | `CANCELLED` | cancelled | yes |
-| `REJECTED` | refused after acceptance (an `ME_*` reason from the matching engine) | yes |
+| `REJECTED` | refused after acceptance (an `ME_*` reason from the matching engine, `meReason` says why) | yes |
 | `EXPIRED` | expired (for example a GTD order past `expiresAt`) | yes |
 
 The core keeps no terminal order: once an order is terminal, the open-orders read no longer lists it and
@@ -434,11 +439,40 @@ state.
 | `timeInForce` | `GTC`, `IOC`, `FOK`, `GTD` |
 | `price` | `null` for `MARKET`, `STOP_LOSS`, `TRAILING_STOP` |
 | `stopPrice` | `null` unless set |
-| `reason` | the core reject reason name, or `null` |
-| `meReason` | the matching engine's numeric reason code, or `null` when not ME-sourced |
+| `reason` | the core reject reason name (`REASON_<number>` for one without a name here), or `null` |
+| `meReason` | the matching engine's numeric reason code (table below), or `null` when not ME-sourced |
 | `meOrderId` | the matching engine's id, or `null` before dispatch |
 | `hold` | `{assetId, amount}`; rows built from an order event also carry `remaining` |
 | `displayQuantity`, `expiresAt`, `budget` | present only on rows from the open-orders read (`GET /orders`, `GET /orders/{orderId}` of an open order, stream snapshot rows that no event changed); `null` when unset |
+
+`meReason` codes. Expect more in later versions: show an unknown code as its number.
+
+| `meReason` | Name | Meaning |
+|---|---|---|
+| 0 | `NONE` | no reason given |
+| 1 | `PRICE_OUT_OF_RANGE` | the price is outside the market's price range |
+| 2 | `PRICE_OFF_TICK` | the price is not a multiple of the tick |
+| 3 | `LEVEL_FULL` | the price level holds no more orders |
+| 4 | `BOOK_FULL` | the book holds no more orders |
+| 5 | `OVERFLOW` | price times quantity is too large |
+| 6 | `INVALID_QUANTITY` | the quantity is not valid |
+| 7 | `MATCH_LIMIT` | the order traded against as many orders as one order may; the rest was cancelled |
+| 8 | `WOULD_CROSS` | a `LIMIT_MAKER` order would trade at once |
+| 9 | `NO_LIQUIDITY` | nothing on the other side to trade against |
+| 10 | `ORDER_NOT_FOUND` | the order is not in the book |
+| 12 | `IOC_REMAINDER` | the part of an `IOC` order that could not trade at once |
+| 13 | `FOK_UNFILLABLE` | a `FOK` order could not be filled whole |
+| 14 | `BUDGET_EXHAUSTED` | the money held for the order is used up |
+| 15 | `AMEND_NO_REMAINDER` | fills on the way reached the amended quantity, so nothing was left to place |
+| 16 | `AMEND_REMAINING_MISMATCH` | the amend did not fit the order as it stood in the book; the order is unchanged |
+| 17 | `ZERO_QUOTE` | the trade would be worth less than the smallest money unit |
+| 18 | `PROTECTION_PRICE` | the next price is beyond the order's price protection |
+| 19 | `TOO_LATE` | the order was not executed in time and nothing was filled |
+
+`TOO_LATE`: a `MARKET`, `IOC` or `FOK` order trades at once or not at all. One that reaches matching more than 10 s after
+the exchange accepted it (matching was not available in between) is not executed at a price nobody saw: it ends
+`REJECTED` with `reason` `ME_REJECTED` and `meReason` 19, `filledQuantity` `"0"`, and its hold is released. Place a new
+order if you still want the trade. Orders that rest in the book and triggered stops have no such limit.
 
 Rows from history (4.6) have the same fields as event rows: `hold.remaining` when the projection has it, and no
 `displayQuantity`, `expiresAt` or `budget`.
@@ -1140,7 +1174,7 @@ balancer's health check of one backend. Same answer shape as `/ready`, plus `"en
 
 - `oe-gateway`: every `/ready` condition except `gate_open`. The gate is global: a closed gate is answered by the
   routes themselves (503, order entry closed), and cancels, balance reads and withdrawals stay reachable (withdrawals not while the reason
-  is `START_CHECK` or `CORE_BEHIND`).
+  is `START_CHECK` or `CORE_BEHIND`; `NO_MATCHING` stops none of them).
 - `oe-stream`: its `/ready`.
 - `oe-marketdata`: `driver_connected`, `me_session`, `match_version`. Never `book_fresh`: every book is empty until the first order.
 
