@@ -40,7 +40,7 @@ def check(inputs, projector=False):
                     raise RuntimeError("expected one leader and two followers")
                 time.sleep(0.25)
             rc, reply = session_it.probe(args, "core-config", version=1, behavior=session_it.GENESIS_BEHAVIOR,
-                                         genesis=7, tick=1, min=1, max=10**15, lot=1, wire=session_it.MONEY_WIRE)
+                                         genesis=7, wire=session_it.MONEY_WIRE, **session_it.MARKET)
             if rc or not reply or not any(row.get("result") == "ADOPTED" for row in reply.get("replies", [])):
                 raise RuntimeError("Core did not acknowledge the authenticated request")
         except Exception:

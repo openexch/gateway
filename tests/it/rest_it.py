@@ -19,6 +19,9 @@ Checks, with the treasury lane off (gateway A):
   stored  a keyFinal true reject (SIZE_TOO_LARGE) replays under its key after the risk limit is raised, a new key is
         evaluated again; a keyFinal false reject (GATE_CLOSED) is evaluated again under the same key
   balances  GET /balances: every asset of the config, the hold locked
+  matching  a new exchange shows GENESIS and NO_MATCHING and does not open before the matching side is connected; that
+        side gone: /status NO_MATCHING, a create 503 NO_MATCHING with nothing placed, a cancel taken; back: the gate opens
+        by itself and the same key is taken
   lane off  deposit and withdraw: 404 FEATURE_DISABLED
   credential without the flag: exit 78
 And with the lane on (gateway B, a TREASURY key next to its GATEWAY key):
@@ -175,7 +178,7 @@ def main():
                     break
                 time.sleep(0.1)
         cluster.start()
-        run(args, gateways)
+        run(args, cluster, gateways)
     finally:
         for gw in gateways:
             gw.stop()
@@ -191,21 +194,39 @@ def main():
     return 0 if not session_it.FAILED else 1
 
 
-def run(args, gateways):
+def wait_status(gw, pred, timeout):
+    """The global gate of /status once `pred` holds, else as it last was."""
+    end = time.time() + timeout
+    while True:
+        _, body, _ = http(gw.public, "/api/v2/status")
+        gate = body["admission"][0] if body and body["admission"] else {"gate": None, "reasons": []}
+        if pred(gate) or time.time() > end:
+            return gate
+        time.sleep(0.2)
+
+
+def run(args, cluster, gateways):
     FP = session_it.FP
     a = Gateway(args, None, "gateway-a", 81, {})
     gateways.append(a)
     if not check(a.wait_ready("/ready/session", 120), "gateway A registered with the core (/ready/session 200)"):
         return
     rc1, _ = session_it.probe(args, "core-config", version=1, behavior=session_it.GENESIS_BEHAVIOR,
-                              genesis=7, tick=1, min=1, max=1_000_000_000_000_000, lot=1, wire=session_it.MONEY_WIRE)
+                              genesis=7, wire=session_it.MONEY_WIRE, **session_it.MARKET)
     rc2, _ = session_it.probe(args, "core-config", version=2, behavior=session_it.GENESIS_BEHAVIOR,
-                              genesis=7, tick=1, min=1, max=1_000_000_000_000_000, lot=1, wire=session_it.MONEY_WIRE)
+                              genesis=7, wire=session_it.MONEY_WIRE, **session_it.MARKET)
     rc3, _ = session_it.probe(args, "risk", version=1, market=1, min_qty=1, max_qty=10**6 * FP, collar_bps=5000,
                               per_sec=1000, max_open=5000, slippage_bps=100)
     ingress = f"0=localhost:{args.port_base + 2},1=localhost:{args.port_base + 102},2=localhost:{args.port_base + 202}"
-    bound = session_it.bind_me(args, args.mode, args.driver_dir if args.mode == "external" else args.driver_parent,
-                               ingress, 7, args.work)
+    # a new exchange: nothing is connected for matching, so the operator's OPEN is refused and /status says both reasons
+    unmatched = wait_status(a, lambda s: s["reasons"] == ["GENESIS", "NO_MATCHING"], 30)
+    check(unmatched["reasons"] == ["GENESIS", "NO_MATCHING"], "genesis: /status shows GENESIS and NO_MATCHING",
+          str(unmatched))
+    refused, _ = session_it.probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
+    check(refused != 0, "genesis: the gate does not open while nothing is connected for matching")
+    driver_dir = args.driver_dir if args.mode == "external" else args.driver_parent
+    cluster.matching = session_it.Matching(args, driver_dir, ingress, args.work)
+    bound = cluster.matching.bind(7)
     rc4, _ = session_it.probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
     rc5, _ = session_it.probe(args, "deposit", user=1001, asset=0, amount=10**7 * FP, rh=9, rl=11)
     rc6, _ = session_it.probe(args, "deposit", user=1002, asset=0, amount=10**7 * FP, rh=9, rl=12)
@@ -341,6 +362,33 @@ def run(args, gateways):
     rows = {r["assetId"]: r for r in body["assets"]} if status == 200 and body else {}
     check(status == 200 and set(assets) <= set(rows) and rows.get("0", {}).get("locked") not in (None, "0")
           and body["asOf"]["logPosition"] > 0, "GET /balances: every asset, the holds locked", raw)
+
+    # ---- matching goes away and comes back
+    mu = 1002
+    status, body, raw = http(a.public, "/api/v2/orders", "POST", order, user=mu, key=str(uuid.uuid4()))
+    resting = body["orderId"] if status == 201 else None
+    before = sorted(o["order"] for o in orders_of(args, mu)[0])
+    cluster.matching.stop()
+    gate = wait_status(a, lambda s: s["gate"] == "SUSPENDED", 30)
+    check(gate["reasons"] == ["NO_MATCHING"], "no matching: /status shows NO_MATCHING alone", str(gate))
+    km = str(uuid.uuid4())
+    status, body, raw = http(a.public, "/api/v2/orders", "POST", order, user=mu, key=km)
+    check(status == 503 and body == {
+        "error": "the exchange takes no new orders and no amends: matching is not available; nothing was placed or "
+                 "changed, try again shortly",
+        "code": "NO_MATCHING", "reason": "NO_MATCHING", "detail": None, "keyFinal": False},
+        "no matching: a create is 503 NO_MATCHING in words of its own", raw)
+    orders, _ = orders_of(args, mu)
+    check(sorted(o["order"] for o in orders) == before and int(resting) in before, "no matching: nothing was placed",
+          f"{before} then {orders}")
+    status, body, raw = http(a.public, f"/api/v2/orders/{resting}", "DELETE", user=mu)
+    check(status == 200 and body["status"] == "PENDING_CANCEL", "no matching: a cancel is taken", raw)
+    cluster.matching = session_it.Matching(args, driver_dir, ingress, args.work)
+    check(cluster.matching.wait_line("REGISTERED", 60), "matching connected again")
+    gate = wait_status(a, lambda s: s["gate"] == "OPEN", 30)
+    check(gate["gate"] == "OPEN" and gate["reasons"] == [], "the gate opens by itself", str(gate))
+    status, body, raw = http(a.public, "/api/v2/orders", "POST", order, user=mu, key=km)
+    check(status == 201 and body["duplicate"] is False, "the same key is then taken (201), not a duplicate", raw)
 
     # ---- the lane off
     for path in ("/api/v2/balances/deposit", "/api/v2/balances/withdraw"):
