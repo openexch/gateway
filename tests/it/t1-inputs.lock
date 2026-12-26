@@ -1,6 +1,6 @@
 {
   "core_jar_ref": "d320ec4a013941193c2c5524395e4ce276fdb593",
-  "core_jar_sha256": "",
+  "core_jar_sha256": "6678f1924998d2fd20f0b12cf60ec205f563ec848f3ae3dfd9ffdaf53e1fb690",
   "probe_repo": "openexch/tools",
   "probe_ref": "939cc1e23caad90310569b372870af43088d7246",
   "probe_path": "runtime-e2e/java/CoreProbe.java",
