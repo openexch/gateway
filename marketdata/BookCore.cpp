@@ -143,6 +143,11 @@ void BookCore::onEgress(const std::uint8_t *payload, std::size_t length, std::in
         m_stats.dropped[MdStats::DROPPED_TEMPLATES.size()].fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    if (frameTerm >= sessionTerm)
+    {
+        // the version the ME speaks, dropped templates included: one this build does not read turns readiness red
+        m_unknownVersion = codec::MATCH_VERSION == h.version ? -1 : static_cast<std::int32_t>(h.version);
+    }
 #ifndef MD_NC_HEARTBEAT_ONLY_LIVENESS
     if (codec::MATCH_VERSION == h.version && frameTerm >= sessionTerm)
     {
@@ -539,6 +544,7 @@ void BookCore::fillStatus(Status &s) const
     s.mdSessionUp = m_sessionUp;
     s.mdLastHeartbeatNs = m_lastHeartbeatNs;
     s.mdLastMeFrameNs = m_lastMeFrameNs;
+    s.mdUnknownVersion = m_unknownVersion;
     s.mdMeEpoch = m_meEpoch;
     for (std::size_t i = 0; i < m_markets.size(); ++i)
     {

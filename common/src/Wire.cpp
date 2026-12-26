@@ -29,6 +29,7 @@
 #include "com_openexchange_core_infrastructure_generated/OrderReject.h"
 #include "com_openexchange_core_infrastructure_generated/OrderSnapshotBatch.h"
 #include "com_openexchange_core_infrastructure_generated/OrderSnapshotEnd.h"
+#include "com_openexchange_core_infrastructure_generated/ReferencePriceAck.h"
 #include "com_openexchange_core_infrastructure_generated/RegisterSession.h"
 #include "com_openexchange_core_infrastructure_generated/RequestCoreConfig.h"
 #include "com_openexchange_core_infrastructure_generated/RequestOrderEvents.h"
@@ -37,6 +38,7 @@
 #include "com_openexchange_core_infrastructure_generated/SettleFault.h"
 #include "com_openexchange_core_infrastructure_generated/SettlementApplied.h"
 #include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
 #include "com_openexchange_core_infrastructure_generated/UserBalances.h"
 #include "com_openexchange_core_infrastructure_generated/Withdraw.h"
 #include "com_openexchange_core_infrastructure_generated/WithdrawAck.h"
@@ -57,9 +59,6 @@ static_assert(MONEY_SCHEMA_VERSION == GW_MONEY_SCHEMA_VERSION,
 
 namespace {
 
-// GateReasons: one choice per GateReason value, bits 0..8 in money schema v12.
-constexpr std::uint32_t GATE_REASONS_BITS = (1u << 9) - 1;
-
 struct Layout
 {
     std::uint16_t id;
@@ -70,7 +69,7 @@ struct Layout
     const char *groupName[2];
 };
 
-// The templates this build decodes, with the lengths of money schema v12 (from the exported codecs).
+// The templates this build decodes, with the lengths of money schema v14 (from the exported codecs).
 const Layout DECODED[] = {
     { tid::BALANCE_UPDATE, "BalanceUpdate", money::BalanceUpdate::sbeBlockLength(), 0, {}, {} },
     { tid::WITHDRAW_REJECT, "WithdrawReject", money::WithdrawReject::sbeBlockLength(), 0, {}, {} },
@@ -107,6 +106,9 @@ const Layout IGNORED[] = {
     { tid::SETTLE_FAULT, "SettleFault", money::SettleFault::sbeBlockLength(), 0, {}, {} },
     { tid::SETTLEMENT_APPLIED_BATCH, "SettlementAppliedBatch", money::SettlementAppliedBatch::sbeBlockLength(), 1,
         { money::SettlementAppliedBatch::Settlements::sbeBlockLength(), 0 }, { "settlements", "" } },
+    { tid::REFERENCE_PRICE_ACK, "ReferencePriceAck", money::ReferencePriceAck::sbeBlockLength(), 0, {}, {} },
+    { tid::START_CHECK_STATE, "StartCheckState", money::StartCheckState::sbeBlockLength(), 1,
+        { money::StartCheckState::Checks::sbeBlockLength(), 0 }, { "checks", "" } },
 };
 static_assert(std::size(IGNORED) == IGNORED_TEMPLATES.size(), "one layout per ignored template");
 
@@ -173,13 +175,29 @@ bool flagOf(std::uint8_t raw, const char *field)
     return money::BoolFlag::TRUE == enumOf<money::BoolFlag>(raw, field);
 }
 
-std::uint32_t gateReasonsOf(std::uint32_t raw, const char *field)
+// Who halted a market: NONE exactly when its circuit breaker is off. A frame that says otherwise contradicts itself.
+money::HaltedBy::Value haltedByOf(std::uint8_t raw, bool circuitBreaker, const char *field)
 {
-    if (0 != (raw & ~GATE_REASONS_BITS))
+    const money::HaltedBy::Value who = enumOf<money::HaltedBy>(raw, field);
+    if (circuitBreaker == (money::HaltedBy::NONE == who))
     {
         throw BadValue{ field };
     }
-    return raw;
+    return who;
+}
+
+// A reason the core gives (a reject, an order event, a gate): the value as it came, also one the schema does not name.
+// A reason decides nothing here but a text, and the frame around it says something the reader must not miss (the gate
+// closed, the order was refused); rest::reasonName and rest::gateReasonsJson show such a value as REASON_<n> or
+// BIT_<n>. NULL_VALUE (255) is no reason and stays refused.
+template<typename E>
+typename E::Value reasonOf(std::uint8_t raw, const char *field)
+{
+    if (static_cast<std::uint8_t>(E::NULL_VALUE) == raw)
+    {
+        throw BadValue{ field };
+    }
+    return static_cast<typename E::Value>(raw);
 }
 
 char *bytes(const std::uint8_t *payload)
@@ -199,7 +217,7 @@ OrderEvent eventOf(D &d)
     e.marketId = d.marketId();
     e.eventKind = enumOf<money::EventKind>(d.eventKindRaw(), "eventKind");
     e.status = enumOf<money::OrderStatus>(d.statusRaw(), "status");
-    e.reason = enumOf<money::CoreRejectReason>(d.reasonRaw(), "reason");
+    e.reason = reasonOf<money::CoreRejectReason>(d.reasonRaw(), "reason");
     e.side = enumOf<money::Side>(d.sideRaw(), "side");
     e.orderType = enumOf<money::OrderType>(d.orderTypeRaw(), "orderType");
     e.timeInForce = enumOf<money::TimeInForce>(d.timeInForceRaw(), "timeInForce");
@@ -275,11 +293,12 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             AdmissionState m;
             m.marketId = d.marketId();
             m.gateState = enumOf<money::GateState>(d.gateStateRaw(), "gateState");
-            m.gateReason = enumOf<money::GateReason>(d.gateReasonRaw(), "gateReason");
+            m.gateReason = reasonOf<money::GateReason>(d.gateReasonRaw(), "gateReason");
             m.circuitBreaker = flagOf(d.circuitBreakerRaw(), "circuitBreaker");
             m.atUs = d.atUs();
             m.logPosition = d.logPosition();
-            m.gateReasons = gateReasonsOf(d.gateReasons().rawValue(), "gateReasons");
+            m.gateReasons = d.gateReasons().rawValue();
+            m.haltedBy = haltedByOf(d.haltedByRaw(), m.circuitBreaker, "haltedBy");
             h.onAdmissionState(m);
             return;
         }
@@ -327,7 +346,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.orderId = d.orderId();
             m.marketId = d.marketId();
             m.refTemplateId = d.refTemplateId();
-            m.reason = enumOf<money::CoreRejectReason>(d.reasonRaw(), "reason");
+            m.reason = reasonOf<money::CoreRejectReason>(d.reasonRaw(), "reason");
             m.meReason = d.meReason();
             m.detail = d.detail();
             m.rejectedAtUs = d.rejectedAtUs();
@@ -460,7 +479,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.requestPerUserCap = d.requestPerUserCap();
             m.orderEventRingCapacity = d.orderEventRingCapacity();
             m.gateState = enumOf<money::GateState>(d.gateStateRaw(), "gateState");
-            m.gateReasons = gateReasonsOf(d.gateReasons().rawValue(), "gateReasons");
+            m.gateReasons = d.gateReasons().rawValue();
             m.asOfLogPosition = d.asOfLogPosition();
             m.genesisId = d.genesisId();
             m.maxWireVersion = d.maxWireVersion();
@@ -496,8 +515,9 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
                 c.maxNotional = k.maxNotional();
                 c.riskConfigVersion = k.riskConfigVersion();
                 c.gateState = enumOf<money::GateState>(k.gateStateRaw(), "markets.gateState");
-                c.gateReasons = gateReasonsOf(k.gateReasons().rawValue(), "markets.gateReasons");
+                c.gateReasons = k.gateReasons().rawValue();
                 c.circuitBreaker = flagOf(k.circuitBreakerRaw(), "markets.circuitBreaker");
+                c.haltedBy = haltedByOf(k.haltedByRaw(), c.circuitBreaker, "markets.haltedBy");
                 h.onCoreConfigMarket(c);
             }
             money::CoreConfigReport::Assets &assets = d.assets();
@@ -562,7 +582,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.userId = d.userId();
             m.assetId = d.assetId();
             m.amount = d.amount();
-            m.reason = enumOf<money::RejectReason>(d.reasonRaw(), "reason");
+            m.reason = reasonOf<money::RejectReason>(d.reasonRaw(), "reason");
             h.onDepositReject(m);
             return;
         }
@@ -574,7 +594,7 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.userId = d.userId();
             m.assetId = d.assetId();
             m.amount = d.amount();
-            m.reason = enumOf<money::RejectReason>(d.reasonRaw(), "reason");
+            m.reason = reasonOf<money::RejectReason>(d.reasonRaw(), "reason");
             m.duplicate = flagOf(d.duplicateRaw(), "duplicate");
             h.onWithdrawReject(m);
             return;
@@ -612,10 +632,10 @@ const char *templateName(std::uint16_t templateId) noexcept
     }
 }
 
-std::size_t encode(const RequestOrderSnapshot &c, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encode(const RequestOrderSnapshot &c, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     money::RequestOrderSnapshot e;
-    if (nullptr == wrapCommand(e, buffer, capacity))
+    if (nullptr == wrapCommand(e, version, buffer, capacity))
     {
         return 0;
     }
@@ -623,10 +643,10 @@ std::size_t encode(const RequestOrderSnapshot &c, std::uint8_t *buffer, std::siz
     return lengthOf(e);
 }
 
-std::size_t encode(const RequestOrderEvents &c, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encode(const RequestOrderEvents &c, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     money::RequestOrderEvents e;
-    if (nullptr == wrapCommand(e, buffer, capacity))
+    if (nullptr == wrapCommand(e, version, buffer, capacity))
     {
         return 0;
     }
@@ -634,10 +654,10 @@ std::size_t encode(const RequestOrderEvents &c, std::uint8_t *buffer, std::size_
     return lengthOf(e);
 }
 
-std::size_t encode(const RequestUserBalances &c, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encode(const RequestUserBalances &c, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     money::RequestUserBalances e;
-    if (nullptr == wrapCommand(e, buffer, capacity))
+    if (nullptr == wrapCommand(e, version, buffer, capacity))
     {
         return 0;
     }
@@ -645,15 +665,20 @@ std::size_t encode(const RequestUserBalances &c, std::uint8_t *buffer, std::size
     return lengthOf(e);
 }
 
-std::size_t encode(const RequestCoreConfig &c, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encode(const RequestCoreConfig &c, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     money::RequestCoreConfig e;
-    if (nullptr == wrapCommand(e, buffer, capacity))
+    if (nullptr == wrapCommand(e, version, buffer, capacity))
     {
         return 0;
     }
     e.correlationId(c.correlationId);
     return lengthOf(e);
+}
+
+std::uint16_t versionOf(const std::uint8_t *frame) noexcept
+{
+    return readU16(frame + 6);
 }
 
 std::size_t maxCommandLength() noexcept

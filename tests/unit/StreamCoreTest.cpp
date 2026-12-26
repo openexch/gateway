@@ -678,6 +678,39 @@ TEST(stream_channels_and_admission)
     rig.core.onAdmission(a);
     rig.step(1);
     CHECK(1 == rig.clients[c].count("admission"));
+    // every reason of the start check and of a core or match that is behind, and who halted a market
+    using G = money::GateReason;
+    const auto lastAdmission = [&] {
+        std::string last;
+        for (const std::string &t : rig.clients[c].out->frames)
+        {
+            last = std::string::npos != t.find("\"type\":\"admission\"") ? t : last;
+        }
+        return last;
+    };
+    for (const auto &[bit, name] : std::initializer_list<std::pair<G::Value, const char *>>{
+             { G::START_CHECK, "START_CHECK" }, { G::CORE_BEHIND, "CORE_BEHIND" }, { G::MATCH_BEHIND, "MATCH_BEHIND" },
+             { G::NO_MATCHING, "NO_MATCHING" }, { static_cast<G::Value>(20), "BIT_20" } })
+    {
+        a.gateReason = bit;
+        a.gateReasons = 1u << bit;
+        rig.core.onAdmission(a);
+        rig.step(1);
+        CHECK_MSG(lastAdmission() == std::string(R"({"type":"admission","marketId":"0","gate":"SUSPENDED","reasons":[")") +
+                name + R"("],"circuitBreaker":false,"haltedBy":"NONE"})", lastAdmission());
+    }
+    a = wire::AdmissionState{};
+    a.marketId = 1;
+    a.circuitBreaker = true;
+    for (const auto &[who, text] : std::initializer_list<std::pair<money::HaltedBy::Value, const char *>>{
+             { money::HaltedBy::OPERATOR, "\"OPERATOR\"" }, { money::HaltedBy::AUTOMATIC, "\"AUTOMATIC\"" } })
+    {
+        a.haltedBy = who;
+        rig.core.onAdmission(a);
+        rig.step(1);
+        CHECK_MSG(std::string::npos != lastAdmission().find(std::string("\"circuitBreaker\":true,\"haltedBy\":") + text + "}"),
+            lastAdmission());
+    }
     rig.core.unsubscribe(rig.connIds[c], ch::ORDERS);
     rig.fake.create(91);
     rig.step(2);

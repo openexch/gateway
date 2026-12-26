@@ -207,7 +207,8 @@ void StreamCore::onAdmission(const wire::AdmissionState &a)
     }
     const Text frame = text("{\"type\":\"admission\",\"marketId\":" + api::quote(std::to_string(a.marketId)) + ",\"gate\":" +
         api::quote(wire::money::GateState::c_str(a.gateState)) + ",\"reasons\":" + rest::gateReasonsJson(a.gateReasons) +
-        ",\"circuitBreaker\":" + (a.circuitBreaker ? "true" : "false") + "}");
+        ",\"circuitBreaker\":" + (a.circuitBreaker ? "true" : "false") + ",\"haltedBy\":" +
+        rest::haltedByJson(a.haltedBy) + "}");
     for (auto &[id, c] : m_conns)
     {
         if (!c.anonymous) // the admission gate goes to signed-in connections only

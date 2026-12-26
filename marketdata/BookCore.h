@@ -24,11 +24,12 @@
 // duty cycle hands in the monotonic time, the PONG time comes from an injected clock), so the tests drive it with the
 // engine's golden bytes.
 //
-// Egress. Only 21 ClusterHeartbeat, 22 BookSnapshot and 25 BookDelta of the order schema (id 1, version exactly 13) are
+// Egress. Only 21 ClusterHeartbeat, 22 BookSnapshot and 25 BookDelta of the order schema (id 1, version exactly 14) are
 // decoded. Every other frame (24 OrderStatusBatch and 26 TradeExecutionBatch carry user ids) is counted by its
 // template and dropped after the 8-byte message header, before any field is read. A book frame of an ended ME term is
 // dropped (a stopped leader's late egress). A frame of another order-schema version is refused, never decoded by
-// guess. Liveness (readiness me_session, an empty book's freshness): a ClusterHeartbeat, or any order-schema frame of
+// guess, and turns readiness red (match_version) until a frame of this version arrives.
+// Liveness (readiness me_session, an empty book's freshness): a ClusterHeartbeat, or any order-schema frame of
 // the current term and version, dropped templates included; the ME sends heartbeats only when it sent no egress for a
 // second, so under traffic the other frames carry it. Each expected market has its own cluster-tools
 // BookLadder (20 levels per side). A readable book frame outside MD_EXPECTED_MARKETS is counted as
@@ -200,11 +201,12 @@ private:
     bool m_sessionUp = false;
     std::int64_t m_lastHeartbeatNs = -1;
     std::int64_t m_lastMeFrameNs = -1; // the session's liveness (readiness me_session): any ME frame of it
+    std::int32_t m_unknownVersion = -1; // the order schema version of the last frame when this build does not read it
     std::int64_t m_meEpoch = 0;
 };
 
 // The 22 / 25 root fields the library's BookFrame does not carry, read at their schema offsets from a frame the codec
-// accepted (order schema v13: marketId 0, sentAtUs 4, bidVersion 12, askVersion 20, bookVersion 28).
+// accepted (order schema v14: marketId 0, sentAtUs 4, bidVersion 12, askVersion 20, bookVersion 28).
 BookStamps readBookStamps(const std::uint8_t *payload, std::size_t length) noexcept;
 
 }}}

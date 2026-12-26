@@ -17,16 +17,20 @@
 //                       ready while the episode lasts and exits 70 once it lasted the runtime's bound)
 //   session_connected   a session to a leader (no leader = not ready)
 //   session_registered  the registration ack arrived
+//   core_version        the core's last frame carried the money schema version this build reads (false names the
+//                       version seen; nothing of such a frame is read)
 //   config_loaded       a config report is loaded
-//   gate_open           the global admission gate is OPEN
+//   gate_open           the global admission gate is OPEN, or closed for less than START_CHECK_QUIET_MS by nothing but
+//                       the core's check of itself after a leader change
 //   keepalive_fresh     a successful keepalive offer no older than GATEWAY_READY_STALE_MS
 //   timeout_streak      fewer than GATEWAY_READY_TIMEOUT_STREAK request deadlines missed in a row
 //   public_listener     the public listener accepts connections
-// oe-gateway /ready/session: driver_connected, session_connected and session_registered only (a proxy routes cancels and balance
+// oe-gateway /ready/session: driver_connected, session_connected, session_registered and core_version only (a proxy routes cancels and balance
 // reads on it while the gate is closed).
 // oe-stream /ready, all of:
 //   driver_connected    as above
 //   session_registered  the registration ack arrived
+//   core_version        as above
 //   event_gap           no unresolved event gap
 //   head_probe_fresh    the last head probe answered no longer ago than STREAM_READY_STALE_MS
 //   ws_listener         the WebSocket listener accepts connections
@@ -34,6 +38,7 @@
 //   driver_connected    as above
 //   lease_held          this copy holds the writer lease
 //   session_registered  the head-probe session's registration ack arrived
+//   core_version        as above
 //   head_probe_fresh    a head probe answered no longer ago than HISTORY_PROJECTOR_HEAD_FRESH_MS
 //   not_halted          no halt is set
 //   beat_fresh          the last beat this copy committed is younger than HISTORY_PROJECTOR_READY_LAG_MS
@@ -43,6 +48,8 @@
 //                       ClusterHeartbeat, or any order-schema frame of the session's term (the ME sends a heartbeat only
 //                       after a second with no egress to any session, so under traffic the book frames are the
 //                       liveness and the heartbeats stop)
+//   match_version       the ME's last frame carried the order schema version this build reads (false names the
+//                       version seen)
 //   book_fresh          every market of MD_EXPECTED_MARKETS (never "the markets seen so far") has a snapshot of this ME
 //                       session, an OK ladder, and either a book frame younger than MD_BOOK_STALE_MS or no level on
 //                       either side with a fresh ME frame (an emptied book does not turn stale by being quiet)
@@ -52,14 +59,15 @@
 //   history_writable    the market history writer committed (or found nothing to commit) since its last failure
 //   no_halt             no halt of the trade path is set
 //   clients_served      no frame waits for a connected client longer than MD_SEND_STALL_MS
-// oe-marketdata /ready/book: me_session, book_fresh, clients_served. /ready/session: me_session.
+// oe-marketdata /ready/book: me_session, match_version, book_fresh, clients_served. /ready/session: me_session,
+// match_version.
 //
 // The public listener's readiness, GET /ready/edge (a load balancer's health check of one backend; Admin.h):
 //   oe-gateway     every /ready condition except gate_open: the gate is global, the same on every gateway, so it never
 //                  tells one backend from another; a closed gate is answered by the routes themselves (503, order
 //                  entry closed) while cancels, balances and withdrawals still flow
 //   oe-stream      its /ready
-//   oe-marketdata  driver_connected and me_session, never book_fresh (every book is empty until the first order)
+//   oe-marketdata  driver_connected, me_session and match_version, never book_fresh (every book is empty until the first order)
 
 namespace openexchange { namespace gateway {
 
@@ -68,6 +76,7 @@ inline constexpr const char *DRIVER_CONNECTED = "driver_connected";
 inline constexpr const char *STORAGE_SPACE = "storage_space";
 inline constexpr const char *SESSION_CONNECTED = "session_connected";
 inline constexpr const char *SESSION_REGISTERED = "session_registered";
+inline constexpr const char *CORE_VERSION = "core_version";
 inline constexpr const char *CONFIG_LOADED = "config_loaded";
 inline constexpr const char *GATE_OPEN = "gate_open";
 inline constexpr const char *KEEPALIVE_FRESH = "keepalive_fresh";
@@ -80,6 +89,7 @@ inline constexpr const char *LEASE_HELD = "lease_held";
 inline constexpr const char *NOT_HALTED = "not_halted";
 inline constexpr const char *BEAT_FRESH = "beat_fresh";
 inline constexpr const char *ME_SESSION = "me_session";
+inline constexpr const char *MATCH_VERSION = "match_version";
 inline constexpr const char *BOOK_FRESH = "book_fresh";
 inline constexpr const char *JOURNAL_ATTACHED = "journal_attached";
 inline constexpr const char *JOURNAL_FRESH = "journal_fresh";
@@ -130,6 +140,7 @@ struct Condition
 {
     const char *name;
     bool ok;
+    std::string detail = {}; // why it fails, when the name alone does not say it; empty otherwise
 };
 
 // Every condition with its state, in the documented order.

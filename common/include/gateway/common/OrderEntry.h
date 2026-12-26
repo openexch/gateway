@@ -22,17 +22,17 @@
 namespace openexchange { namespace gateway {
 
 namespace wire {
-std::size_t encodeDeposit(const MoneyCommand &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
-std::size_t encodeWithdraw(const MoneyCommand &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
-std::size_t encode(const CreateOrder &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
-std::size_t encode(const CancelOrder &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
-std::size_t encode(const AmendOrder &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encodeDeposit(const MoneyCommand &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encodeWithdraw(const MoneyCommand &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encode(const CreateOrder &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encode(const CancelOrder &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encode(const AmendOrder &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
 }
 
 namespace session {
 // Every command: the writes above and the reads (encodeReadCommand). Writes the correlation id into the command; the
 // frame length, 0 when the buffer is too short. oe-gateway's sessions use this one (SessionSettings::encoder).
-std::size_t encodeCommand(Command &command, std::int64_t correlationId, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encodeCommand(Command &command, std::int64_t correlationId, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
 }
 
 }}

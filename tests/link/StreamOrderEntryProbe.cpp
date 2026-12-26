@@ -7,5 +7,6 @@
 std::size_t probeEncodesAnOrder(std::uint8_t *buffer, std::size_t capacity)
 {
     openexchange::gateway::wire::CreateOrder c;
-    return openexchange::gateway::wire::encode(c, buffer, capacity);
+    return openexchange::gateway::wire::encode(c, openexchange::gateway::wire::MONEY_GENERATION_LOWEST_VERSION, buffer,
+        capacity);
 }

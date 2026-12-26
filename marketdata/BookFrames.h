@@ -45,7 +45,7 @@
 
 namespace openexchange { namespace gateway { namespace marketdata {
 
-// The ME frame fields the ladder does not keep (the 22 / 25 root block): the ME's sentAtUs (order schema 13, epoch
+// The ME frame fields the ladder does not keep (the 22 / 25 root block): the ME's sentAtUs (order schema 14, epoch
 // microseconds, rendered as the frame's timestamp) and the two side versions.
 struct BookStamps
 {

@@ -96,12 +96,23 @@ std::string orderJson(const wire::OrderEvent &e);
 // the live stream (an event carries no maker flag).
 std::string fillJson(const wire::OrderEvent &e);
 const char *nameOf(money::EventKind::Value v);
+// The schema's name of a reject reason, REASON_<n> for a value this build's schema does not name. Never throws on a
+// value (the codecs' own c_str does).
+std::string reasonName(money::CoreRejectReason::Value reason);
+std::string reasonName(money::RejectReason::Value reason);
 // FILLED, CANCELLED, REJECTED, EXPIRED: the core keeps no such order (it left the open-order set)
 bool terminal(money::OrderStatus::Value v);
 // The GateReasons bits as a JSON array of the schema's names ("BIT_<n>" for a bit this build does not name).
 std::string gateReasonsJson(std::uint32_t bits);
+// Who halted a market: "NONE" while it is not halted, else "OPERATOR" or "AUTOMATIC".
+std::string haltedByJson(money::HaltedBy::Value haltedBy);
+// The client text of a 503 answer to a core reject.
+const char *unavailableText(std::string_view code) noexcept;
 
 // ---- the status table: core reject -> HTTP status, code, keyFinal
+
+// The wait a START_CHECK answer asks for: the check after an ordinary leader change lasts about 5 ms.
+inline constexpr std::int64_t START_CHECK_RETRY_MS = 10;
 
 struct Mapping
 {
@@ -109,6 +120,7 @@ struct Mapping
     const char *code = "INTERNAL";
     bool keyFinal = false;          // a retry with the same Idempotency-Key replays this answer
     std::int64_t retryAfterMs = -1; // >= 0: send Retry-After
+    bool retryHint = false;         // and name the milliseconds in the body (START_CHECK)
     bool critical = false;          // a deployment error: logged CRITICAL
     bool defect = false;            // cannot reach a gateway (or a gateway defect): 500, logged ERROR
 };

@@ -12,6 +12,7 @@
 #include "com_openexchange_core_infrastructure_generated/EventKind.h"
 #include "com_openexchange_core_infrastructure_generated/GateReason.h"
 #include "com_openexchange_core_infrastructure_generated/GateState.h"
+#include "com_openexchange_core_infrastructure_generated/HaltedBy.h"
 #include "com_openexchange_core_infrastructure_generated/Liquidity.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
 #include "com_openexchange_core_infrastructure_generated/OrderStatus.h"
@@ -25,26 +26,31 @@
 // pins). One copy for both binaries.
 //
 // Encode: one plain struct per command, encode() writes header and body and returns the frame length (0 when the
-// buffer is shorter than the frame). RegisterSession is not here: the cluster-tools session registrar encodes it. The
+// buffer is shorter than the frame). The header carries the version the caller gives, never this build's own by itself: a
+// core drops a frame of a version above the one it runs. The session gives the one the core speaks to it (SessionParts.h,
+// SenderVersion). RegisterSession is not here: the cluster-tools session registrar encodes it. The
 // encoders of the commands that write (50, 51, 52 and the money commands 1, 2) are in OrderEntry.h, outside this file,
 // so a binary can be built without them (oe-stream).
 //
 // Decode: Decoder::decode() checks the frame before any field is read, and refuses it, counted by reason, when
 //   - it is shorter than its header, its block or a group it declares (truncated),
 //   - its header names another schema id (wrong_schema) or any version other than the exact one this build speaks
-//     (wrong_version: a v11 or a v13 frame is refused by name, never read with v12 offsets),
+//     (wrong_version: a v13 or a v15 frame is refused by name, never read with v14 offsets),
 //   - its template is neither one the gateway reads nor one it ignores (unknown_template),
 //   - its block length or a group's entry block length differs from the schema's (wrong_block_length,
 //     wrong_group_block_length: the version is exact, so the lengths are too),
 //   - it carries bytes after its last group (trailing_bytes),
-//   - an enum field holds a value the schema does not name, or a set field a bit it does not name (bad_value).
+//   - an enum field holds a value the schema does not name (bad_value). A reason is the exception (the reason of a
+//     reject or an order event, gateReason and the gateReasons bits): a value the schema does not name is delivered as
+//     it came, because the frame says more than its reason (the order was refused, the gate closed) and a reason is
+//     only shown (Rest.h, reasonName and gateReasonsJson). NULL_VALUE stays refused.
 // A frame is delivered to the handler only after it decoded completely once: every value of every entry is read and
 // checked before the first handler call, so a refusal never leaves a handler with part of a batch. decode() never
 // throws (nothing, std::exception or not, leaves it) and never reads outside [payload, payload + length).
 //
 // Ignored templates (IGNORED_TEMPLATES): frames the core sends on a channel the gateway subscribes to, or that reach
 // it before its channel mask applies, that the gateway has no reader for (OrderFault, a CONTROL broadcast; the
-// settlement broadcasts, see below). One that passes the same header, version and length checks is
+// settlement broadcasts, see below; StartCheckState, a CONTROL broadcast, and ReferencePriceAck). One that passes the same header, version and length checks is
 // counted by template (DecodeCounters::ignored), delivered to no one and not refused; a malformed one is refused like
 // any other frame. Any other template stays unknown_template.
 //
@@ -62,6 +68,11 @@ namespace money = com::openexchange::core::infrastructure::generated;
 // dependencies.lock at configure).
 inline constexpr std::uint16_t MONEY_SCHEMA_ID = money::MessageHeader::sbeSchemaId();
 inline constexpr std::uint16_t MONEY_SCHEMA_VERSION = money::MessageHeader::sbeSchemaVersion();
+// The lowest version of this build's schema generation, which a core of the generation takes in every state: what a
+// sender stamps until the core's own frames name another one. A constant of its own, not the codecs' version: that one
+// moves with every schema change inside the generation, this one does not.
+inline constexpr std::uint16_t MONEY_GENERATION_LOWEST_VERSION = 14;
+static_assert(MONEY_GENERATION_LOWEST_VERSION <= MONEY_SCHEMA_VERSION, "the codecs are older than the schema generation");
 inline constexpr std::size_t HEADER_LENGTH = money::MessageHeader::encodedLength();
 
 namespace tid {
@@ -98,6 +109,8 @@ inline constexpr std::uint16_t SETTLEMENT_APPLIED = 13;
 inline constexpr std::uint16_t SETTLE_FAULT = 21;
 inline constexpr std::uint16_t SETTLEMENT_APPLIED_BATCH = 24;
 inline constexpr std::uint16_t CORE_CONFIG_REPORT = 118;
+inline constexpr std::uint16_t REFERENCE_PRICE_ACK = 119;
+inline constexpr std::uint16_t START_CHECK_STATE = 120;
 }
 
 // The schema's name of a template id, "unknown" for an id outside the gateway's sets.
@@ -117,8 +130,8 @@ inline constexpr std::array<std::uint16_t, 19> DECODED_TEMPLATES = { tid::BALANC
 // Also the CH_SETTLEMENTS broadcasts (SettlementApplied, SettleFault, SettlementAppliedBatch): the core opens a new
 // session with every legacy channel until its RegisterSession lands, so these can arrive before the session's real
 // mask applies.
-inline constexpr std::array<std::uint16_t, 4> IGNORED_TEMPLATES = { tid::ORDER_FAULT, tid::SETTLEMENT_APPLIED,
-    tid::SETTLE_FAULT, tid::SETTLEMENT_APPLIED_BATCH };
+inline constexpr std::array<std::uint16_t, 6> IGNORED_TEMPLATES = { tid::ORDER_FAULT, tid::SETTLEMENT_APPLIED,
+    tid::SETTLE_FAULT, tid::SETTLEMENT_APPLIED_BATCH, tid::REFERENCE_PRICE_ACK, tid::START_CHECK_STATE };
 
 // ---- commands (gateway -> core) ----
 
@@ -215,10 +228,13 @@ struct RequestCoreConfig
 
 // The writes (Deposit, Withdraw, CreateOrder, CancelOrder, AmendOrder) are encoded by OrderEntry.h, a library oe-stream
 // does not link. The reads:
-std::size_t encode(const RequestOrderSnapshot &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
-std::size_t encode(const RequestOrderEvents &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
-std::size_t encode(const RequestUserBalances &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
-std::size_t encode(const RequestCoreConfig &command, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encode(const RequestOrderSnapshot &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encode(const RequestOrderEvents &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encode(const RequestUserBalances &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
+std::size_t encode(const RequestCoreConfig &command, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept;
+
+// The version in the header of a frame that is at least HEADER_LENGTH long.
+std::uint16_t versionOf(const std::uint8_t *frame) noexcept;
 
 // The longest command frame above, from the schema (every command is fixed length): a buffer of this size holds
 // any of them. Derived, not a setting.
@@ -244,7 +260,8 @@ struct AdmissionState
     bool circuitBreaker = false;
     std::int64_t atUs = 0; // epoch microseconds of the core cluster time
     std::int64_t logPosition = 0;
-    std::uint32_t gateReasons = 0; // GateReasons bits
+    std::uint32_t gateReasons = 0; // GateReasons bits, also ones the schema does not name
+    money::HaltedBy::Value haltedBy = money::HaltedBy::NONE; // NONE exactly when circuitBreaker is false
     bool operator==(const AdmissionState &) const = default;
 };
 
@@ -448,6 +465,7 @@ struct MarketConfig
     money::GateState::Value gateState = money::GateState::OPEN;
     std::uint32_t gateReasons = 0;
     bool circuitBreaker = false;
+    money::HaltedBy::Value haltedBy = money::HaltedBy::NONE; // NONE exactly when circuitBreaker is false
     bool operator==(const MarketConfig &) const = default;
 };
 
@@ -569,7 +587,7 @@ struct RefusalRecord
 };
 
 // One line naming the reason and what the frame carried, e.g.
-// "money frame refused: wrong_version (version 11, this build reads schema 2 version 12 only), template 110 AdminAck,
+// "money frame refused: wrong_version (version 13, this build reads schema 2 version 14 only), template 110 AdminAck,
 // 24 bytes".
 std::string describe(const RefusalRecord &record);
 

@@ -417,18 +417,18 @@ ApiResponse GatewayApi::failure(const session::Outcome &o, Asked asked)
     {
         const std::uint16_t templateId = 0 != r->refTemplateId ? r->refTemplateId : o.templateId;
         m = rest::mapOrderReject(r->reason, templateId);
-        reason = wire::money::CoreRejectReason::c_str(rest::clientReason(r->reason, templateId));
+        reason = rest::reasonName(rest::clientReason(r->reason, templateId));
         logged = wire::money::CoreRejectReason::NOT_OWNER == r->reason;
     }
     else if (const auto *d = std::get_if<wire::DepositReject>(&o.reply))
     {
         m = rest::mapMoneyReject(d->reason);
-        reason = wire::money::RejectReason::c_str(d->reason);
+        reason = rest::reasonName(d->reason);
     }
     else if (const auto *w = std::get_if<wire::WithdrawReject>(&o.reply))
     {
         m = rest::mapMoneyReject(w->reason);
-        reason = wire::money::RejectReason::c_str(w->reason);
+        reason = rest::reasonName(w->reason);
     }
     else
     {
@@ -456,11 +456,12 @@ ApiResponse GatewayApi::failure(const session::Outcome &o, Asked asked)
     s.status = m.status;
     s.code = m.code;
     s.text = 404 == m.status ? "not found" : 409 == m.status ? "conflict" : 422 == m.status ? "rejected by the core"
-        : 429 == m.status ? "too many requests" : 503 == m.status ? "order entry is closed" : 403 == m.status
+        : 429 == m.status ? "too many requests" : 503 == m.status ? rest::unavailableText(m.code) : 403 == m.status
         ? "forbidden" : "invalid request";
     s.reason = reason;
     s.keyFinal = m.keyFinal && Asked::READ != asked && Asked::UNKEYED_CANCEL != asked; // no key, nothing to replay
     s.retryAfterMs = m.retryAfterMs;
+    s.retryHint = m.retryHint;
     return api::error(std::move(s));
 }
 
@@ -582,7 +583,7 @@ void GatewayApi::status(const Ex &ex)
     auto gate = [](std::int32_t marketId, const session::GateView &g) {
         return "{\"marketId\":" + idJson(marketId) + ",\"gate\":" + (g.known() ? api::quote(gateName(g.state))
             : std::string("null")) + ",\"reasons\":" + rest::gateReasonsJson(g.reasons) + ",\"circuitBreaker\":" +
-            (g.circuitBreaker ? "true" : "false") + "}";
+            (g.circuitBreaker ? "true" : "false") + ",\"haltedBy\":" + rest::haltedByJson(g.haltedBy) + "}";
     };
     out += gate(0, config->global);
     for (std::size_t i = 0; i < config->markets.size() && i < config->marketGates.size(); ++i)
@@ -1138,7 +1139,7 @@ void GatewayApi::bulkCancel(const Ex &ex)
                                 return;
                             }
                             settle(i, head + "\"FAILED\",\"code\":\"REJECTED\",\"reason\":" +
-                                api::quote(R::c_str(r->reason)) + tail, false);
+                                api::quote(rest::reasonName(r->reason)) + tail, false);
                             return;
                         }
                     }

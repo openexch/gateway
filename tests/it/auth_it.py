@@ -156,9 +156,10 @@ def main():
         if not session_it.check(ready_session(), "oe-gateway registered with the core (/ready/session 200)"):
             return 1
         rc, _ = session_it.probe(args, "core-config", version=1, behavior=session_it.GENESIS_BEHAVIOR,
-                                 genesis=7, tick=1, min=1, max=1_000_000_000_000_000, lot=1, wire=session_it.MONEY_WIRE)
+                                 genesis=7, wire=session_it.MONEY_WIRE, **session_it.MARKET)
         bind_dir = driver_dir if args.mode == "external" else driver_parent
-        bound = session_it.bind_me(args, args.mode, bind_dir, ingress, 7, args.work)
+        cluster.matching = session_it.Matching(args, bind_dir, ingress, args.work)
+        bound = cluster.matching.bind(7)
         rc2, _ = session_it.probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
         # the core knows user 100000: the first id demo_user_seq hands out (a users database reset behind the core)
         rc3, _ = session_it.probe(args, "deposit", user=100000, asset=0, amount=10 ** 8, rh=9, rl=2)

@@ -19,7 +19,8 @@
 //                    build sha, cluster-tools sha, money schema, driver mode and dir, duty heartbeat age, session
 //                    state, readiness with every condition, the treasury lane (oe-gateway), and every setting in force
 //                    with where it came from (secrets redacted).
-//   /ready           200 "ready" or 503 with JSON {"ready":false,"failing":[names]} (Readiness.h).
+//   /ready           200 "ready" or 503 with JSON {"ready":false,"failing":[names]} (Readiness.h), plus
+//                    "reasons":{name:text} for a failing condition that says why (core_version, match_version).
 //   /ready/session   oe-gateway: connected and registered; oe-marketdata: me_session.
 //   /ready/book      oe-marketdata only: me_session, book_fresh, clients_served.
 //   /metrics         Prometheus text, prefix gateway_, stream_, projector_ or md_.

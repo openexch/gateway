@@ -146,6 +146,7 @@ inline MarketConfig expectedMarket(int e)
     x.gateState = 1 == e ? money::GateState::OPEN : money::GateState::SUSPENDED;
     x.gateReasons = 1 == e ? 0u : (1u << 4);
     x.circuitBreaker = 2 == e;
+    x.haltedBy = 2 == e ? money::HaltedBy::AUTOMATIC : money::HaltedBy::NONE;
     return x;
 }
 

@@ -5,8 +5,8 @@
     "engine-http": [1, 1],
     "me-journal": [2, 2],
     "money-read-db": [2, 2],
-    "money-wire": [12, 12],
+    "money-wire": [14, 14],
     "order-journal": [2, 2],
-    "order-wire": [13, 13]
+    "order-wire": [14, 14]
   }
 }

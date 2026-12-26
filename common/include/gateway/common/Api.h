@@ -55,6 +55,10 @@ inline constexpr const char *METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED";
 inline constexpr const char *MISSING_IDEMPOTENCY_KEY = "MISSING_IDEMPOTENCY_KEY";
 inline constexpr const char *REJECTED = "REJECTED";
 inline constexpr const char *ADMISSION_CLOSED = "ADMISSION_CLOSED";
+inline constexpr const char *START_CHECK = "START_CHECK";
+inline constexpr const char *CORE_BEHIND = "CORE_BEHIND";
+inline constexpr const char *MATCH_BEHIND = "MATCH_BEHIND";
+inline constexpr const char *NO_MATCHING = "NO_MATCHING";
 inline constexpr const char *HISTORY_UNAVAILABLE = "HISTORY_UNAVAILABLE";
 inline constexpr const char *HISTORY_BUSY = "HISTORY_BUSY";
 inline constexpr const char *MOVEMENTS_UNAVAILABLE = "MOVEMENTS_UNAVAILABLE";
@@ -69,6 +73,7 @@ struct ErrorSpec
     std::optional<std::string> detail;
     bool keyFinal = false;
     std::int64_t retryAfterMs = -1; // >= 0: a Retry-After header in whole seconds, rounded up (at least 1)
+    bool retryHint = false;         // retryAfterMs also in the body: the wait is much shorter than the header can say
 };
 
 ApiResponse error(ErrorSpec spec);

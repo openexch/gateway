@@ -2,9 +2,10 @@
 """T1 rows of oe-stream against a real three-member core cluster (as session_it.py; a heavy job: run it under the lock).
 
 Starts, on this host: three core members (production Main, the real authenticator), oe-gateway (dev principals, the
-treasury lane on: it funds the users and carries the order flow), oe-stream (dev principals), and gw_stream_it_bridge, a
-BRIDGE session that sends MeJournalTrade frames so that orders fill with no matching engine (core behaviour 4:
-the bridge first binds the feed to the genesis, then each trade applies in journal order). The ADMIN side
+treasury lane on: it funds the users and carries the order flow), oe-stream (dev principals), and gw_stream_it_bridge, the
+stand-in for the matching side: the FORWARDER and BRIDGE sessions the core wants before it takes an order, and
+MeJournalTrade frames so that orders fill with no matching engine (it first binds the feed to the genesis, then each
+trade applies in journal order). The ADMIN side
 (CoreConfig, risk, the gate, the limits record, the oracle dumps) goes through CoreProbe. The WebSocket clients are
 a minimal client of this file (no dependency), all on one asyncio loop.
 
@@ -63,7 +64,6 @@ SECRET_STREAM = "88" * 32
 session_it.CORE_KEYS = session_it.CORE_KEYS + (f";6:TREASURY:{SECRET_TREASURY}::users=*"
                                                f";8:GATEWAY:{SECRET_STREAM}::users=*")
 TREASURY_KEY = f"6:TREASURY:{SECRET_TREASURY}"
-BRIDGE_KEY = session_it.BRIDGE_KEY
 STREAM_KEY = f"8:GATEWAY:{SECRET_STREAM}"
 PRICE = 100  # whole units; FP-scaled on the wire
 STITCH_CLIENTS = 200
@@ -221,58 +221,6 @@ class Gateway(Proc):
             "GATEWAY_REQUEST_TIMEOUT_MS": "5000",
         })
         super().__init__(args, name, [os.path.join(args.bin_dir, "oe-gateway")], env)
-
-
-class Bridge:
-    def __init__(self, args):
-        env = dict(os.environ, CORE_AUTH_CREDENTIAL=BRIDGE_KEY)
-        ingress = f"0=localhost:{args.port_base + 2},1=localhost:{args.port_base + 102},2=localhost:{args.port_base + 202}"
-        cmd = [os.path.join(args.bin_dir, "gw_stream_it_bridge"), "--mode", args.mode, "--dir",
-               args.driver_dir if args.mode == "external" else args.driver_parent, "--ingress", ingress, "--host",
-               "127.0.0.1", "--instance", "71"]
-        self.log = open(os.path.join(args.work, "bridge.stderr"), "w")
-        self.p = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True)
-        self.lines = []
-        self.lock = threading.Lock()
-        threading.Thread(target=self._read, daemon=True).start()
-
-    def _read(self):
-        for line in self.p.stdout:
-            with self.lock:
-                self.lines.append(line.strip())
-
-    def registered(self, timeout):
-        end = time.time() + timeout
-        while time.time() < end:
-            with self.lock:
-                if "REGISTERED" in self.lines:
-                    return True
-            time.sleep(0.2)
-        return False
-
-    def bind(self, genesis, timeout):
-        """The ME's genesis record (behaviour 4: the gate opens and trades apply only once the feed is bound)."""
-        self.p.stdin.write(f"bind {genesis}\n")
-        self.p.stdin.flush()
-        end = time.time() + timeout
-        while time.time() < end:
-            with self.lock:
-                if "SENT bind" in self.lines:
-                    return True
-            time.sleep(0.2)
-        return False
-
-    def trade(self, trade_id, taker, taker_user, maker, maker_user, qty):
-        self.p.stdin.write(f"trade {trade_id} 1 {taker} {taker_user} {maker} {maker_user} {PRICE * FP} {qty} 1\n")
-        self.p.stdin.flush()
-
-    def stop(self):
-        try:
-            self.p.stdin.write("quit\n")
-            self.p.stdin.flush()
-            self.p.wait(timeout=10)
-        except Exception:
-            self.p.kill()
 
 
 # ---------------------------------------------------------------- a minimal WebSocket client and its oracle
@@ -502,9 +450,9 @@ class Loop:
 class Flow:
     """Creates, fills and the oracle side of them: every order this run created, with its user."""
 
-    def __init__(self, gw, bridge, buyers, sellers):
+    def __init__(self, gw, matching, buyers, sellers):
         self.gw = gw
-        self.bridge = bridge
+        self.matching = matching
         self.buyers = buyers
         self.sellers = sellers
         self.user_of = {}
@@ -544,7 +492,7 @@ class Flow:
             tid = self.trade_id
             self.remaining[buy] -= qty
             self.remaining[sell] -= qty
-        self.bridge.trade(tid, buy, self.user_of[buy], sell, self.user_of[sell], qty)
+        self.matching.trade(tid, buy, self.user_of[buy], sell, self.user_of[sell], PRICE * FP, qty, True)
         return True
 
     def open_of(self, side, users=None):
@@ -720,8 +668,6 @@ def run(args, cluster, procs):
     procs.append(gw)
     st = Stream(args, "stream", 91)
     procs.append(st)
-    bridge = Bridge(args)
-    procs.append(bridge)
     loop = Loop()
     if not check(wait_until(lambda: admin_get(gw.admin, "/ready/session")[0] == 200, 120), "gateway registered"):
         return
@@ -738,7 +684,7 @@ def run(args, cluster, procs):
 
     for version in (1, 2):
         rc, _ = session_it.probe(args, "core-config", version=version, behavior=session_it.GENESIS_BEHAVIOR,
-                                 genesis=7, tick=1, min=1, max=1_000_000_000_000_000, lot=1, wire=session_it.MONEY_WIRE)
+                                 genesis=7, wire=session_it.MONEY_WIRE, **session_it.MARKET)
         check(rc == 0, f"CoreConfig {version}")
     rc, _ = session_it.probe(args, "risk", version=1, market=1, min_qty=1, max_qty=10**6 * FP, collar_bps=5000,
                              per_sec=100000, max_open=100000, slippage_bps=100)
@@ -746,8 +692,11 @@ def run(args, cluster, procs):
     # the per-user request cap above this run's keyed creates of one user (the big user's, the slow client's)
     rc, _ = session_it.probe(args, "core-limits", version=1, ttl_ms=900000, cap=100000, ring=65536)
     check(rc == 0, "CoreLimitsSet: the per-user request cap at 100000")
-    check(bridge.registered(60), "the test bridge registered (BRIDGE session)")
-    check(bridge.bind(7, 30), "the test bridge bound the ME feed to genesis 7")
+    ingress = f"0=localhost:{args.port_base + 2},1=localhost:{args.port_base + 102},2=localhost:{args.port_base + 202}"
+    matching = session_it.Matching(args, args.driver_dir if args.mode == "external" else args.driver_parent, ingress,
+                                   args.work)
+    cluster.matching = matching
+    check(matching.bind(7), "matching connected, the ME feed bound to genesis 7")
     rc, _ = session_it.probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
     check(rc == 0 and wait_until(lambda: admin_get(gw.admin, "/ready")[0] == 200, 30), "gate OPEN, gateway ready")
 
@@ -760,7 +709,7 @@ def run(args, cluster, procs):
     for u in sellers + [big]:
         http(gw.public, "/api/v2/balances/deposit", "POST", {"assetId": "1", "amount": "500000"}, user=u,
              key=str(uuid.uuid4()))
-    flow = Flow(gw, bridge, buyers, sellers)
+    flow = Flow(gw, matching, buyers, sellers)
     everyone = []
 
     # ---- binding at the edge
@@ -986,8 +935,7 @@ def run(args, cluster, procs):
     if check(leader is not None, "gap: the core leader found and killed"):
         check(live.resyncs == [] and live2.resyncs == [], "gap: leader change: no client resyncs", f"{live.resyncs}")
         converged([live, live2], oracle, "gap: leader change: the hole is filled by replay")
-        with bridge.lock:
-            resent = sum(1 for line in bridge.lines if line.startswith("RESENT "))
+        resent = matching.count("RESENT ")
         _, dump = session_it.probe(args, "money-dump")
         check(dump is not None and dump.get("feedHalted") is False,
               f"gap: leader change: the ME feed is not halted (the test bridge offered {resent} frame(s) again in the "

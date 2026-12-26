@@ -96,7 +96,7 @@ void requestIdOf(const Command &command, std::int64_t &high, std::int64_t &low) 
         command);
 }
 
-std::size_t encodeReadCommand(Command &command, std::int64_t correlationId, std::uint8_t *buffer, std::size_t capacity) noexcept
+std::size_t encodeReadCommand(Command &command, std::int64_t correlationId, std::uint16_t version, std::uint8_t *buffer, std::size_t capacity) noexcept
 {
     return std::visit(
         [&](auto &c) -> std::size_t {
@@ -105,7 +105,7 @@ std::size_t encodeReadCommand(Command &command, std::int64_t correlationId, std:
                 std::is_same_v<T, wire::RequestUserBalances> || std::is_same_v<T, wire::RequestCoreConfig>)
             {
                 c.correlationId = correlationId;
-                return wire::encode(c, buffer, capacity);
+                return wire::encode(c, version, buffer, capacity);
             }
             else
             {
@@ -200,6 +200,19 @@ const GateView *CoreConfig::marketGate(std::int32_t marketId) const noexcept
     return nullptr;
 }
 
+namespace {
+
+void set(GateView &gate, const wire::AdmissionState &a)
+{
+    gate.state = a.gateState;
+    gate.reasons = a.gateReasons;
+    gate.circuitBreaker = a.circuitBreaker;
+    gate.haltedBy = a.haltedBy;
+    gate.logPosition = a.logPosition;
+}
+
+}
+
 void ConfigCache::beginReport(const wire::CoreConfigHead &head)
 {
     m_building = CoreConfig{};
@@ -217,6 +230,7 @@ void ConfigCache::addMarket(const wire::MarketConfig &market)
     gate.state = market.gateState;
     gate.reasons = market.gateReasons;
     gate.circuitBreaker = market.circuitBreaker;
+    gate.haltedBy = market.haltedBy;
     gate.logPosition = m_building.head.asOfLogPosition;
     m_building.marketGates.push_back(gate);
 }
@@ -281,10 +295,7 @@ bool ConfigCache::onAdmission(const wire::AdmissionState &a)
         GateView &p = m_pending[a.marketId];
         if (a.logPosition >= p.logPosition)
         {
-            p.state = a.gateState;
-            p.reasons = a.gateReasons;
-            p.circuitBreaker = a.circuitBreaker;
-            p.logPosition = a.logPosition;
+            set(p, a);
         }
         return false;
     }
@@ -292,10 +303,7 @@ bool ConfigCache::onAdmission(const wire::AdmissionState &a)
     {
         return false; // older than what we hold
     }
-    gate->state = a.gateState;
-    gate->reasons = a.gateReasons;
-    gate->circuitBreaker = a.circuitBreaker;
-    gate->logPosition = a.logPosition;
+    set(*gate, a);
     publish();
     return true;
 }

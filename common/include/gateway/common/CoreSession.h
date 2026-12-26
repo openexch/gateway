@@ -54,7 +54,7 @@
 //
 // Queries (53, 54, 55, 56) take a token of the session's query bucket (queryRateCount per queryRatePeriodMs, burst
 // queryBurst) before their offer and wait for one in submission order; commands never wait behind a query.
-// RequestOrderSnapshot replies (106, money schema 12) carry the request's correlation id, like the OrderSnapshotEnd: every
+// RequestOrderSnapshot replies (106) carry the request's correlation id, like the OrderSnapshotEnd: every
 // batch and its entries go to the request that id names, and only from the leadership term it was offered in; a batch
 // for an id the table no longer holds (a query that timed out) is dropped and counted as a late reply, never added to
 // another query. A requeued request takes no frame until it is offered again (its old offer's late frames are dropped),
@@ -132,6 +132,7 @@ struct SessionCounters
     std::uint64_t snapshotCountMismatch = 0; // snapshot replies whose End counted other rows than arrived (INTERNAL)
     std::uint64_t commandsOfferedUnregistered = 0; // stays 0: no command before the registration ack; counted where that rule would break
     std::uint64_t refusalWarnings = 0;   // WARN lines written for refused egress frames (rate limited)
+    std::uint64_t startCheckWarnings = 0; // start checks that lasted START_CHECK_QUIET_MS (logged once each)
 };
 
 template<typename Client>
@@ -149,12 +150,17 @@ public:
         m_sink(std::move(sink)),
         m_log(log),
         m_bucket(settings.queryRateCount, settings.queryRatePeriodMs, settings.queryBurst),
-        m_nextCorrelationId(settings.correlationIdBase)
+        m_nextCorrelationId(settings.correlationIdBase),
+        m_senderVersion(settings.lowestWireVersion, wire::MONEY_SCHEMA_VERSION)
     {
     }
 
     static cl::RegistrarSettings registrarSettings(const SessionSettings &s)
     {
+        // The registrar stamps the codecs' own version. RegisterSession must carry the generation's lowest: once the two
+        // differ, the registrar has to be given it here.
+        static_assert(wire::MONEY_SCHEMA_VERSION == wire::MONEY_GENERATION_LOWEST_VERSION,
+            "RegisterSession must be sent in the generation's lowest version");
         cl::RegistrarSettings r;
         r.sessionClass = s.sessionClass;
         r.credentialClass = s.credentialClass;
@@ -220,6 +226,7 @@ public:
         const std::int64_t now = m_client.nanoTime(); // one clock for both passes (see "Requests")
         work += offerPass(now);
         work += expire(now);
+        watchStartCheck(now);
         return work;
     }
 
@@ -234,9 +241,13 @@ public:
         s.registered = registeredNow();
         s.sessionEpoch = static_cast<std::int64_t>(m_client.sessionEpoch());
         s.leaderMemberId = s.connected ? m_client.leaderMemberId() : -1;
+        s.coreUnknownVersion = m_coreUnknownVersion;
         s.lastKeepaliveOfferNs = m_lastKeepaliveNs;
         s.configLoaded = m_config.current().loaded();
         s.gateOpen = m_config.current().gateOpen();
+        const GateView &gate = m_config.current().global;
+        s.startCheckMs = m_startCheckSinceNs >= 0 && START_CHECK_BIT == gate.reasons
+            ? (m_client.nanoTime() - m_startCheckSinceNs) / MS : -1;
         s.timeoutStreak = m_timeoutStreak;
         s.inflight = static_cast<std::uint64_t>(m_entries.size());
         s.reoffers = m_counters.reoffers;
@@ -255,6 +266,10 @@ public:
         s.storageStarvedSeconds = m_storage.starvedSeconds(m_client.nanoTime());
     }
 
+    // the money schema version of the core's last frame when this build does not read it, -1 otherwise
+    std::int32_t coreUnknownVersion() const { return m_coreUnknownVersion; }
+    // the money schema version in the headers of the commands offered now
+    std::uint16_t wireVersion() const { return m_senderVersion.of(m_client.sessionEpoch()); }
     const SessionCounters &counters() const { return m_counters; }
     static constexpr std::int64_t NO_TERM = INT64_MIN; // a leadership term no egress frame carries
     const Registrar &registrar() const { return m_registrar; }
@@ -295,6 +310,7 @@ private:
         Command command;
         std::int64_t correlationId = 0;
         std::vector<std::uint8_t> frame;
+        std::uint16_t frameVersion = 0;   // the version in the frame's header
         State state = State::WAITING;
         std::uint32_t offers = 0;
         std::uint64_t offeredEpoch = 0;
@@ -310,6 +326,15 @@ private:
     };
 
     // ---- submit
+
+    // The command's frame, in the version this connection's core speaks now. Its length, 0 when the encoder refuses.
+    std::size_t encodeFrame(Entry &e)
+    {
+        e.frameVersion = wireVersion();
+        e.frame.resize(wire::maxCommandLength());
+        e.frame.resize(m_settings.encoder(e.command, e.correlationId, e.frameVersion, e.frame.data(), e.frame.size()));
+        return e.frame.size();
+    }
 
     SubmitResult enqueue(Command command, bool internal)
     {
@@ -334,16 +359,13 @@ private:
         e.correlationId = ++m_nextCorrelationId;
         e.command = std::move(command);
         requestIdOf(e.command, e.requestIdHigh, e.requestIdLow);
-        e.frame.resize(wire::maxCommandLength());
-        const std::size_t length = m_settings.encoder(e.command, e.correlationId, e.frame.data(), e.frame.size());
-        if (0 == length)
+        if (0 == encodeFrame(e))
         {
             // a command this session's encoder does not encode (a write on a read-only session): never sent
             m_nextCorrelationId--;
             r.refusal = OutcomeKind::INTERNAL;
             return r;
         }
-        e.frame.resize(length);
         e.submittedNs = now;
         e.deadlineNs = now + m_settings.requestTimeoutMs * MS;
         m_counters.submitted++;
@@ -505,8 +527,7 @@ private:
         // test-only control: a new request id minted for every attempt (the rule "same requestId on a re-offer" off)
         e.requestIdLow += 0x1000;
         setRequestId(e.command, e.requestIdHigh, e.requestIdLow);
-        e.frame.resize(wire::maxCommandLength());
-        e.frame.resize(m_settings.encoder(e.command, e.correlationId, e.frame.data(), e.frame.size()));
+        encodeFrame(e);
 #endif
     }
 
@@ -612,6 +633,10 @@ private:
             if (!m_registrar.isRegistered())
             {
                 m_counters.commandsOfferedUnregistered++; // reachable only with the GW_NC_REGISTERED_AT_OFFER control
+            }
+            if (e.frameVersion != wireVersion())
+            {
+                encodeFrame(e); // encoded before the core's version was known, or for another connection
             }
             const cl::OfferResult result = m_client.tryOffer(e.frame.data(), e.frame.size());
             switch (result.status)
@@ -777,6 +802,7 @@ private:
         }
 #endif
         const wire::Refusal refusal = m_decoder.decode(message.payload, message.length, *this);
+        noteCoreVersion(message, refusal);
         if (wire::Refusal::NONE != refusal)
         {
             const std::uint64_t refused = m_decoder.counters().refusedTotal();
@@ -792,6 +818,59 @@ private:
             finishFrame();
         }
         m_message = nullptr;
+    }
+
+    static constexpr std::uint32_t START_CHECK_BIT = 1u << wire::money::GateReason::START_CHECK;
+
+    // How long the core has been checking itself after a leader change. Every leader change has such a check and it
+    // ends within milliseconds; one that lasts START_CHECK_QUIET_MS is logged once.
+    void watchStartCheck(std::int64_t now)
+    {
+        const GateView &gate = m_config.current().global;
+        if (!gate.known() || 0 == (gate.reasons & START_CHECK_BIT))
+        {
+            m_startCheckSinceNs = -1;
+            m_startCheckLogged = false;
+            return;
+        }
+        if (m_startCheckSinceNs < 0)
+        {
+            m_startCheckSinceNs = now;
+        }
+        if (!m_startCheckLogged && now - m_startCheckSinceNs >= START_CHECK_QUIET_MS * MS)
+        {
+            m_startCheckLogged = true;
+            m_counters.startCheckWarnings++;
+            logLine(cluster_tools::runtime::LogLevel::WARN,
+                "session: the core has been checking itself after a leader change for %" PRId64
+                " ms; new orders and withdrawals are not taken", (now - m_startCheckSinceNs) / MS);
+        }
+    }
+
+    // The version the core speaks, from its last frame of the session's term: one this build does not read turns
+    // readiness red (nothing of the frame was read), a frame that passed the version gate clears it. A frame that
+    // passed every check also names the version of the commands that follow; one of a newer version than this build
+    // reads is refused and changes nothing here.
+    void noteCoreVersion(const cl::EgressMessage &message, wire::Refusal refusal)
+    {
+        if (message.leadershipTermId < m_client.leadershipTermId() || wire::Refusal::TRUNCATED == refusal ||
+            wire::Refusal::WRONG_SCHEMA == refusal)
+        {
+            return; // a stopped leader's late frame, or one that names no version of the money schema
+        }
+        const std::int32_t unknown = wire::Refusal::WRONG_VERSION == refusal
+            ? static_cast<std::int32_t>(m_decoder.lastRefusal().version) : -1;
+        if (unknown >= 0 && unknown != m_coreUnknownVersion)
+        {
+            logLine(cluster_tools::runtime::LogLevel::ERROR,
+                "session: the core sends money schema version %d, this build reads version %u only: not ready", unknown,
+                static_cast<unsigned>(wire::MONEY_SCHEMA_VERSION));
+        }
+        m_coreUnknownVersion = unknown;
+        if (wire::Refusal::NONE == refusal)
+        {
+            m_senderVersion.onFrame(m_client.sessionEpoch(), wire::versionOf(message.payload));
+        }
     }
 
     // a frame that carried a head and its group entries is complete once decode() returned
@@ -1161,6 +1240,7 @@ private:
     std::unordered_map<std::int64_t, std::uint64_t> m_byCorrelation;
     std::uint64_t m_nextTicket = 0;
     std::int64_t m_nextCorrelationId;
+    SenderVersion m_senderVersion;
     std::uint64_t m_snapshotSeq = 0;   // the RequestOrderSnapshot in flight (pacing), 0 = none
     std::uint64_t m_snapshotFrameSeq = 0; // the request the 106 being decoded belongs to, 0 = none (dropped)
     std::uint64_t m_configReadTicket = 0;
@@ -1177,6 +1257,9 @@ private:
     std::uint64_t m_keepalivesSeen = 0;
     std::int64_t m_lastKeepaliveNs = -1;
     std::uint32_t m_timeoutStreak = 0;
+    std::int32_t m_coreUnknownVersion = -1;
+    std::int64_t m_startCheckSinceNs = -1; // the first duty cycle that saw the global gate closed by START_CHECK
+    bool m_startCheckLogged = false;
     int m_exitCode = 0;
     cluster_tools::runtime::StorageStarvation m_storage;
     cluster_tools::runtime::ClientStorageFeed<Client> m_storageFeed;

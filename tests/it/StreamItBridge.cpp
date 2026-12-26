@@ -1,9 +1,19 @@
-// gw_stream_it_bridge - test-only (never installed): stands in for the matching engine's settlement bridge in the
-// stream's T1 rows, so that orders fill against a real core with no matching engine. One BRIDGE session registers and
-// sends MeJournalTrade (61) frames from stdin; the core settles the trade against the two orders' holds and emits
-// ACK_NEW and FILL events for both orders. Under core behaviour 4 the feed is admitted only once bound: `bind` sends the
-// ME's FRESH MeEngineConfig (68, journalSeq 1, meEpoch = the core's genesisId), which binds the epoch and activates the
-// ME lane (an ADMIN gate OPEN is refused before it); each trade then carries that epoch and journalSeq tradeId + 1.
+// gw_stream_it_bridge - test-only (never installed): stands in for the matching side of the core in the T1 rows (the
+// matching engine, its forwarder and its settlement bridge), so that a real core opens and orders fill with no matching
+// engine. It holds the two sessions the core wants before it takes an order, for as long as the process lives: the core
+// closes its gate (NO_MATCHING) 5 s after the last FORWARDER or the last BRIDGE session went. One process per cluster.
+//
+// The BRIDGE session sends MeJournalTrade (61) frames from stdin; the core settles the trade against the two orders'
+// holds and emits ACK_NEW and FILL events for both orders. Under core behaviour 5 the feed is admitted only once bound:
+// `bind` sends the ME's FRESH MeEngineConfig (68, journalSeq 1, meEpoch = the core's genesisId), which binds the epoch
+// and activates the ME lane (an ADMIN gate OPEN is refused before it); each trade then carries that epoch and journalSeq
+// tradeId + 1.
+//
+// The FORWARDER session answers the start check. A core whose leader started from its own disk takes no order until the
+// matching side has named the head of its journal (StartCheckState 120 -> StartCheckReport 83, part MATCH). The journal
+// this process stands for is what it sent itself, so the head it reports is the highest journalSeq it offered; the
+// report goes out again every second until the core says that the part has passed, as the forwarder does it. It relays no
+// MeDispatch: nothing matches here. The part MONEY needs no answer: the members of these rows write no money journal.
 // An offer is not an append: a frame offered to a leader that dies before the log holds it is lost, and the core takes
 // the next one as a gap (BRIDGE_HALT: the global gate suspended). So, as the ME's bridge resends from the core's cursor,
 // this one offers again, at each new session or leadership term, every frame it offered in the previous one, ahead of
@@ -11,15 +21,17 @@
 //
 // usage: gw_stream_it_bridge --mode embedded|external --dir <driver parent dir | AERON_DIR> --ingress <id=host:port,...>
 //            --host <response host> [--instance N]
-//        credential: CORE_AUTH_CREDENTIAL (a BRIDGE key)
+//        credentials: CORE_AUTH_CREDENTIAL (a BRIDGE key), GW_IT_FORWARDER_CREDENTIAL (a FORWARDER key)
 // stdin:  bind <genesisId>
 //         | trade <tradeId> <market> <takerOrderId> <takerUser> <makerOrderId> <makerUser> <price> <qty> <takerIsBuy 0|1>
 //         | status | quit
-// stdout: "REGISTERED", "SENT bind", "SENT <tradeId>", "RESENT bind|<tradeId>" (offered again after a session or term
-//         change), "STATUS registered=<0|1>", "ERROR ..."
+// stdout: "REGISTERED" (both sessions), "SENT bind", "SENT <tradeId>", "RESENT bind|<tradeId>" (offered again after a
+//         session or term change), "HEAD <term> <journalSeq>" (a start check answered; once per check),
+//         "STATUS registered=<0|1>", "ERROR ..."
 #include <poll.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -44,6 +56,8 @@
 #include "com_openexchange_core_infrastructure_generated/MeEngineConfig.h"
 #include "com_openexchange_core_infrastructure_generated/MeJournalTrade.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckReport.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
 
 namespace cl = cluster_tools::client;
 namespace at = cluster_tools::client::aeron_transport;
@@ -78,6 +92,73 @@ std::string arg(const std::vector<std::string> &args, const std::string &name, c
     return fallback;
 }
 
+// The start check the core has open for the part MATCH, and the answer to it.
+class StartCheckAnswer
+{
+public:
+    void onEgress(const cl::EgressMessage &m)
+    {
+        char *buffer = reinterpret_cast<char *>(const_cast<std::uint8_t *>(m.payload));
+        money::MessageHeader header(buffer, 0, m.length, 0);
+        if (header.schemaId() != money::MessageHeader::sbeSchemaId() ||
+            header.templateId() != money::StartCheckState::sbeTemplateId())
+        {
+            return;
+        }
+        money::StartCheckState state(buffer, money::MessageHeader::encodedLength(), m.length, header.blockLength(),
+            header.version());
+        const bool match = state.openParts().match();
+        m_open = false;
+        auto &checks = state.checks();
+        while (checks.hasNext()) // the newest last
+        {
+            checks.next();
+            m_open = match;
+            if (checks.term() != m_term || checks.checkTimeUs() != m_checkTimeUs)
+            {
+                m_term = checks.term();
+                m_checkTimeUs = checks.checkTimeUs();
+                m_dueAt = {};
+                m_told = false;
+            }
+        }
+    }
+
+    // Offers the report when one is due. True when the core got it for the first time.
+    template<typename Client>
+    bool doWork(Client &client, std::int64_t head)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (!m_open || now < m_dueAt)
+        {
+            return false;
+        }
+        std::vector<std::uint8_t> b(256, 0);
+        money::StartCheckReport r;
+        r.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
+            .correlationId(++m_correlationId)
+            .part(money::StartCheckPart::MATCH);
+        r.checksCount(1).next().term(m_term).checkTimeUs(m_checkTimeUs).value(head);
+        if (cl::OfferStatus::OK !=
+            client.tryOffer(b.data(), money::MessageHeader::encodedLength() + r.encodedLength()).status)
+        {
+            return false;
+        }
+        m_dueAt = now + std::chrono::seconds(1);
+        return !std::exchange(m_told, true);
+    }
+
+    std::int64_t term() const { return m_term; }
+
+private:
+    bool m_open = false;
+    bool m_told = false;
+    std::int64_t m_term = 0;
+    std::int64_t m_checkTimeUs = 0;
+    std::int64_t m_correlationId = 0;
+    std::chrono::steady_clock::time_point m_dueAt{};
+};
+
 }
 
 int main(int argc, char **argv)
@@ -90,6 +171,13 @@ int main(int argc, char **argv)
     if (!credentials.ok())
     {
         std::fprintf(stderr, "gw_stream_it_bridge: %s\n", credentials.error.c_str());
+        return 78;
+    }
+    const cl::CredentialsResult forwarderCredentials =
+        cl::credentialsFromEnvironment(cl::SessionClass::FORWARDER, "GW_IT_FORWARDER_CREDENTIAL");
+    if (!forwarderCredentials.ok())
+    {
+        std::fprintf(stderr, "gw_stream_it_bridge: %s\n", forwarderCredentials.error.c_str());
         return 78;
     }
     std::unique_ptr<rt::EmbeddedDriver> driver;
@@ -139,40 +227,67 @@ int main(int argc, char **argv)
     rs.channels = cl::core_channel::ACKS;
     rs.identity = instance;
     rs.resendIntervalNs = 2'000'000'000LL;
+    cl::ClientSettings forwarderSettings = clientSettings;
+    forwarderSettings.credentials = forwarderCredentials.credentials.encode();
+    forwarderSettings.clientName = "gw_stream_it_forwarder";
+    cl::RegistrarSettings frs = rs;
+    frs.sessionClass = cl::SessionClass::FORWARDER;
+    frs.credentialClass = forwarderCredentials.credentials.sessionClass;
+    frs.channels = cl::core_channel::CONTROL;
     {
         at::AeronTransport transport(aeron);
         AeronClient client(transport, clientSettings);
         cl::CoreSessionRegistrar<AeronClient> registrar(client, rs);
-        if (!client.connect())
+        at::AeronTransport forwarderTransport(aeron);
+        AeronClient forwarder(forwarderTransport, forwarderSettings);
+        cl::CoreSessionRegistrar<AeronClient> forwarderRegistrar(forwarder, frs);
+        StartCheckAnswer startCheck;
+        for (AeronClient *c : { &client, &forwarder })
         {
-            std::fprintf(stderr, "gw_stream_it_bridge: connect refused: %s\n", client.lastDetail().c_str());
-            return 78;
+            if (!c->connect())
+            {
+                std::fprintf(stderr, "gw_stream_it_bridge: connect refused: %s\n", c->lastDetail().c_str());
+                return 78;
+            }
         }
         struct Frame
         {
             std::vector<std::uint8_t> bytes;
             std::string id;
+            std::int64_t journalSeq = 0;
             bool resend = false;
         };
         std::deque<Frame> queue;
         std::vector<Frame> offeredThisEra;  // offered in the current session and term: offered again in the next one
         std::pair<std::uint64_t, std::int64_t> era{ 0, 0 };
         bool haveEra = false;
+        std::int64_t head = 0;     // the highest journalSeq offered: the head of the journal this process stands for
         std::int64_t meEpoch = 0;  // the bound epoch (bind), 0 before: a trade is refused here, never sent unbound
         bool announced = false;
         std::string pendingLine;
         bool quit = false;
         while (!quit)
         {
-            const cl::ClientState s = client.state();
-            if (cl::ClientState::CLOSED == s || cl::ClientState::FAILED == s)
+            for (AeronClient *c : { &client, &forwarder })
             {
-                client.connect();
+                const cl::ClientState s = c->state();
+                if (cl::ClientState::CLOSED == s || cl::ClientState::FAILED == s)
+                {
+                    c->connect();
+                }
+                c->doWork();
             }
-            client.doWork();
             registrar.doWork();
+            forwarderRegistrar.doWork();
             client.poll([&](const cl::EgressMessage &m) { registrar.onEgress(m); }, 32);
-            if (registrar.isRegistered() && !announced)
+            forwarder.poll([&](const cl::EgressMessage &m) {
+                if (!forwarderRegistrar.onEgress(m))
+                {
+                    startCheck.onEgress(m);
+                }
+            }, 32);
+            const bool registered = registrar.isRegistered() && forwarderRegistrar.isRegistered();
+            if (registered && !announced)
             {
                 announced = true;
                 out("REGISTERED");
@@ -200,8 +315,14 @@ int main(int argc, char **argv)
                     break;
                 }
                 out((queue.front().resend ? "RESENT " : "SENT ") + queue.front().id);
+                head = std::max(head, queue.front().journalSeq);
                 offeredThisEra.push_back(std::move(queue.front()));
                 queue.pop_front();
+            }
+            // the head is known only once every frame of an earlier session or term is offered again
+            if (forwarderRegistrar.isRegistered() && queue.empty() && startCheck.doWork(forwarder, head))
+            {
+                out("HEAD " + std::to_string(startCheck.term()) + " " + std::to_string(head));
             }
             pollfd p{ 0, POLLIN, 0 };
             if (::poll(&p, 1, 0) > 0)
@@ -227,7 +348,7 @@ int main(int argc, char **argv)
                     }
                     else if ("status" == verb)
                     {
-                        out(std::string("STATUS registered=") + (registrar.isRegistered() ? "1" : "0"));
+                        out(std::string("STATUS registered=") + (registered ? "1" : "0"));
                     }
                     else if ("bind" == verb && (!(in >> meEpoch) || meEpoch <= 0))
                     {
@@ -236,7 +357,7 @@ int main(int argc, char **argv)
                     }
                     else if ("bind" == verb)
                     {
-                        // the ME's genesis record as the ME journals it: config 1, ME behaviour 2 and wire ceiling 13
+                        // the ME's genesis record as the ME journals it: config 1, ME behaviour 2 and wire ceiling 14
                         // (the release genesis of the matching engine; the core records it, it does not gate on it), a
                         // ledger capacity above any run's orders; FRESH at journalSeq 1 under meEpoch = genesisId
                         std::vector<std::uint8_t> b(256, 0);
@@ -248,10 +369,10 @@ int main(int argc, char **argv)
                             .configVersion(1)
                             .behaviorVersion(2)
                             .ledgerCapacity(1'000'000)
-                            .maxWireVersion(13)
+                            .maxWireVersion(14)
                             .decision(money::ConfigDecision::FRESH);
                         b.resize(money::MessageHeader::encodedLength() + c.encodedLength());
-                        queue.push_back(Frame{ std::move(b), "bind" });
+                        queue.push_back(Frame{ std::move(b), "bind", 1 });
                     }
                     else if ("trade" == verb && 0 == meEpoch)
                     {
@@ -263,7 +384,7 @@ int main(int argc, char **argv)
                         int market, buy;
                         in >> tradeId >> market >> takerOrder >> takerUser >> makerOrder >> makerUser >> price >> qty >> buy;
                         std::vector<std::uint8_t> b(256, 0);
-                        // the ME's own clock (epoch microseconds, money schema 12), as the matching engine stamps a
+                        // the ME's own clock (epoch microseconds, money schema 14), as the matching engine stamps a
                         // trade; never 0
                         const std::int64_t meNowUs = std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::system_clock::now().time_since_epoch()).count();
@@ -285,7 +406,7 @@ int main(int argc, char **argv)
                             .meEpoch(meEpoch)
                             .journalSeq(tradeId + 1);
                         b.resize(money::MessageHeader::encodedLength() + t.encodedLength());
-                        queue.push_back(Frame{ std::move(b), std::to_string(tradeId) });
+                        queue.push_back(Frame{ std::move(b), std::to_string(tradeId), tradeId + 1 });
                     }
                     else if (!verb.empty())
                     {
@@ -296,6 +417,7 @@ int main(int argc, char **argv)
             std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
         client.close();
+        forwarder.close();
     }
     monitor->beginDeliberateClose(); // the owner's close from here on, not a fatal one (as gw_session_it)
     aeron.reset();

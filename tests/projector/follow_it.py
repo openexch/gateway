@@ -11,8 +11,8 @@ Cases (one per run, each starts its own cluster):
   follow       the projection reaches the core's head; it reads a follower's archive, not the leader's; a projector
                restart resumes from its stored memo (the first replay position equals the memo's of the source it
                attaches); the attached member killed and restarted (the switch), twice; the leader killed (an
-               election); applied_seq reaches the head after each; rows dense from 1, one per journalSeq; batches of 16
-               records, so every catch-up spans many transactions
+               election); every member killed and restarted (the start check); applied_seq reaches the head after each;
+               rows dense from 1, one per journalSeq; batches of 16 records, so every catch-up spans many transactions
   long_overlap a projection whose cursor is far below the core's head, read by a source with no memo (the whole
                overlap compared from the chain start) through a slow writer: the compares count as delivery, BEHIND
                does not leave the source, applied_seq reaches the head
@@ -58,7 +58,7 @@ On oe-projector-tc-faults (the frame sink drops or delays records of a configure
                fault gone, GAP again then a standby taking over from the killed writer, MTU at the head then a restart
                on the idle cluster: each time the next writer clears the halt and beats again. Its control is
                oe-projector-tc-faults-nc-halt-latch: a new writer generation does not carry the stored halt
-follow also fills a crossing pair through a BRIDGE session (gw_stream_it_bridge), so the projection holds fill rows,
+follow also fills a crossing pair through the matching stand-in (gw_stream_it_bridge), so the projection holds fill rows,
 and the cases on the fault build check that one switch is counted once (never more switches than attaches).
 
 --core-driver external runs each core member on its own external media driver (the test driver), the projector in
@@ -94,7 +94,6 @@ import session_it  # noqa: E402  (the money wire ceiling and the core profile se
 CORE_KEYS = session_it.CORE_KEYS
 GATEWAY_KEY = session_it.GATEWAY_KEY
 ADMIN_KEY = session_it.ADMIN_KEY
-BRIDGE_KEY = session_it.BRIDGE_KEY
 JAVA_OPTS = session_it.JAVA_OPTS
 FP = 100_000_000
 GENESIS = 7
@@ -352,55 +351,6 @@ class Orders:
             self.p.kill()
 
 
-class Bridge:
-    """gw_stream_it_bridge: a BRIDGE session that sends MeJournalTrade frames, so two orders fill with no matching
-    engine. The feed is bound by genesis() (bind_me); this session sends the same FRESH record again (a DUPLICATE) so
-    that its trades carry the bound epoch."""
-
-    def __init__(self, args):
-        self.log = open(os.path.join(args.work, "bridge.stderr"), "a")
-        self.p = subprocess.Popen([os.path.join(args.bin_dir, "gw_stream_it_bridge"), "--mode", args.mode, "--dir",
-                                   args.driver_dir, "--ingress", args.ingress, "--host", "127.0.0.1", "--instance", "72"],
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True,
-                                  env=dict(os.environ, CORE_AUTH_CREDENTIAL=BRIDGE_KEY))
-        STARTED.append(self.p)
-        self.lines = queue.Queue()
-        threading.Thread(target=self._read, daemon=True).start()
-
-    def _read(self):
-        for line in self.p.stdout:
-            self.lines.put(line.strip())
-
-    def wait_line(self, text, timeout):
-        end = time.time() + timeout
-        while time.time() < end:
-            try:
-                if self.lines.get(timeout=0.5) == text:
-                    return True
-            except queue.Empty:
-                pass
-        return False
-
-    def bind(self, genesis_id=GENESIS):
-        self.p.stdin.write(f"bind {genesis_id}\n")
-        self.p.stdin.flush()
-        return self.wait_line("SENT bind", 30)
-
-    def trade(self, trade_id, taker, taker_user, maker, maker_user, qty, taker_is_buy):
-        self.p.stdin.write(f"trade {trade_id} 1 {taker} {taker_user} {maker} {maker_user} {100 * FP} {qty} "
-                           f"{1 if taker_is_buy else 0}\n")
-        self.p.stdin.flush()
-        return self.wait_line(f"SENT {trade_id}", 30)
-
-    def quit(self):
-        try:
-            self.p.stdin.write("quit\n")
-            self.p.stdin.flush()
-            self.p.wait(timeout=15)
-        except Exception:
-            self.p.kill()
-
-
 class Projector:
     def __init__(self, args, cluster, url, instance, name, archives=None, nodes=None, extra=None, binary=None):
         self.args = args
@@ -518,16 +468,24 @@ def dense(pg, db):
 
 def genesis(args, genesis_id=GENESIS):
     rc1 = 0
-    for version in (1, 2):  # CoreConfig 1 (behaviour 4) records the genesis, CoreConfig 2 at the same behaviour
+    for version in (1, 2):  # CoreConfig 1 (behaviour 5) records the genesis, CoreConfig 2 at the same behaviour
         rc, _ = probe(args, "core-config", version=version, behavior=session_it.GENESIS_BEHAVIOR,
-                      genesis=genesis_id, tick=1, min=1, max=1_000_000_000_000_000, lot=1, wire=session_it.MONEY_WIRE)
+                      genesis=genesis_id, wire=session_it.MONEY_WIRE, **session_it.MARKET)
         rc1 = rc1 or rc
     rc2, _ = probe(args, "risk", version=1, market=1, min_qty=1, max_qty=10**6 * FP, collar_bps=5000, per_sec=1000,
                    max_open=5000, slippage_bps=100)
-    bound = session_it.bind_me(args, args.mode, args.driver_dir, args.ingress, genesis_id, args.work)
+    args.matching = session_it.Matching(args, args.driver_dir, args.ingress, args.work)
+    STARTED.append(args.matching.p)
+    bound = args.matching.bind(genesis_id)
     rc3, _ = probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
     rc4, _ = probe(args, "deposit", user=1001, asset=0, amount=10**7 * FP, rh=9, rl=1)
     return bound and rc1 == rc2 == rc3 == rc4 == 0
+
+
+def trade(args, trade_id, taker, taker_user, maker, maker_user, qty, taker_is_buy):
+    """One trade of the matching stand-in at the price of every order here; True once it is sent."""
+    args.matching.trade(trade_id, taker, taker_user, maker, maker_user, 100 * FP, qty, taker_is_buy)
+    return args.matching.wait_line(f"SENT {trade_id}", 30)
 
 
 def head_now(pj):
@@ -586,25 +544,19 @@ def case_follow(args, cluster, pg, orders):
     check(m is not None and m != leader, f"reads a follower's archive (member {m}, leader {leader})", json.dumps(f))
     print(f"sources {f.get('sources')}", flush=True)
     # a crossing pair filled by one trade: the projection holds the fills (a fill row per order)
-    bridge = Bridge(args)
-    try:
-        check(bridge.wait_line("REGISTERED", 60), "the test bridge registered (BRIDGE session)")
-        check(bridge.bind(), "the test bridge sent the ME's genesis record")
-        rc, _ = probe(args, "deposit", user=1002, asset=1, amount=10**6 * FP, rh=9, rl=2)
-        check(rc == 0, "the seller holds the base asset")
-        before = head_now(pj)
-        buy = orders.create_ids(1, 1001, "BUY")
-        sell = orders.create_ids(1, 1002, "SELL")
-        sent = len(buy) == 1 and len(sell) == 1 and bridge.trade(1, sell[0], 1002, buy[0], 1001, FP, False)
-        check(sent, f"a crossing pair (buy {buy}, sell {sell}) and its trade sent")
-        filled = wait_for(lambda: pg.sql("pj_follow", "SELECT count(*) FROM oe_fills") == "2", CATCHUP_BOUND_S, 0.5)
-        ok, took, f = caught_up(pj, at_least=before + 3)
-        fills = pg.sql("pj_follow", "SELECT coalesce(string_agg(trade_id || '/' || order_id || '/' || side || '/' || "
-                                    "quantity || '/' || maker, ' ' ORDER BY order_id), 'none') FROM oe_fills")
-        check(filled and ok, f"the trade projected: two fill rows ({fills}), applied_seq at the head ({took:.1f} s)",
-              json.dumps(f))
-    finally:
-        bridge.quit()
+    rc, _ = probe(args, "deposit", user=1002, asset=1, amount=10**6 * FP, rh=9, rl=2)
+    check(rc == 0, "the seller holds the base asset")
+    before = head_now(pj)
+    buy = orders.create_ids(1, 1001, "BUY")
+    sell = orders.create_ids(1, 1002, "SELL")
+    sent = len(buy) == 1 and len(sell) == 1 and trade(args, 1, sell[0], 1002, buy[0], 1001, FP, False)
+    check(sent, f"a crossing pair (buy {buy}, sell {sell}) and its trade sent")
+    filled = wait_for(lambda: pg.sql("pj_follow", "SELECT count(*) FROM oe_fills") == "2", CATCHUP_BOUND_S, 0.5)
+    ok, took, f = caught_up(pj, at_least=before + 3)
+    fills = pg.sql("pj_follow", "SELECT coalesce(string_agg(trade_id || '/' || order_id || '/' || side || '/' || "
+                                "quantity || '/' || maker, ' ' ORDER BY order_id), 'none') FROM oe_fills")
+    check(filled and ok, f"the trade projected: two fill rows ({fills}), applied_seq at the head ({took:.1f} s)",
+          json.dumps(f))
     # restart: the first replay position equals the stored memo's
     pj.stop()
     memos = {}
@@ -651,6 +603,19 @@ def case_follow(args, cluster, pg, orders):
     check(acked and ok, f"after the leader's death: caught up ({took:.1f} s)", json.dumps(f))
     cluster.start(leader)
     check(wait_for(lambda: cluster.role(leader) == "FOLLOWER", 90, 0.5), f"member {leader} rejoined")
+    # the whole core restarted: the new leader started from its own disk, so it takes orders only after the matching
+    # side has answered its start check
+    answered = args.matching.count("HEAD ")
+    print("kill -9 every member", flush=True)
+    for m in range(3):
+        cluster.kill(m)
+    cluster.start()
+    check(wait_for(lambda: cluster.leader() is not None, 120, 0.5), "whole core restarted: a leader")
+    check(wait_for(lambda: args.matching.count("HEAD ") > answered, 60), "whole core restarted: the start check answered")
+    check(wait_for(lambda: orders.create(1) == 1, 60, 1), "whole core restarted: an order is taken again")
+    acked, want = created(pj, orders, 10)
+    ok, took, f = caught_up(pj, CATCHUP_BOUND_S + 30, at_least=want)
+    check(acked and ok, f"whole core restarted: caught up ({took:.1f} s)", json.dumps(f))
     d, row = dense(pg, "pj_follow")
     check(d, f"rows dense from 1 (count, max, applied_seq = {row})")
     h = pj.health() or {}
@@ -875,6 +840,7 @@ def case_regenesis(args, cluster, pg, orders):
     check(ok, f"a projection of genesis {old} at 20 ({took:.1f} s)", json.dumps(f))
     pj.stop()
     orders.quit()
+    args.matching.stop()  # the matching side of the old genesis ends with it
     # every member's cluster state goes, its archive (the order journal recordings of the old genesis) stays
     for i in range(3):
         cluster.kill(i)

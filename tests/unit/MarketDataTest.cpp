@@ -147,7 +147,7 @@ const SettingRecord *recordOf(const std::vector<SettingRecord> &records, const s
     return nullptr;
 }
 
-// ---- hand-built ME frames (order schema id 1 v13, the layouts the library's codec static_asserts). The `timestamp`
+// ---- hand-built ME frames (order schema id 1 v14, the layouts the library's codec static_asserts). The `timestamp`
 // argument is the frame's sentAtUs in milliseconds: the frame carries it in microseconds plus 999 (a sub-millisecond
 // part the rendered timestamp keeps: every frame time is epoch microseconds); clusterTimeUs closes the root block.
 constexpr std::int64_t SUB_MS_US = 999;
@@ -172,7 +172,7 @@ std::vector<std::uint8_t> snapshot(std::int32_t market, std::int64_t version, st
     put<std::uint16_t>(b, 0, 44);
     put<std::uint16_t>(b, 2, 22);
     put<std::uint16_t>(b, 4, 1);
-    put<std::uint16_t>(b, 6, 13);
+    put<std::uint16_t>(b, 6, 14);
     put<std::int32_t>(b, 8, market);
     put<std::int64_t>(b, 12, timestamp * 1000 + SUB_MS_US);
     put<std::int64_t>(b, 20, version - 2);
@@ -212,7 +212,7 @@ std::vector<std::uint8_t> delta(std::int32_t market, std::int64_t from, std::int
     put<std::uint16_t>(b, 0, 52);
     put<std::uint16_t>(b, 2, 25);
     put<std::uint16_t>(b, 4, 1);
-    put<std::uint16_t>(b, 6, 13);
+    put<std::uint16_t>(b, 6, 14);
     put<std::int32_t>(b, 8, market);
     put<std::int64_t>(b, 12, timestamp * 1000 + SUB_MS_US);
     put<std::int64_t>(b, 20, to);
@@ -422,7 +422,7 @@ TEST(md_describe_lists_its_settings_and_interfaces)
         std::to_string(MARKET_HISTORY_SCHEMA_VERSION) + "},\"requires\":{\"me-journal\":[" + j + "," + j +
         "],\"order-wire\":[" + o + "," + o + "]}}"), json);
     CHECK(1 == MARKET_HISTORY_SCHEMA_VERSION && 2 == cluster_tools::archive::JOURNAL_SCHEMA_VERSION &&
-        13 == cluster_tools::sbe_adapter::forwarder_codec::MATCH_VERSION);
+        14 == cluster_tools::sbe_adapter::forwarder_codec::MATCH_VERSION);
 }
 
 TEST(md_settings_defaults)
@@ -933,6 +933,29 @@ TEST(md_readiness_expected_set)
     rig.now += 11'000 * MS;
     s = rig.status();
     CHECK(!failing(marketDataSessionConditions(s, rig.now, bounds)).empty());
+}
+
+// An ME of another order schema version turns readiness red by name, its dropped templates included; nothing of its
+// frames is read, and the first frame of this build's version clears it.
+TEST(md_readiness_unknown_match_version)
+{
+    Rig rig;
+    const MarketDataReadyBounds bounds{ 10'000, 15'000 };
+    rig.core.onSessionUp(rig.now);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    CHECK(failing(marketDataSessionConditions(rig.status(), rig.now, bounds)).empty());
+    for (const std::vector<std::uint8_t> &frame : { JAVA_CLUSTER_HEARTBEAT_V13, JAVA_ORDER_STATUS_BATCH, JAVA_BOOK_SNAPSHOT_20x20 })
+    {
+        auto v15 = frame;
+        put<std::uint16_t>(v15, 6, 15);
+        rig.egress(v15);
+        const Status s = rig.status();
+        CHECK(15 == s.mdUnknownVersion && 0 == rig.stats.snapshots.load());
+        CHECK((failing(marketDataSessionConditions(s, rig.now, bounds)) == std::vector<std::string>{ "match_version" }));
+        CHECK((failing(marketDataBookConditions(s, rig.now, bounds)) == std::vector<std::string>{ "match_version", "book_fresh" }));
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+        CHECK(failing(marketDataSessionConditions(rig.status(), rig.now, bounds)).empty());
+    }
 }
 
 // Liveness under traffic: the ME sends a ClusterHeartbeat only after a second with no egress to any session, so while

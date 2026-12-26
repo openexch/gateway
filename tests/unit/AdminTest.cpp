@@ -118,6 +118,7 @@ TEST(each_gateway_condition_fails_alone)
         { "storage_space", [](Status &s, std::int64_t) { s.storageStarved = true; } },
         { "session_connected", [](Status &s, std::int64_t) { s.connected = false; } },
         { "session_registered", [](Status &s, std::int64_t) { s.registered = false; } },
+        { "core_version", [](Status &s, std::int64_t) { s.coreUnknownVersion = 15; } },
         { "config_loaded", [](Status &s, std::int64_t) { s.configLoaded = false; } },
         { "gate_open", [](Status &s, std::int64_t) { s.gateOpen = false; } },
         { "keepalive_fresh", [](Status &s, std::int64_t n) { s.lastKeepaliveOfferNs = n - 3001 * MS; } },
@@ -411,19 +412,57 @@ TEST(edge_conditions_by_role)
     const std::vector<SettingRecord> settings;
     AdminView g = view(Role::GATEWAY, &settings);
     CHECK_MSG(joined(conditionNames(edgeConditions(g))) == joined(names({ "driver_connected", "storage_space",
-        "session_connected", "session_registered", "config_loaded", "keepalive_fresh", "timeout_streak", "public_listener" })),
+        "session_connected", "session_registered", "core_version", "config_loaded", "keepalive_fresh", "timeout_streak", "public_listener" })),
         joined(conditionNames(edgeConditions(g))));
     AdminView s = view(Role::STREAM, &settings);
     CHECK(joined(conditionNames(edgeConditions(s))) ==
         joined(conditionNames(streamReadyConditions(s.status, s.nowNs, s.streamBounds))));
     AdminView m = view(Role::MARKETDATA, &settings);
-    CHECK_MSG(joined(conditionNames(edgeConditions(m))) == joined(names({ "driver_connected", "me_session" })),
+    CHECK_MSG(joined(conditionNames(edgeConditions(m))) == joined(names({ "driver_connected", "me_session", "match_version" })),
         joined(conditionNames(edgeConditions(m))));
     // the same names in a 503 as /ready lists them: a gateway with no session
     const auto r = edge(g);
     CHECK_MSG(503 == r.status && has(r.body, "\"failing\":[\"session_connected\",\"session_registered\",\"config_loaded\","
         "\"keepalive_fresh\",\"public_listener\"]"), r.body);
     CHECK(!has(r.body, "gate_open"));
+}
+
+// A core or a matching engine of another schema version: 503 by name, with the version seen on the admin bind.
+TEST(ready_names_the_unknown_version)
+{
+    const std::vector<SettingRecord> settings;
+    for (const Role role : { Role::GATEWAY, Role::STREAM, Role::PROJECTOR })
+    {
+        AdminView v = view(role, &settings);
+        v.status = allGood(v.nowNs);
+        v.status.leaseHeld = true;
+        v.status.lastBeatNs = v.status.lastHeadProbeNs = v.nowNs;
+        CHECK_MSG(200 == get(v, "/ready").status, get(v, "/ready").body);
+        v.status.coreUnknownVersion = 15;
+        const std::string why = "\"failing\":[\"core_version\"],\"reasons\":{\"core_version\":\"the core sends money schema "
+            "version 15, this build reads version 14 only\"}}";
+        const auto r = get(v, "/ready");
+        CHECK_MSG(503 == r.status && has(r.body, why), r.body);
+        CHECK_MSG(has(get(v, "/health").body, "\"reasons\":{\"core_version\":"), get(v, "/health").body);
+        if (Role::GATEWAY == role)
+        {
+            CHECK(503 == get(v, "/ready/session").status);
+        }
+        if (Role::PROJECTOR != role)
+        {
+            // the public listener names the condition, not the version
+            CHECK_MSG(503 == edge(v).status && has(edge(v).body, "\"failing\":[\"core_version\"]}"), edge(v).body);
+        }
+    }
+    AdminView m = view(Role::MARKETDATA, &settings);
+    m.status.mdSessionUp = true;
+    m.status.mdLastMeFrameNs = m.nowNs - 100 * MS;
+    CHECK(200 == get(m, "/ready/session").status && 200 == edge(m).status);
+    m.status.mdUnknownVersion = 15;
+    const auto r = get(m, "/ready/session");
+    CHECK_MSG(503 == r.status && has(r.body, "\"failing\":[\"match_version\"],\"reasons\":{\"match_version\":\"the matching "
+        "engine sends order schema version 15"), r.body);
+    CHECK_MSG(503 == edge(m).status && has(edge(m).body, "\"failing\":[\"match_version\"]}"), edge(m).body);
 }
 
 TEST(edge_marketdata_ignores_empty_books)

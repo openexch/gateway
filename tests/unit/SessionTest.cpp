@@ -918,6 +918,152 @@ TEST(session_adminack_of_another_version_never_registers)
     CHECK(rig.session.registrar().isRegistered());
 }
 
+// A core of another schema version turns readiness red by name; the first frame of this build's version clears it.
+TEST(session_core_of_version_15_is_not_ready)
+{
+    Rig rig;
+    rig.connect();
+    rig.cycle(1000);
+    const std::uint32_t streak = 5;
+    CHECK(rig.session.registrar().isRegistered() && !contains(notReady(rig, rig.fake.now, { 3000, streak }), "core_version"));
+    for (int round = 0; round < 2; ++round)
+    {
+        std::vector<std::uint8_t> v15 = rig.admission(0, money::GateState::SUSPENDED, rig.logPosition + 1000);
+        v15[6] = 15;
+        rig.push(v15);
+        rig.cycle(3);
+        const gw::Status s = statusOf(rig);
+        CHECK(15 == s.coreUnknownVersion && 15 == rig.session.coreUnknownVersion());
+        CHECK_MSG(s.registered && s.gateOpen, "a field of a version 15 frame was read");
+        CHECK(gw::failing(gw::gatewaySessionConditions(s)) == std::vector<std::string>{ "core_version" });
+        CHECK(notReady(rig, rig.fake.now) == std::vector<std::string>{ "core_version" });
+        CHECK(contains(gw::failing(gw::streamReadyConditions(s, rig.fake.now, {})), "core_version"));
+        CHECK(contains(gw::failing(gw::projectorReadyConditions(s, rig.fake.now, {})), "core_version"));
+        // a stopped leader's late frame says nothing about the core of this term
+        rig.fake.pushAppMessage(rig.sessionId, rig.orderFault(1), rig.image, rig.term - 1);
+        rig.cycle(3);
+        // an ignored template of this version is enough: the version is what was asked
+        rig.push(rig.orderFault(1));
+        rig.cycle(3);
+        CHECK(-1 == rig.session.coreUnknownVersion() && notReady(rig, rig.fake.now).empty());
+    }
+}
+
+// The core's check of itself after a leader change closes the gate for milliseconds: readiness holds and nothing is
+// logged under 5 s; a check that lasts longer fails gate_open and is logged once. Any other reason fails it at once.
+TEST(session_short_start_check_keeps_readiness)
+{
+    Rig rig;
+    rig.connect();
+    rig.cycle(1000);
+    CHECK(notReady(rig, rig.fake.now).empty());
+    const auto closed = [&rig](std::int64_t at) {
+        rig.push(rig.admission(0, money::GateState::SUSPENDED, at, money::HaltedBy::NONE, true));
+    };
+    for (int round = 0; round < 2; ++round)
+    {
+        const std::int64_t at = rig.logPosition + 100 * (round + 1);
+        closed(at);
+        rig.cycle(4900); // a cycle is a millisecond
+        CHECK_MSG(!statusOf(rig).gateOpen && notReady(rig, rig.fake.now).empty(), "a short start check turned readiness red");
+        CHECK(static_cast<std::uint64_t>(round) == rig.session.counters().startCheckWarnings);
+        rig.cycle(200);
+        CHECK(notReady(rig, rig.fake.now) == std::vector<std::string>{ "gate_open" });
+        rig.cycle(2000);
+        CHECK(static_cast<std::uint64_t>(round + 1) == rig.session.counters().startCheckWarnings);
+        rig.push(rig.admission(0, money::GateState::OPEN, at + 10));
+        rig.cycle(3);
+        CHECK(notReady(rig, rig.fake.now).empty() && -1 == statusOf(rig).startCheckMs);
+    }
+    rig.push(rig.admission(0, money::GateState::SUSPENDED, rig.logPosition + 1000)); // ADMIN
+    rig.cycle(3);
+    CHECK(notReady(rig, rig.fake.now) == std::vector<std::string>{ "gate_open" });
+}
+
+// ---- the version of the command headers
+
+TEST(session_sender_version_follows_the_received_one)
+{
+    gs::SenderVersion v(14, 16);
+    CHECK(14 == v.of(0) && 14 == v.of(1)); // no frame yet
+    v.onFrame(1, 15);
+    CHECK(15 == v.of(1));
+    v.onFrame(1, 16);
+    CHECK(16 == v.of(1));
+    v.onFrame(1, 17); // above what this build can encode, and below the generation: no change
+    v.onFrame(1, 13);
+    CHECK(16 == v.of(1));
+    v.onFrame(1, 15); // the last one, not the highest
+    CHECK(15 == v.of(1));
+    CHECK(14 == v.of(2)); // a new connection
+    v.onFrame(2, 14);
+    CHECK(14 == v.of(2));
+}
+
+// This build reads one version, so the session starts one below it here to show that it follows: a command submitted
+// before the first frame of the core goes out in the version of that frame, and a reconnect starts low again.
+TEST(session_stamps_the_version_the_core_speaks)
+{
+    const auto version = [](const Offered &o) { return openexchange::gateway::wire::versionOf(o.bytes.data()); };
+    CHECK(14 == Rig().session.wireVersion());
+    gs::SessionSettings settings = sessionSettings();
+    settings.lowestWireVersion = 13;
+    Rig rig(settings);
+    submitCreate(rig, 700); // encoded before the connect
+    CHECK(13 == rig.session.wireVersion());
+    rig.answerRegistrations = false;
+    rig.connect();
+    CHECK(1 == rig.frames(80).size() && 14 == version(rig.frames(80)[0]));
+    CHECK_MSG(13 == rig.session.wireVersion(), "the version moved without a frame of the core");
+    rig.answerRegistrations = true;
+    rig.cycle(400); // the registration is sent again and answered
+    CHECK(14 == rig.session.wireVersion());
+    CHECK(1 == rig.frames(50).size() && 14 == version(rig.frames(50)[0]));
+
+    // a frame of a version this build does not read is refused and does not move it
+    std::vector<std::uint8_t> newer = rig.admission(0, money::GateState::OPEN, rig.logPosition + 10);
+    newer[6] = 15;
+    rig.push(newer);
+    rig.cycle(3);
+    CHECK(15 == rig.session.coreUnknownVersion() && 14 == rig.session.wireVersion());
+
+    rig.answerRegistrations = false;
+    rig.sessionClosedByCluster();
+    CHECK_MSG(13 == rig.session.wireVersion(), "a new connection kept the version of the old one");
+    for (const Offered &o : rig.frames())
+    {
+        CHECK_MSG(14 == version(o), "template " + std::to_string(o.templateId) + " left with version " + std::to_string(version(o)));
+    }
+}
+
+// Who halted a market comes from the AdmissionState of the halt and from every config report, the newer one: also after
+// a leader change that hid a resume and a new halt.
+TEST(session_halted_by_comes_from_admissions_and_reports)
+{
+    using H = money::HaltedBy;
+    const auto haltedBy = [](Rig &rig) { return rig.session.config().marketGate(1)->haltedBy; };
+    const auto halted = [](Rig &rig) { return rig.session.config().marketGate(1)->circuitBreaker; };
+    Rig rig;
+    rig.marketHaltedBy = H::OPERATOR; // halted before this session registered
+    rig.connect();
+    CHECK_MSG(halted(rig) && H::OPERATOR == haltedBy(rig), "the first report does not say who halted");
+
+    rig.push(rig.admission(1, money::GateState::OPEN, rig.logPosition + 10));
+    rig.cycle(3);
+    CHECK(!halted(rig) && H::NONE == haltedBy(rig));
+    rig.push(rig.admission(1, money::GateState::SUSPENDED, rig.logPosition + 20, H::OPERATOR));
+    rig.cycle(3);
+    CHECK(halted(rig) && H::OPERATOR == haltedBy(rig));
+
+    // a new leader: meanwhile resumed and halted again, by the exchange
+    rig.marketHaltedBy = H::AUTOMATIC;
+    rig.logPosition += 1000;
+    rig.newLeader(1);
+    rig.cycle(20);
+    CHECK(rig.session.registrar().isRegistered());
+    CHECK_MSG(halted(rig) && H::AUTOMATIC == haltedBy(rig), "the report after a leader change does not say who halted");
+}
+
 // ---- egress the session does not read: OrderFault is ignored and counted, a refused frame is logged rate limited
 
 TEST(session_ignores_order_fault_and_rate_limits_refusals)

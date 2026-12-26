@@ -519,7 +519,7 @@ TEST(describe_names_the_interfaces_from_the_code_constants)
     CHECK_MSG(std::string::npos != stJson.find("],\"provides\":{\"gateway-api\":" + api + "},\"requires\":{\"money-wire\":[" +
         m + "," + m + "]}}"), stJson);
     // the numbers behind them, as the decoders and paths use them
-    CHECK(12 == wire::MONEY_SCHEMA_VERSION && 2 == history::MONEY_READ_CONTRACT_VERSION && 2 == api::GATEWAY_API_VERSION);
+    CHECK(14 == wire::MONEY_SCHEMA_VERSION && 2 == history::MONEY_READ_CONTRACT_VERSION && 2 == api::GATEWAY_API_VERSION);
     CHECK("/api/v2" == api::API_BASE && "/ws/v2" == api::USER_STREAM_PATH);
     CHECK("gateway_balance_movements_v2" == history::MOVEMENTS_RELATION);
 }
