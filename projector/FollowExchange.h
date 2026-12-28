@@ -1,6 +1,8 @@
 #ifndef GATEWAY_PROJECTOR_FOLLOW_EXCHANGE_H
 #define GATEWAY_PROJECTOR_FOLLOW_EXCHANGE_H
 
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -124,16 +126,20 @@ public:
     // ---- pj-duty
     bool push(Item item)
     {
-        std::lock_guard<std::mutex> lock(m_lock);
-        if (m_items.size() >= m_capacity && Item::Kind::APPLY == item.kind)
+        bool first = false;
         {
-            return false;
+            std::lock_guard<std::mutex> lock(m_lock);
+            if (m_items.size() >= m_capacity && (Item::Kind::APPLY == item.kind || Item::Kind::COMPARE == item.kind))
+            {
+                return false;
+            }
+            first = m_items.empty();
+            m_items.push_back(std::move(item)); // bookkeeping items are never refused: they are few and must not be lost
         }
-        if (m_items.size() >= m_capacity && Item::Kind::COMPARE == item.kind)
+        if (first)
         {
-            return false;
+            m_arrived.notify_one(); // pj-pg waits only while the queue is empty
         }
-        m_items.push_back(std::move(item)); // bookkeeping items are never refused: they are few and must not be lost
         return true;
     }
     std::size_t free() const
@@ -175,6 +181,21 @@ public:
         std::lock_guard<std::mutex> lock(m_lock);
         return !m_items.empty();
     }
+    // Waits up to `ms` for an item (or for wake).
+    void waitForItem(std::int64_t ms)
+    {
+        std::unique_lock<std::mutex> lock(m_lock);
+        m_arrived.wait_for(lock, std::chrono::milliseconds(ms), [this] { return m_woken || !m_items.empty(); });
+    }
+    // The stop: waitForItem returns at once from now on.
+    void wake()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_lock);
+            m_woken = true;
+        }
+        m_arrived.notify_one();
+    }
     // A new generation: every queued item is dropped, pj-duty starts again from `reset`.
     void reset(Reset r)
     {
@@ -203,6 +224,8 @@ public:
 
 private:
     mutable std::mutex m_lock;
+    std::condition_variable m_arrived;
+    bool m_woken = false;
     std::size_t m_capacity;
     std::deque<Item> m_items;
     Results m_results;

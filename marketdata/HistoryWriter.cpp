@@ -195,7 +195,7 @@ void HistoryWriter::run()
                 {
                     break;
                 }
-                m_ledger.waitForWork(SIZE_MAX, m_settings.retryMs);
+                m_ledger.pause(m_settings.retryMs);
                 continue;
             }
             if (m_lastOpen.lastSeq != m_ledger.committedSeq())
@@ -219,19 +219,16 @@ void HistoryWriter::run()
                 m_ledger.recoveries.fetch_add(1, std::memory_order_relaxed);
                 m_ledger.writable.store(true, std::memory_order_release);
             }
-            m_ledger.waitForWork(batchMax, m_settings.commitIntervalMs);
+            m_ledger.waitForWork(m_settings.retryMs);
             continue;
         }
+#ifdef MD_NC_COMMIT_WINDOW
         if (batch.entries < batchMax)
         {
-            // a short batch waits out the commit interval (more may come); a full one goes at once
-            m_ledger.waitForWork(batchMax, m_settings.commitIntervalMs);
-            if (m_stop.load(std::memory_order_acquire))
-            {
-                break;
-            }
+            m_ledger.pause(50); // a short batch waits for more
             m_ledger.nextBatch(batchMax, batch);
         }
+#endif
         std::string error;
         const std::int64_t arrival = arrivalClockUs ? arrivalClockUs() : 0; // microseconds, as the trades' times
         const Commit c = commitBatch(m_conn, m_settings.pg.statementTimeoutMs, batch, arrival, error, pauseHook(batch));
@@ -259,14 +256,14 @@ void HistoryWriter::run()
                 m_ledger.setConflict(error);
                 while (!m_stop.load(std::memory_order_acquire))
                 {
-                    m_ledger.waitForWork(SIZE_MAX, m_settings.retryMs);
+                    m_ledger.pause(m_settings.retryMs);
                 }
                 break;
             case Commit::FAILED:
                 failed("commit of journalSeq " + std::to_string(batch.fromSeq + 1) + ".." + std::to_string(batch.toSeq) +
                     ": " + error);
                 m_conn.close(); // the next round reconnects and checks the cursor
-                m_ledger.waitForWork(SIZE_MAX, m_settings.retryMs);
+                m_ledger.pause(m_settings.retryMs);
                 break;
             case Commit::UNCERTAIN:
                 failed("commit of journalSeq " + std::to_string(batch.fromSeq + 1) + ".." + std::to_string(batch.toSeq) +

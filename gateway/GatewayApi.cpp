@@ -701,6 +701,7 @@ void GatewayApi::registerInsert(const Ex &ex, const std::string &username, const
     const std::string token = newDemoToken();
     const crypto::Digest digest = crypto::sha256(token);
     const std::string tokenHash(crypto::view(digest));
+    const std::int64_t askedMs = m_deps.auth->nowMs();
     const StoreStatus st = m_deps.store->insertUser(worker, userId, username, passwordHash, tokenHash);
     if (StoreStatus::CONFLICT == st)
     {
@@ -712,7 +713,7 @@ void GatewayApi::registerInsert(const Ex &ex, const std::string &username, const
         finish(ex, route, storeFailure(st));
         return;
     }
-    m_deps.auth->remember(tokenHash, userId, username);
+    m_deps.auth->remember(tokenHash, userId, username, askedMs);
     const std::string head = "{" + userJson(userId, username) + ",\"token\":" + api::quote(token) + ",\"funded\":";
     if (!m_deps.askTreasury || m_s.manualDemoTransfers)
     {
@@ -762,6 +763,7 @@ void GatewayApi::login(const Ex &ex)
                 const std::string token = newDemoToken();
                 const crypto::Digest digest = crypto::sha256(token);
                 const std::string tokenHash(crypto::view(digest));
+                const std::int64_t askedMs = m_deps.auth->nowMs();
                 const StoreStatus set = m_deps.store->setToken(w, user->userId, tokenHash);
                 if (StoreStatus::OK != set)
                 {
@@ -774,7 +776,7 @@ void GatewayApi::login(const Ex &ex)
                 {
                     m_deps.auth->forget(*user->tokenHash);
                 }
-                m_deps.auth->remember(tokenHash, user->userId, user->username);
+                m_deps.auth->remember(tokenHash, user->userId, user->username, askedMs);
                 finish(ex, route, api::jsonBody(200, "{" + userJson(user->userId, user->username) + ",\"token\":" +
                     api::quote(token) + "}"));
             });

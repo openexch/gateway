@@ -417,7 +417,6 @@ class Md:
             "MD_ARCHIVE_TIMEOUT_MS": "5000",
             "MD_SOURCE_PROBE_MS": "1000",
             "MD_GAP_RESCAN_MS": "1000",
-            "MD_COMMIT_INTERVAL_MS": "50",
             "MD_COMMIT_BATCH": "64",
         })
         if ctx.mode == "embedded":

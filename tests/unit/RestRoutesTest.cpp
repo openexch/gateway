@@ -1085,6 +1085,40 @@ TEST(routes_cancel_reoffer_rule)
     CHECK_MSG(405 == r.status && r.headers["allow"] == "GET, PUT, DELETE", what(r));
 }
 
+// An unkeyed cancel was applied and its answer lost with the session; the exchange was paused before the cancel was offered
+// again. The core refuses the second offer (it remembers nothing of a cancel without a key), so the refusal is no answer to
+// the first: OUTCOME_UNKNOWN, never "nothing was changed".
+TEST(routes_cancel_refused_after_a_reoffer)
+{
+    Rig rig;
+    std::atomic<std::uint32_t> offers{ 2 };
+    std::atomic<bool> closed{ false };
+    rig.core.hook = [&](const session::Command &c) -> std::optional<session::Outcome> {
+        using R = money::CoreRejectReason;
+        return std::holds_alternative<wire::CancelOrder>(c) ? std::optional<session::Outcome>(
+            rejectOf(closed ? R::EXCHANGE_SEALED : R::EXCHANGE_HELD, wire::tid::CANCEL_ORDER, offers)) : std::nullopt;
+    };
+    rig.start();
+    HttpResult r = rig.call("DELETE", "/api/v2/orders/5", "", as(7));
+    CHECK_MSG(504 == r.status && str(body(r), "code") == "OUTCOME_UNKNOWN" &&
+            r.body.find("may have been applied") != std::string::npos, "applied cancel told as refused: " + what(r));
+    r = rig.call("POST", "/api/v2/orders/cancel", R"({"orderIds":["5"]})", as(7));
+    CHECK_MSG(200 == r.status && r.body.find(R"("state":"OUTCOME_UNKNOWN","code":"OUTCOME_UNKNOWN","reoffered":true)") !=
+            std::string::npos, "applied cancel told as refused: " + what(r));
+    closed = true;
+    r = rig.call("DELETE", "/api/v2/orders/5", "", as(7));
+    CHECK_MSG(504 == r.status, "applied cancel told as refused: " + what(r));
+    closed = false;
+    // with a key the core answers a repeat from its stored decision before it looks at the pause: the refusal is exact
+    r = rig.call("DELETE", "/api/v2/orders/5", "", as(7, "cancel-key-1"));
+    CHECK_MSG(503 == r.status && str(body(r), "code") == "EXCHANGE_PAUSED", what(r));
+    offers = 1; // offered once: the refusal is the answer
+    r = rig.call("DELETE", "/api/v2/orders/5", "", as(7));
+    CHECK_MSG(503 == r.status && str(body(r), "code") == "EXCHANGE_PAUSED", what(r));
+    r = rig.call("POST", "/api/v2/orders/cancel", R"({"orderIds":["5"]})", as(7));
+    CHECK_MSG(200 == r.status && r.body.find(R"("state":"FAILED","code":"EXCHANGE_PAUSED")") != std::string::npos, what(r));
+}
+
 TEST(routes_amend_and_get)
 {
     Rig rig;

@@ -15,7 +15,9 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -67,6 +69,11 @@ public:
         m_lastNs = nowNs;
         return true;
     }
+    void waitForWork(std::int64_t ms) override
+    {
+        std::this_thread::sleep_for(std::chrono::nanoseconds(std::min<std::int64_t>(ms * 1'000'000LL, m_intervalNs)));
+    }
+    void wake() override {}
     bool write(PgConn &conn, const std::string &token, projector::StateAdvance &advance, std::string &error) override
     {
         pg::Result r;

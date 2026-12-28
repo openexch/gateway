@@ -1,8 +1,17 @@
 # Open Exchange gateway
 
-`oe-gateway` (REST) and `oe-stream` (WebSocket user streams): two stateless C++20 processes in front of the
-Open Exchange core. Each has its own cluster session and no shared state; run N copies of each. They share
-one static library, `gw_common`.
+Four C++20 processes in front of the Open Exchange core and its matching engine. They share one static library,
+`gw_common`.
+
+| process | what it does | PostgreSQL |
+|---|---|---|
+| `oe-gateway` | REST | writes the users and their tokens (`demo` auth), reads the history |
+| `oe-stream` | WebSocket user streams | none |
+| `oe-projector` | brings the core's order journal into the history that `oe-gateway` reads | writes the order history |
+| `oe-marketdata` | public market data: the matching engine's books on a WebSocket | writes the market history |
+
+`oe-gateway` and `oe-stream` are stateless: each has its own cluster session and no shared state, so run N copies of
+each.
 
 This version has the process shell (settings, both media driver modes, the supervisor, the admin
 endpoints), the wire codec, both core sessions, auth, the REST routes, the user streams and the engine status
@@ -424,12 +433,12 @@ is pinned by content (`money_schema_blob`, `money_schema_sha256`), never by a co
 money schema repin, `scripts/repin-cluster-tools.sh` moves `core_jar_ref` to the first core main commit with the new
 blob and empties `core_jar_sha256`, and prints how to pin it: build the jar at that commit, or push and take the
 sha256 the t1-build job prints before it fails on the empty pin. `GW_IT_STREAM_CONNECTIONS` sets the storm
-size (default 2000). Each T1 case takes its own block of GW_IT_PORT_SPAN (300) ports from GW_IT_PORT_BASE (9800), all below the usual Linux ephemeral range (configure warns about a block that reaches this host's range); a control test build of oe-projector for a fixture slot is configured with -DOE_PROJECTOR_CONTROL=<PROJ_NC_...> and installs oe-projector alone, and
+size (default 2000). Each T1 case takes its own block of GW_IT_PORT_SPAN (300) ports from GW_IT_PORT_BASE (9200), all below the usual Linux ephemeral range (configure warns about a block that reaches this host's range); a control test build of oe-projector for a fixture slot is configured with -DOE_PROJECTOR_CONTROL=<PROJ_NC_...> and installs oe-projector alone, and
 `it.stream` fails at start if a core node's endpoint does not answer.
 
 ## History projector (`oe-projector`)
 
-`oe-projector` is the history projector, the only binary in this repo that writes a database. It follows the core's order journal from the member archives over the network and writes the relations in `sql/history_projection.sql`, which also holds what the retention delete needs (its indexes, the function, the pruner role). At boot it applies that file to an empty database, in one transaction under a transaction-scoped advisory lock, and records it in `oe_projection_schema` as version 1 with the sha256 of the file. A database that records exactly that is used as it is. Any other record (another sha256, another version, a second row), or the relations without the record, is refused (exit 78): there is no upgrade in place; a database of another schema is recreated and rebuilt from the journal. The schema runs under `HISTORY_PROJECTOR_PG_SCHEMA_TIMEOUT_MS` (600000). `/health` shows `schema.state` (`applied`, `present`). The read relations are views with the exact names and types of `sql/history_read_contract_v1.sql`, so the history reads above keep working.
+`oe-projector` is the history projector, the only process that writes the order history. It follows the core's order journal from the member archives over the network and writes the relations in `sql/history_projection.sql`, which also holds what the retention delete needs (its indexes, the function, the pruner role). At boot it applies that file to an empty database, in one transaction under a transaction-scoped advisory lock, and records it in `oe_projection_schema` as version 1 with the sha256 of the file. A database that records exactly that is used as it is. Any other record (another sha256, another version, a second row), or the relations without the record, is refused (exit 78): there is no upgrade in place; a database of another schema is recreated and rebuilt from the journal. The schema runs under `HISTORY_PROJECTOR_PG_SCHEMA_TIMEOUT_MS` (600000). `/health` shows `schema.state` (`applied`, `present`). The read relations are views with the exact names and types of `sql/history_read_contract_v1.sql`, so the history reads above keep working.
 
 **Retention.** The retention delete never moves the cursor, and the projector writes only the record after it, so a removed order is never written again. A record at or below the cursor that a source delivers again (a read from the start of a journal) is compared with the stored bytes; one of a removed order has none, and counts as a pruned skip (`prunedSkips`, `projector_pruned_skips_total`) instead of a conflict. Any other missing row is still a conflict.
 

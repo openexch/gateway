@@ -471,6 +471,65 @@ TEST(md_candles_batch_splits)
         last[0].bucketStartUs < last[2].bucketStartUs);
 }
 
+// A trickle of trades: each is committed as soon as the writer is free, not after a window; a burst that arrives while
+// a transaction runs goes into the next ones, not one transaction a trade.
+TEST(md_writer_commits_on_arrival)
+{
+    const std::string url = gwtest::freshDatabase("md_arrival");
+    gwtest::sql(url, marketHistorySchemaSql());
+    const std::vector<PendingEntry> j = journal(29, 2000);
+    TradeLedger ledger(4096);
+    HistoryWriterSettings s;
+    s.pg = options(url);
+    ServedMarkets served({ 1, 2, 3 });
+    HistoryWriter w(s, ledger, served);
+    CHECK(0 == w.startCheck());
+    w.start();
+    const auto ms = [] {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+    const auto committedAfter = [&](std::int64_t seq, double from) {
+        while (ledger.committedSeq() < seq && ms() - from < 10'000)
+        {
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+        return ms() - from;
+    };
+    // the first entry waits for the bind, which wakes the writer too (its idle wait is MD_PG_RETRY_MS)
+    CHECK(ledger.push(j[0]));
+    sleepMs(100);
+    CHECK(0 == ledger.committedSeq());
+    ledger.bind(EPOCH, 1);
+    const double bound = committedAfter(1, ms());
+    CHECK_MSG(bound < 500, "the bind did not wake the writer: " + std::to_string(bound) + " ms");
+    std::vector<double> took;
+    std::size_t at = 1;
+    for (; at <= 100; ++at)
+    {
+        const double from = ms();
+        CHECK(ledger.push(j[at]));
+        took.push_back(committedAfter(j[at].seq, from));
+        sleepMs(20);
+    }
+    const std::uint64_t before = ledger.commits.load();
+    for (; at < j.size(); ++at)
+    {
+        CHECK(ledger.push(j[at]));
+    }
+    CHECK(committedAfter(j.back().seq, ms()) < 10'000);
+    const std::uint64_t commits = ledger.commits.load() - before;
+    w.stop(3000);
+    std::sort(took.begin(), took.end());
+    std::printf("entry to committed, one every 20 ms: median %.2f ms, p90 %.2f ms, max %.2f ms; the rest (%zu) in %llu "
+        "transactions\n", took[took.size() / 2], took[took.size() * 9 / 10], took.back(), j.size() - 101,
+        static_cast<unsigned long long>(commits));
+    CHECK_MSG(took[took.size() / 2] < 40, "a trade waited for a commit window: median " +
+        std::to_string(took[took.size() / 2]) + " ms");
+    CHECK_MSG(commits <= 40, "a burst was not batched: " + std::to_string(commits));
+    checkTrades(url, tradesOf(j));
+    CHECK(candleDump(url) == expectedDump(tradesOf(j)));
+}
+
 TEST(md_writer_outage)
 {
     const std::string url = gwtest::freshDatabase("md_outage");
@@ -482,7 +541,6 @@ TEST(md_writer_outage)
     s.pg.statementTimeoutMs = 1000;
     s.retryMs = 200;
     s.commitBatch = 64;
-    s.commitIntervalMs = 20;
     ServedMarkets served({ 1, 2, 3 });
     HistoryWriter w(s, ledger, served);
     CHECK(0 == w.startCheck());

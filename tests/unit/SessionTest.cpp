@@ -6,6 +6,7 @@
 // Each rule has a test-only control build (GW_NC_*, tests/CMakeLists.txt) that switches it off; the case must then fail
 // with the text named there. Random reply delays are seeded by GW_SESSION_SEED (default 1) and printed.
 #include <algorithm>
+#include <chrono>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -235,6 +236,72 @@ TEST(session_reoffers_after_a_new_leader)
     }
 }
 
+// Requests in flight when the leader changes and ones submitted after it are offered in one submission order.
+TEST(session_reoffer_keeps_the_submission_order)
+{
+    Rig rig;
+    rig.connect();
+    rig.muted = true;
+    for (int i = 0; i < 3; ++i)
+    {
+        submitCreate(rig, 700 + i);
+    }
+    rig.cycle(3);
+    const std::vector<std::int64_t> first = rig.createCorrelations;
+    CHECK(3 == first.size() && 3 == rig.session.inFlight());
+    rig.dropHeld();
+    rig.orders.clear();
+    rig.muted = false;
+    rig.newLeader(2);
+    rig.cycle(1); // not registered in the new term yet
+    for (int i = 3; i < 6; ++i)
+    {
+        submitCreate(rig, 700 + i);
+    }
+    rig.cycle(40);
+    const std::vector<std::int64_t> &all = rig.createCorrelations;
+    CHECK_MSG(9 == all.size() && std::is_sorted(all.begin() + 3, all.end()) &&
+        std::equal(first.begin(), first.end(), all.begin() + 3), "requests offered out of order after an election");
+    CHECK(6 == rig.outcomes.size() && 0 == rig.session.held() && 0 == rig.session.inFlight());
+}
+
+// A duty cycle does not walk the requests in flight: its time with thousands of them is that of an idle cycle.
+TEST(session_cycle_does_not_grow_with_the_requests_in_flight)
+{
+    gs::SessionSettings settings = sessionSettings();
+    settings.maxInflight = 8192;
+    settings.requestTimeoutMs = 60'000;
+    Rig rig(settings);
+    rig.connect();
+    const auto cycleUs = [&rig] {
+        std::vector<double> took;
+        for (int i = 0; i < 501; ++i)
+        {
+            const auto from = std::chrono::steady_clock::now();
+            rig.session.doWork(true);
+            took.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - from).count());
+        }
+        std::nth_element(took.begin(), took.begin() + 250, took.end());
+        return took[250];
+    };
+    const double idle = cycleUs();
+    rig.muted = true;
+    for (int i = 0; i < 8000; ++i)
+    {
+        submitCreate(rig, 10'000 + i);
+        if (0 == i % 50)
+        {
+            rig.cycle(1);
+        }
+    }
+    rig.cycle(20);
+    CHECK(8000 == rig.session.inFlight());
+    const double loaded = cycleUs();
+    std::printf("duty cycle: median %.3f us idle, %.3f us with 8000 requests in flight\n", idle, loaded);
+    CHECK_MSG(loaded < idle + 5, "a duty cycle walks the requests in flight: " + std::to_string(loaded) + " us, idle " +
+        std::to_string(idle) + " us");
+}
+
 // ---- ack loss, same key
 
 TEST(session_ack_loss_same_key)
@@ -258,6 +325,46 @@ TEST(session_ack_loss_same_key)
         CHECK_MSG(1 == rig.orders.size(), "second order for one Idempotency-Key");
         CHECK(nullptr == o || 2 == o->offers);
     }
+}
+
+// ---- a re-offer the transport refuses
+
+// The core applied the create and its ack was lost with the session. The transport refuses the frame when it is offered
+// again on the new one: nothing was sent then, but the first offer was, so the outcome is unknown and never INTERNAL.
+TEST(session_transport_error_on_a_reoffer_is_unknown)
+{
+    Rig rig;
+    rig.connect();
+    rig.dropCreateAcks = true;
+    const std::uint64_t t = submitCreate(rig, 350);
+    rig.cycle(5);
+    CHECK(1 == rig.orders.size() && nullptr == rig.outcomeOf(t));
+    rig.dropCreateAcks = false;
+    rig.registerAcksToDrop = 1; // the new session registers with the second RegisterSession: time to script the refusal
+    rig.sessionClosedByCluster();
+    CHECK(nullptr == rig.outcomeOf(t) && 1 == rig.frames(50).size());
+    bool scripted = false;
+    for (int i = 0; i < 1000 && nullptr == rig.outcomeOf(t); ++i)
+    {
+        if (!scripted && 3 == rig.frames(80).size()) // the RegisterSession went out again: the next frame is the create
+        {
+            rig.fake.publications.at(static_cast<std::size_t>(rig.fake.publicationTo("10.0.0.1:9302")))
+                .scriptedResults.push_back(cl::OFFER_TRANSPORT_ERROR);
+            scripted = true;
+        }
+        rig.cycle(1);
+    }
+    const gs::Outcome *o = rig.outcomeOf(t);
+    CHECK(scripted && 1 == rig.session.counters().transportErrors);
+    CHECK_MSG(nullptr != o && gs::OutcomeKind::OUTCOME_UNKNOWN == o->kind, "applied create told as failed");
+    CHECK(1 == rig.orders.size() && 1 == rig.frames(50).size());
+    // the repeat with the same key gets the first decision
+    const std::uint64_t again = submitCreate(rig, 350);
+    rig.cycle(10);
+    const gs::Outcome *r = rig.outcomeOf(again);
+    const wire::OrderAck *ack = nullptr == r ? nullptr : ackOf(*r);
+    CHECK(nullptr != ack && ack->duplicate && ack->orderId == rig.orders.begin()->second.orderId);
+    CHECK(1 == rig.orders.size());
 }
 
 // ---- 504 honesty and the late reply

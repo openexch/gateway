@@ -1,8 +1,10 @@
 #include "HistoryWork.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 #include "cluster_tools/runtime/JournalLine.h"
 
@@ -311,7 +313,7 @@ void HistoryWork::onStandby()
     m_outcome = Outcome{};
 }
 
-bool HistoryWork::due(std::int64_t nowNs)
+bool HistoryWork::due(std::int64_t)
 {
     if (m_needLoad)
     {
@@ -321,36 +323,46 @@ bool HistoryWork::due(std::int64_t nowNs)
     {
         return false;
     }
-    std::size_t records = 0;
-    bool urgent = false;
+    std::size_t records = 0; // a batch whose commit failed is still here
     for (const Item &i : m_batch)
     {
         records += Item::Kind::APPLY == i.kind || Item::Kind::COMPARE == i.kind ? 1 : 0;
-        urgent = urgent || !(Item::Kind::APPLY == i.kind || Item::Kind::COMPARE == i.kind);
     }
-    const std::size_t room = static_cast<std::size_t>(m_settings.batchEvents) > records
-        ? static_cast<std::size_t>(m_settings.batchEvents) - records : 0;
-    if (room > 0)
+    const std::size_t most = static_cast<std::size_t>(m_settings.batchEvents);
+    if (records < most)
     {
-        std::vector<Item> more = m_exchange.take(room);
-        if (!more.empty() && m_batch.empty())
+        for (Item &i : m_exchange.take(most - records))
         {
-            m_batchStartNs = nowNs;
-        }
-        for (Item &i : more)
-        {
-            const bool record = Item::Kind::APPLY == i.kind || Item::Kind::COMPARE == i.kind;
-            records += record ? 1 : 0;
-            urgent = urgent || !record;
             m_batch.push_back(std::move(i));
         }
     }
+#ifdef PROJ_NC_BATCH_WINDOW
+    // a batch below the most records is held until it is 50 ms old, and an idle writer looks for work every 50 ms
+    static thread_local std::int64_t since = 0;
+    const std::int64_t at = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
     if (m_batch.empty())
+    {
+        since = 0;
+        return false;
+    }
+    since = 0 == since ? at : since;
+    if (records < most && at - since < 50'000'000)
     {
         return false;
     }
-    return urgent || records >= static_cast<std::size_t>(m_settings.batchEvents) ||
-        nowNs - m_batchStartNs >= m_settings.batchMs * 1'000'000LL;
+    since = 0;
+#endif
+    return !m_batch.empty();
+}
+
+void HistoryWork::waitForWork(std::int64_t ms)
+{
+#ifdef PROJ_NC_BATCH_WINDOW
+    std::this_thread::sleep_for(std::chrono::milliseconds(std::min<std::int64_t>(ms, 51)));
+#else
+    m_exchange.waitForItem(ms);
+#endif
 }
 
 bool HistoryWork::write(PgConn &conn, const std::string &, StateAdvance &advance, std::string &error)

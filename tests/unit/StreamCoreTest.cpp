@@ -743,6 +743,268 @@ TEST(stream_balance_stitch)
     CHECK_MSG(btc != cl.balances.end() && "2" == btc->second, "stale balance after snapshot: BTC");
 }
 
+// A hole that swallows a balance line together with an order event: the event is replayed with no resync, and the
+// balances are read again.
+TEST(stream_hole_reads_the_balances_again)
+{
+    st::StreamCoreSettings s = settings();
+    s.headProbeMs = 50;
+    Rig rig(s);
+    rig.start();
+    const std::int64_t user = 53;
+    rig.fake.create(54);
+    rig.fake.deposit(user, 0, 100 * SCALE);
+    rig.step(2);
+    const std::size_t c = rig.connect(user, ch::BALANCES);
+    rig.connect(user, ch::ORDERS); // another tab, without balances
+    rig.step(3);
+    const Client &cl = rig.clients[c];
+    const auto usd = [](const Client &k) { return k.balances.count("0") > 0 ? k.balances.at("0") : std::string("absent"); };
+    const auto lose = [&](std::int64_t amount) {
+        rig.fake.dropLive = rig.fake.dropBalances = true;
+        rig.fake.create(54);
+        rig.fake.deposit(user, 0, amount * SCALE);
+        rig.fake.dropLive = rig.fake.dropBalances = false;
+    };
+    CHECK("100" == usd(cl) && 1 == cl.balanceSnapshots);
+
+    // the next live event shows the hole
+    lose(1);
+    rig.fake.create(54);
+    rig.step(4);
+    CHECK_MSG("101" == usd(cl), "an amount lost in a filled gap stays wrong: USD " + usd(cl) + ", ledger 101");
+    CHECK(cl.resyncs.empty() && !rig.core.gapOpen() && 2 == cl.balanceSnapshots);
+
+    // nothing after the loss: the head probe shows it
+    lose(1);
+    rig.step(60);
+    CHECK_MSG("102" == usd(cl), "an amount lost at the tail stays wrong: USD " + usd(cl));
+
+    // a tab opened after the hole and before the new read is answered never gets the old amount; a line that arrives
+    // meanwhile reaches the open tab at once, and the answer (older than the line after it) does not undo a newer line
+    rig.autoAnswer = false;
+    lose(1);
+    rig.fake.create(54);
+    rig.step(1);
+    const std::size_t late = rig.connect(user, ch::BALANCES);
+    rig.step(2);
+    CHECK_MSG(0 == rig.clients[late].balanceSnapshots, "a new tab got the amount from before the hole: " +
+        usd(rig.clients[late]));
+    rig.fake.deposit(user, 0, 1 * SCALE); // 104, before the answer
+    rig.step(1);
+    CHECK_MSG("104" == usd(cl), "a line during the read did not reach the open tab: USD " + usd(cl));
+    CHECK(0 == rig.clients[late].balances.size());
+    rig.fake.answerAll();
+    rig.fake.deposit(user, 0, 1 * SCALE); // 105, after the answer
+    rig.step(1);
+    CHECK_MSG("105" == usd(cl) && "105" == usd(rig.clients[late]), "an older answer overwrote a newer line: USD " +
+        usd(cl) + " and " + usd(rig.clients[late]));
+
+    // a second loss while the gap is still open, after the first read was answered
+    lose(1);
+    rig.fake.create(54);
+    rig.step(1);
+    rig.fake.answerOnly(wire::tid::REQUEST_USER_BALANCES);
+    rig.step(1);
+    CHECK("106" == usd(cl) && rig.core.gapOpen());
+    lose(1);
+    rig.autoAnswer = true;
+    rig.step(6);
+    CHECK_MSG("107" == usd(cl) && !rig.core.gapOpen(), "an amount lost while a gap was open stays wrong: USD " + usd(cl));
+
+    // an overrun: the ring no longer holds the hole
+    rig.fake.ringCapacity = 1;
+    lose(1);
+    lose(1);
+    lose(1);
+    rig.fake.create(54);
+    rig.step(10);
+    CHECK_MSG("110" == usd(cl) && "110" == usd(rig.clients[late]), "an amount lost in an overrun stays wrong: USD " + usd(cl));
+
+    // nobody connected when it was lost: a reconnect inside the linger reads again
+    rig.disconnect(c);
+    rig.disconnect(late);
+    rig.step(2);
+    lose(1);
+    rig.fake.create(54);
+    rig.step(4);
+    const std::size_t back = rig.connect(user, ch::BALANCES);
+    rig.step(3);
+    CHECK_MSG("111" == usd(rig.clients[back]), "a reconnect got the amount from before the hole: " + usd(rig.clients[back]));
+}
+
+// A hole with many connected users: their reads wait in the stream's queue, at most the burst outstanding, one per user
+// however many holes follow while they wait.
+TEST(stream_hole_balance_reads_are_paced)
+{
+    st::StreamCoreSettings s = settings();
+    s.queryBurst = 10;
+    Rig rig(s);
+    rig.start();
+    rig.fake.create(1);
+    const int users = 300;
+    for (int i = 0; i < users; ++i)
+    {
+        rig.connect(1000 + i, ch::BALANCES);
+    }
+    rig.step(users);
+    const auto reads = [&] { return rig.fake.submittedByTemplate[wire::tid::REQUEST_USER_BALANCES]; };
+    CHECK(static_cast<std::uint64_t>(users) == reads());
+    rig.fake.maxOutstandingUserQueries = 0;
+    rig.autoAnswer = false;
+    for (int hole = 0; hole < 5; ++hole)
+    {
+        rig.fake.dropLive = true;
+        rig.fake.create(1);
+        rig.fake.dropLive = false;
+        rig.fake.create(1);
+        rig.step(1);
+    }
+    CHECK_MSG(10 == reads() - static_cast<std::uint64_t>(users), "balance reads outstanding after a hole: " +
+        std::to_string(reads() - static_cast<std::uint64_t>(users)));
+    rig.autoAnswer = true;
+    rig.step(users);
+    CHECK_MSG(rig.fake.maxOutstandingUserQueries <= 10, "balance reads burst after a hole: " +
+        std::to_string(rig.fake.maxOutstandingUserQueries));
+    CHECK_MSG(static_cast<std::uint64_t>(2 * users) == reads(), "one read per user: " + std::to_string(reads()));
+    for (const Client &k : rig.clients)
+    {
+        CHECK(2 == k.balanceSnapshots);
+    }
+}
+
+// Balances read before the first eventSeq was known: a hole between that answer and the first head probe's cannot show,
+// so they are read again once. A read answered after the first eventSeq is not: an ordinary start costs one read a user.
+TEST(stream_balances_before_the_first_seq_are_read_again)
+{
+    Rig rig;
+    const auto usd = [&](std::size_t c) {
+        const Client &k = rig.clients[c];
+        return k.balances.count("0") > 0 ? k.balances.at("0") : std::string("absent");
+    };
+    const auto reads = [&] { return rig.fake.submittedByTemplate[wire::tid::REQUEST_USER_BALANCES]; };
+    rig.fake.create(54);
+    rig.fake.deposit(53, 0, 100 * SCALE);
+    rig.fake.egress.clear();
+    rig.autoAnswer = false;
+    const std::size_t early = rig.connect(53, ch::BALANCES); // asked before the registration, so before the head probe
+    rig.step(1);
+    rig.core.onRegistered(1, 1, rig.now);
+    rig.step(1);
+    for (int i = 0; i < 20; ++i)
+    {
+        rig.connect(1000 + i, ch::BALANCES); // asked after the head probe
+    }
+    rig.step(1);
+    CHECK(rig.fake.pending.size() >= 2);
+    rig.fake.answerOne(); // the early read, ahead of the head probe
+    rig.fake.dropLive = rig.fake.dropBalances = true;
+    rig.fake.create(54);
+    rig.fake.deposit(53, 0, SCALE);
+    rig.fake.dropLive = rig.fake.dropBalances = false;
+    rig.step(1);
+    CHECK("100" == usd(early));
+    rig.fake.answerAll(); // the first head probe's answer names a head past the hole
+    rig.step(1);
+    rig.autoAnswer = true;
+    rig.step(10);
+    CHECK_MSG("101" == usd(early), "an amount lost before the first eventSeq stays wrong: USD " + usd(early) + ", ledger 101");
+    CHECK_MSG(22 == reads(), "21 users at the start, one of them read twice: " + std::to_string(reads()) + " reads");
+}
+
+// After a hole with many connected users: a connection opened now is answered before the reads again, also when it is of
+// a user whose own read again waits in that line.
+TEST(stream_new_connection_goes_before_the_reads_again)
+{
+    st::StreamCoreSettings s = settings();
+    s.queryBurst = 10;
+    Rig rig(s);
+    rig.start();
+    rig.fake.create(1);
+    const int users = 300;
+    for (int i = 0; i < users; ++i)
+    {
+        rig.connect(1000 + i, ch::BALANCES);
+    }
+    rig.step(users);
+    rig.autoAnswer = false;
+    rig.fake.dropLive = true;
+    rig.fake.create(1);
+    rig.fake.dropLive = false;
+    rig.fake.create(1);
+    rig.step(1);
+    std::vector<std::size_t> opened{ rig.connect(9999, ch::ORDERS | ch::BALANCES) };
+    for (int i = 0; i < 5; ++i)
+    {
+        opened.push_back(rig.connect(1000 + 60 * i, ch::BALANCES));
+    }
+    const auto waits = [&] {
+        for (const std::size_t c : opened)
+        {
+            if (0 == rig.clients[c].balanceSnapshots)
+            {
+                return true;
+            }
+        }
+        return 0 == rig.clients[opened[0]].snapshots;
+    };
+    int answered = 0;
+    while (waits() && answered < 1000)
+    {
+        rig.fake.answerOne();
+        answered++;
+        rig.step(1);
+    }
+    // the burst already asked, the replay page, 7 first reads and the share of the reads again
+    CHECK_MSG(answered <= 24, "a new connection waited behind the reads again: " + std::to_string(answered) + " answers");
+    rig.autoAnswer = true;
+    rig.step(users);
+    for (int i = 0; i < users; ++i)
+    {
+        CHECK(rig.clients[static_cast<std::size_t>(i)].balanceSnapshots >= 2);
+    }
+    CHECK(0 == rig.core.queuedWork());
+}
+
+// New connections that keep coming, more than the budget answers, do not hold the reads again back for good: one read
+// in four is theirs.
+TEST(stream_reads_again_finish_while_connections_keep_coming)
+{
+    st::StreamCoreSettings s = settings();
+    s.queryBurst = 5;
+    Rig rig(s);
+    rig.start();
+    rig.fake.create(1);
+    const int users = 40;
+    for (int i = 0; i < users; ++i)
+    {
+        rig.connect(1000 + i, ch::BALANCES);
+    }
+    rig.step(users);
+    rig.autoAnswer = false;
+    rig.fake.dropLive = true;
+    rig.fake.create(1);
+    rig.fake.dropLive = false;
+    rig.fake.create(1);
+    const auto done = [&] {
+        int n = 0;
+        for (int i = 0; i < users; ++i)
+        {
+            n += rig.clients[static_cast<std::size_t>(i)].balanceSnapshots >= 2 ? 1 : 0;
+        }
+        return n;
+    };
+    for (int i = 0; i < 4 * users + 20; ++i)
+    {
+        rig.connect(5000 + i, ch::ORDERS | ch::BALANCES);
+        rig.step(1);
+        rig.fake.answerOne();
+    }
+    rig.step(1);
+    CHECK_MSG(users == done(), "reads again starved by new connections: " + std::to_string(done()) + " of " +
+        std::to_string(users));
+}
+
 // The core's config changes under an open connection (a new asset): the connection stays, with no resync and no second
 // snapshot, and the next balance line carries the new asset's code.
 TEST(stream_config_change_keeps_connections)

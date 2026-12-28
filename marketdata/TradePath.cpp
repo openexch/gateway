@@ -174,7 +174,10 @@ bool TradeLedger::push(const PendingEntry &e)
         return false;
     }
     m_entries.push_back(e);
-    m_cv.notify_all();
+    if (1 == m_entries.size())
+    {
+        m_cv.notify_all(); // the writer waits for entries only while there are none
+    }
     return true;
 }
 
@@ -183,6 +186,7 @@ void TradeLedger::bind(std::int64_t epoch, std::int64_t firstSeq)
     std::lock_guard<std::mutex> lock(m_lock);
     m_bindEpoch = epoch;
     m_bindFirst = firstSeq;
+    m_cv.notify_all(); // entries of an empty history could not be committed before
 }
 
 WriterReport TradeLedger::collect()
@@ -272,10 +276,23 @@ void TradeLedger::committed(const CommitBatch &batch)
     tradesCommitted.fetch_add(batch.trades.size(), std::memory_order_relaxed);
 }
 
-void TradeLedger::waitForWork(std::size_t max, std::int64_t timeoutMs)
+bool TradeLedger::committable() const
+{
+    return m_state && !m_entries.empty() && (m_state->epoch ? *m_state->epoch : m_bindEpoch) > 0 &&
+        (m_state->firstSeq ? *m_state->firstSeq : m_bindFirst) > 0;
+}
+
+void TradeLedger::waitForWork(std::int64_t timeoutMs)
 {
     std::unique_lock<std::mutex> lock(m_lock);
-    m_cv.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&] { return m_woken || m_entries.size() >= max; });
+    m_cv.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this] { return m_woken || committable(); });
+    m_woken = false;
+}
+
+void TradeLedger::pause(std::int64_t ms)
+{
+    std::unique_lock<std::mutex> lock(m_lock);
+    m_cv.wait_for(lock, std::chrono::milliseconds(ms), [this] { return m_woken; });
     m_woken = false;
 }
 

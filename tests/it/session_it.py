@@ -232,6 +232,9 @@ class SessionProc:
 
 
 class Cluster:
+    HOSTS = ["localhost"] * 3
+    ENV = {}  # settings of a case, over the profile
+
     def __init__(self, args, work):
         self.args = args
         self.work = work
@@ -258,13 +261,17 @@ class Cluster:
     def driver_dir(self, i):
         return os.path.join(self.shm, f"aeron-core-{i}-driver")
 
+    def addresses(self, i):
+        """The hosts of the three members as member i lists them."""
+        return self.HOSTS
+
     def start_member(self, i, restart=False):
         base = self.args.port_base
         d = os.path.join(self.work, f"core{i}")
         os.makedirs(d, exist_ok=True)
-        env = dict(os.environ, CLUSTER_NODE=str(i), CLUSTER_ADDRESSES="localhost,localhost,localhost",
+        env = dict(os.environ, CLUSTER_NODE=str(i), CLUSTER_ADDRESSES=",".join(self.addresses(i)),
                    CLUSTER_PORT_BASE=str(base), CLUSTER_PORT_STRIDE="100", BASE_DIR=d, CORE_AUTH_KEYS=CORE_KEYS,
-                   AERON_DIR=self.driver_dir(i), CORE_NODE_PORT=str(node_port(base, i)), **CORE_PROFILE_ENV)
+                   AERON_DIR=self.driver_dir(i), CORE_NODE_PORT=str(node_port(base, i)), **{**CORE_PROFILE_ENV, **self.ENV})
         with open(os.path.join(self.work, f"core{i}.log"), "a" if restart else "w") as log:
             p = subprocess.Popen([NODE_JAVA] + JAVA_OPTS + ["-jar", self.args.core_jar],
                                  env=env, stdout=log, stderr=subprocess.STDOUT)

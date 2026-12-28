@@ -124,13 +124,11 @@ TEST(md_live_golden_frames)
             goldenLive("trades_batch_initial", c->frames[5].text);
             goldenLive("candle_history_1m", c->frames[6].text);
         }
-        // two live trades, one of them in a new minute: one flush after MD_TRADE_FLUSH_MS
+        // two live trades, one of them in a new minute: one flush
         rig.live(trade(105, 3, 1'500'200'000'000, 5'000'000, true, T0 + 100'000));
         rig.live(trade(106, 3, 1'500'300'000'000, 7'500'000, false, T0 + 125'000));
         const std::size_t before = c->frames.size();
-        rig.cycle(10);
-        CHECK(c->frames.size() == before); // the flush window has not passed
-        rig.cycle(10);
+        rig.cycle(20);
         const std::vector<FrameType> flush = { FrameType::TRADES_BATCH, FrameType::TICKER_STATS,
             FrameType::CANDLE_UPDATE, FrameType::CANDLE_UPDATE };
         CHECK_MSG(typesOf(c->frames, before) == flush, "flush order: " + names(typesOf(c->frames, before)));
@@ -228,6 +226,52 @@ TEST(md_live_history_down_at_start)
         rig.cycle(1);
         CHECK(sub->frames.size() == 3 + INITIAL.size());
     }
+}
+
+// ---------------------------------------------------------------- the flush times
+
+// The first trade after a quiet time goes out in the next duty cycle; the ones after it at most every MD_TRADE_FLUSH_MS.
+TEST(md_live_first_trade_at_once)
+{
+    LiveRig rig; // 20 ms
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
+    rig.start(seedTrades());
+    auto c = rig.open(1);
+    rig.core.subscribe(1, 3, rig.now);
+    const auto batches = [&c] {
+        const auto types = typesOf(c->frames);
+        return std::count(types.begin(), types.end(), FrameType::TRADES_BATCH);
+    };
+    std::int64_t id = 300;
+    const auto trade1 = [&] {
+        rig.live(trade(id, 3, 1'500'000'000'000, 1'000'000, true, T0 + 100'000 + id));
+        id++;
+    };
+    for (int round = 0; round < 2; ++round)
+    {
+        const auto before = batches();
+        trade1();
+        rig.cycle(0);
+        CHECK_MSG(before + 1 == batches(), "the first trade waited for the flush window");
+        trade1(); // 0 ms after that flush: held until 20 ms have passed
+        rig.cycle(1);
+        trade1();
+        rig.cycle(18);
+        CHECK_MSG(before + 1 == batches(), "two flushes within the window");
+        rig.cycle(1);
+        CHECK(before + 2 == batches());
+        rig.cycle(200); // quiet: nothing to send, and the next round's first trade goes at once again
+        CHECK(before + 2 == batches());
+    }
+    // a trade every millisecond for 200 ms: one flush per window
+    const auto before = batches();
+    for (int i = 0; i < 200; ++i)
+    {
+        trade1();
+        rig.cycle(1);
+    }
+    CHECK_MSG(10 == batches() - before, "flushes in 200 ms: " + std::to_string(batches() - before));
 }
 
 // ---------------------------------------------------------------- each trade once per connection

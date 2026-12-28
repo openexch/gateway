@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -26,6 +27,7 @@ public:
     std::atomic<bool> down{ false };
     std::atomic<int> calls{ 0 };
     std::atomic<int> tokenDelayMs{ 0 }; // a slow token lookup (a PG round trip under load)
+    std::function<void()> afterTokenRead; // runs between the read of a token and its answer (set before use)
 
     StoreStatus reserveUserId(int, const std::string &username, std::int64_t &userId) override
     {
@@ -112,6 +114,10 @@ public:
                     break;
                 }
             }
+        }
+        if (afterTokenRead)
+        {
+            afterTokenRead();
         }
         // the answer was read; it reaches the caller this much later (a round trip under load)
         if (tokenDelayMs > 0)

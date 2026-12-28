@@ -46,7 +46,20 @@
 //
 // Balances have no sequence: a line that arrives while the UserBalances read is in flight is older than its reply and is
 // discarded; a line after the reply is newer and applies. This relies on the core's per-session egress keeping ORIGIN and
-// BROADCAST frames in apply order (one queue per session; the balance race of the T1 suite tests it).
+// BROADCAST frames in apply order (one queue per session; the balance race of the T1 suite tests it). A connection that
+// already shows balances gets such a line all the same: it is newer than what it shows, and the snapshot is newer still.
+// Lost lines cannot be replayed. When order events were lost (the follower's onHole, every gap and overrun included)
+// the kept balances are void: each connected user's are read again and sent as a snapshot, through the same paced queues
+// as every other read, and a connection opened meanwhile waits for that read. The same goes, once, for balances read
+// before the first eventSeq was known: a loss before it could not show.
+// NOT covered: a balance line lost with no order event lost beside it (a deposit, a withdrawal, or a line whose event
+// did arrive). It leaves no sign: the amount stays wrong, on screen and in the cache, until the asset's next line or the
+// next read. Closing that needs a sequence on the balance lines of the core.
+//
+// The order of the reads. Snapshot pages and balance reads wait in two lines: the first reads of a connection (it shows
+// nothing yet), and reads again of what connections already show (after a hole, an overrun or a new registration). First
+// reads go first, but of every FIRST_READS_IN_A_ROW + 1 reads one is a read again while any waits, so both lines move
+// whatever arrives. A user in the second line whose new connection waits for the same read moves to the first.
 //
 // Resume. subscribe with resume.eventSeq N. An event can be more than one message (a fill: `order`, then `fill`, both
 // with its eventSeq), and the connection can end between them, so N says that a part of event N arrived, not all of it.
@@ -226,7 +239,7 @@ public:
     std::int64_t windowFirstSeq() const noexcept { return m_follower.windowFirstSeq(); }
     std::size_t windowSize() const noexcept { return m_follower.windowSize(); }
     std::size_t connectionCount() const noexcept { return m_conns.size(); }
-    std::size_t queuedWork() const noexcept { return m_work.size(); }
+    std::size_t queuedWork() const noexcept { return m_firstReads.size() + m_readsAgain.size(); }
     std::size_t outstandingQueries() const noexcept { return m_outstanding.size() + m_follower.outstandingQueries(); }
     const StreamStats &stats() const noexcept { return m_stats; }
     bool userCached(std::int64_t userId) const;
@@ -253,6 +266,7 @@ private:
         bool fillsActive = false;
         bool balancesActive = false;
         bool ordersPending = false;   // waits for an order snapshot
+        bool ordersAgain = false;     // it showed orders before the resync it now waits after
         bool fillsWithOrders = false; // fills start with the order snapshot (the folded fills first)
         bool balancesPending = false;
         bool resumePending = false;
@@ -283,6 +297,13 @@ private:
         READY,
     };
 
+    // The read of one kind a user has waiting for the scheduler.
+    struct Waiting
+    {
+        std::uint64_t workId = 0; // 0 = none waits (an entry of the lines with another id is void)
+        bool first = false;       // which line it is in
+    };
+
     struct User
     {
         std::int64_t id = 0;
@@ -291,9 +312,11 @@ private:
         Cache orders = Cache::NONE;
         std::map<std::int64_t, OrderRow> open; // READY: the open orders as of `asOfSeq`
         std::uint64_t stitchGen = 0;
+        Waiting pageRead;
         follow::SnapshotStitch stitch; // STITCHING: the pages read so far
         Bal bal = Bal::NONE;
         std::uint64_t balGen = 0;
+        Waiting balanceRead;
         std::map<std::int32_t, std::pair<std::int64_t, std::int64_t>> balances; // assetId -> available, locked
         std::optional<session::BalancesReply> heldReply; // GW_NC_BALANCE_REPLY_LAST only
     };
@@ -308,12 +331,14 @@ private:
         WorkKind kind = WorkKind::SNAPSHOT_PAGE;
         std::int64_t userId = 0;
         std::uint64_t gen = 0;
+        std::uint64_t id = 0; // unique per entry
     };
 
     // ---- events (the follower's listener)
     void onInOrder(const wire::OrderEvent &event) override; // routes it
     void onCaughtUp() override;                             // finishes the stitches that waited for the window
     void onOverrun(follow::GapReason reason) override;      // resyncs every connection, re-reads the order caches
+    void onHole() override;                                 // re-reads the balances
     void route(const wire::OrderEvent &event);
 
     // ---- users and caches
@@ -323,6 +348,7 @@ private:
     void onSnapshotPage(User &u, const session::SnapshotReply &reply);
     void finishStitch(User &u);
     void serveOrdersFromCache(User &u, Conn &c);
+    bool wantsBalances(const User &u); // one of its connections is subscribed to them
     void startBalances(User &u);
     void onBalancesReply(User &u, const session::BalancesReply &reply);
     void sendBalanceSnapshot(User &u, Conn &c);
@@ -341,7 +367,11 @@ private:
     int pump();
 
     // ---- queries
-    void queueWork(Work w, bool front = false);
+    // A connection of the user waits for this read and shows nothing of its kind yet.
+    bool firstRead(const User &u, WorkKind kind);
+    void queueRead(User &u, WorkKind kind, bool front = false);
+    // A read again that a new connection now waits for too goes to the line of the first reads.
+    void promoteRead(User &u, WorkKind kind);
     int schedule(std::int64_t nowNs);
     void retryLater(const Work &w);
 
@@ -384,7 +414,11 @@ private:
     std::vector<std::uint64_t> m_toRemove;
 
     // queries
-    std::deque<Work> m_work;
+    static constexpr int FIRST_READS_IN_A_ROW = 3; // while a read again waits
+    std::deque<Work> m_firstReads;
+    std::deque<Work> m_readsAgain;
+    int m_firstInARow = 0;
+    std::uint64_t m_workId = 0;
     std::unordered_map<std::uint64_t, Work> m_outstanding; // ticket -> what it asked (the follower keeps its own)
     std::uint64_t m_generation = 0; // stitch and balance generations: one counter, so a re-created user never reuses one
     std::int64_t m_outstandingUserWork = 0;                 // snapshot pages and balance reads outstanding

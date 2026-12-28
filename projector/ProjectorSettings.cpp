@@ -264,7 +264,6 @@ ParseResult<ProjectorSettings> parseProjectorSettings(const Environment &env, co
     s.leaseMs = r.positive(X + "LEASE_MS", s.leaseMs);
     s.leasePollMs = r.positive(X + "LEASE_POLL_MS", s.leasePollMs);
     s.batchEvents = r.positive(X + "BATCH_EVENTS", s.batchEvents);
-    s.batchMs = r.positive(X + "BATCH_MS", s.batchMs);
     s.queueEvents = r.positive(X + "QUEUE_EVENTS", s.queueEvents);
     s.headProbeMs = r.positive(X + "HEAD_PROBE_MS", s.headProbeMs);
     s.headFreshMs = r.positive(X + "HEAD_FRESH_MS", s.headFreshMs);

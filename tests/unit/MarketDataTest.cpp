@@ -518,7 +518,7 @@ TEST(md_settings_defaults)
     CHECK(s.egressStaleMs == 10'000 && s.bookStaleMs == 15'000 && s.historyStaleMs == 5000 && s.sendStallMs == 5000 &&
         s.sourceProbeMs == 10'000);
     CHECK(s.tradeFlushMs == 20 && s.tickersIntervalMs == 1000);
-    CHECK(s.pendingTrades == 65'536 && s.commitBatch == 512 && s.commitIntervalMs == 50);
+    CHECK(s.pendingTrades == 65'536 && s.commitBatch == 512);
     CHECK(s.recentTrades == 50 && s.candleHistory == 200 && s.candlesLimitMax == 500);
     CHECK(s.wsMaxConnections == 4096 && s.maxPendingHeaders == 256 && s.sourceMaxConnections == 64 &&
         s.sourceMaxPendingConnections == 8 &&

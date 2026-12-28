@@ -687,6 +687,56 @@ TEST(auth_established_demo_revalidation_is_fresh_and_fail_closed)
     pool.stop(2000);
 }
 
+// The age of a confirmation counts from when the store was asked: an answer that took 700 ms says what held 700 ms ago,
+// for a sign-in, for a recheck and for the cache behind both.
+TEST(auth_confirmation_counts_from_the_question)
+{
+    MemoryStore store;
+    WorkPool pool("t-pg", 1, 4);
+    std::atomic<std::int64_t> clock{ 1'000'000 };
+    std::atomic<std::int64_t> answerTakes{ 700 };
+    store.afterTokenRead = [&] { clock += answerTakes.load(); };
+    pool.start();
+    AuthenticatorSettings s;
+    s.modes = auth_mode::DEMO;
+    s.tokenCacheTtlMs = 5000;
+    s.tokenStaleMs = 30'000;
+    Authenticator a(s, AuthMaterial{}, &store, &pool, [&] { return clock.load(); });
+    const std::string token = newDemoToken();
+    const std::string hash(crypto::view(crypto::sha256(token)));
+    store.users[100001] = StoredUser{ 100001, "alice", "pbkdf2$x", hash };
+
+    AuthResult r = resolveNow(a, "Bearer " + token, std::nullopt);
+    CHECK_MSG(AuthOutcome::OK == r.outcome && 1'000'000 == r.principal.verifiedMs,
+        "a sign-in counts from the answer: " + std::to_string(r.principal.verifiedMs - 1'000'000) + " ms late");
+    clock = 1'004'999;
+    CHECK(AuthOutcome::OK == resolveNow(a, "Bearer " + token, std::nullopt).outcome && 1 == store.calls.load());
+    clock = 1'005'000; // the TTL counts from the question too
+    r = resolveNow(a, "Bearer " + token, std::nullopt);
+    CHECK_MSG(2 == store.calls.load() && 1'005'000 == r.principal.verifiedMs, "the cache counts from the answer");
+
+    clock = 1'010'000;
+    r = revalidateNow(a, r.principal);
+    CHECK_MSG(AuthOutcome::OK == r.outcome && 1'010'000 == r.principal.verifiedMs,
+        "a recheck counts from the answer: " + std::to_string(r.principal.verifiedMs - 1'010'000) + " ms late");
+    // logged out elsewhere, and the store away: served from the cache until the bound after the question, no longer
+    store.down = true;
+    clock = 1'040'000;
+    CHECK(AuthOutcome::OK == resolveNow(a, "Bearer " + token, std::nullopt).outcome);
+    clock = 1'040'001;
+    CHECK_MSG(AuthOutcome::UNAVAILABLE == resolveNow(a, "Bearer " + token, std::nullopt).outcome,
+        "the stale bound counts from the answer");
+
+    // login: the caller says when it asked the store to take the token; an older answer does not undo a newer one
+    const std::string login = newDemoToken();
+    const std::string loginHash(crypto::view(crypto::sha256(login)));
+    a.remember(loginHash, 5, "bob", 1'039'000);
+    a.remember(loginHash, 5, "bob", 1'038'000);
+    r = resolveNow(a, "Bearer " + login, std::nullopt);
+    CHECK(AuthOutcome::OK == r.outcome && 1'039'000 == r.principal.verifiedMs);
+    pool.stop(2000);
+}
+
 TEST(auth_demo_queue_full_is_busy)
 {
     MemoryStore store;
@@ -700,7 +750,7 @@ TEST(auth_demo_queue_full_is_busy)
     CHECK_MSG(AuthOutcome::BUSY == r.outcome, r.detail);
     // a remembered token is served from the cache without the store
     const std::string token = newDemoToken();
-    a.remember(std::string(crypto::view(crypto::sha256(token))), 5, "bob");
+    a.remember(std::string(crypto::view(crypto::sha256(token))), 5, "bob", a.nowMs());
     CHECK(AuthOutcome::OK == resolveNow(a, "Bearer " + token, std::nullopt).outcome);
     a.forget(std::string(crypto::view(crypto::sha256(token))));
     CHECK(AuthOutcome::BUSY == resolveNow(a, "Bearer " + token, std::nullopt).outcome);

@@ -54,8 +54,10 @@
 //
 // Cancel re-offer: an unkeyed cancel the session offered more than once (the session or leader changed while it was in
 // flight) that is answered UNKNOWN_ORDER or NOT_OPEN is 200 {orderId, status NOT_OPEN, duplicate true, reoffered
-// true}: the order is not open, and whether this request closed it is not known. A single-offer cancel keeps 404 and
-// 409. NOT_OWNER to a cancel or an amend is answered as UNKNOWN_ORDER (rest::clientReason).
+// true}: the order is not open, and whether this request closed it is not known. One that is answered with a refusal of
+// the moment (503: the exchange is paused or closed) is 504 OUTCOME_UNKNOWN: an earlier offer may have been applied
+// before the refusal began. A single-offer cancel keeps 404, 409 and 503. NOT_OWNER to a cancel or an amend is answered
+// as UNKNOWN_ORDER (rest::clientReason).
 //
 // A cancel is never refused because the exchange is full: when the core has no room to remember the key of a keyed one,
 // the gateway sends it once more without the key.
@@ -269,6 +271,18 @@ const char *gateName(wire::money::GateState::Value v)
     return wire::money::GateState::c_str(v);
 }
 
+
+// The core refused this cancel for what holds at the moment (503), not for the order: a second offer that meets such a
+// refusal says nothing about the first one. Any other refusal would have met the first offer too.
+bool refusedForNow(const wire::OrderReject &reject)
+{
+#ifdef GW_NC_REFUSED_AFTER_REOFFER
+    (void)reject; // test-only control: the refusal of the last offer told as the answer to all of them
+    return false;
+#else
+    return 503 == rest::mapOrderReject(reject.reason, wire::tid::CANCEL_ORDER).status;
+#endif
+}
 
 std::string idJson(std::int64_t v)
 {
@@ -1017,6 +1031,13 @@ void GatewayApi::sendCancel(const Ex &ex, const wire::CancelOrder &c)
                     ",\"status\":\"NOT_OPEN\",\"duplicate\":true,\"reoffered\":true}"));
                 return;
             }
+            if (!keyed && reoffered && nullptr != reject && refusedForNow(*reject))
+            {
+                session::Outcome unknown = o;
+                unknown.kind = session::OutcomeKind::OUTCOME_UNKNOWN;
+                finishCore(ex, route, OrderRoute::CANCEL, unknown, failure(unknown, Asked::UNKEYED_CANCEL));
+                return;
+            }
 #else
             (void)keyed; // test-only control: the re-offer rule off
 #endif
@@ -1190,6 +1211,11 @@ void GatewayApi::bulkCancel(const Ex &ex)
                             if (R::UNKNOWN_ORDER == why)
                             {
                                 settle(i, head + "\"NOT_FOUND\"" + tail, false);
+                                return;
+                            }
+                            if (reoffered && refusedForNow(*r))
+                            {
+                                settle(i, head + "\"OUTCOME_UNKNOWN\",\"code\":\"OUTCOME_UNKNOWN\"" + tail, false);
                                 return;
                             }
                             const rest::Mapping m = rest::mapOrderReject(r->reason, wire::tid::CANCEL_ORDER);

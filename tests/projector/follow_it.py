@@ -262,6 +262,11 @@ class Cluster:
                 return i
         return None
 
+    def rejoined(self, i):
+        """A restarted member is back when it follows AND is ready. The role alone says FOLLOWER while the member still
+        catches up; if the leader dies then and this member wins, the core keeps its start check open for an operator."""
+        return self.role(i) == "FOLLOWER" and http(self.node_port(i), "/ready")[0] == 200
+
     def replays_active(self, i):
         status, body = http(self.node_port(i), "/metrics")
         m = re.search(r"^core_archive_replays_active (-?\d+)", body or "", re.M)
@@ -598,7 +603,7 @@ def case_follow(args, cluster, pg, orders):
         check(ok and f.get("counts", {}).get("switches", 0) > switches and member_of(cluster, f.get("endpoint")) != m,
               f"switch {n}: another source, caught up ({took:.1f} s)", json.dumps(f))
         cluster.start(m)
-        check(wait_for(lambda: cluster.role(m) == "FOLLOWER", 90, 0.5), f"switch {n}: member {m} rejoined")
+        check(wait_for(lambda: cluster.rejoined(m), 90, 0.5), f"switch {n}: member {m} rejoined")
     # the leader killed: an election; history continues
     leader = cluster.leader()
     print(f"kill -9 the leader, member {leader}", flush=True)
@@ -608,7 +613,7 @@ def case_follow(args, cluster, pg, orders):
     ok, took, f = caught_up(pj, CATCHUP_BOUND_S + 30, at_least=want)
     check(acked and ok, f"after the leader's death: caught up ({took:.1f} s)", json.dumps(f))
     cluster.start(leader)
-    check(wait_for(lambda: cluster.role(leader) == "FOLLOWER", 90, 0.5), f"member {leader} rejoined")
+    check(wait_for(lambda: cluster.rejoined(leader), 90, 0.5), f"member {leader} rejoined")
     # the whole core restarted: the new leader started from its own disk, so it takes orders only after the matching
     # side has answered its start check and an operator has passed it
     answered, waits = args.matching.count("HEAD "), args.matching.count("OPERATOR ")
@@ -649,7 +654,7 @@ def case_successor(args, cluster, pg, orders):
         cluster.kill(m)
         time.sleep(2)
         cluster.start(m)
-        check(wait_for(lambda: cluster.role(m) == "FOLLOWER", 90, 0.5), f"round {n}: member {m} rejoined")
+        check(wait_for(lambda: cluster.rejoined(m), 90, 0.5), f"round {n}: member {m} rejoined")
         acked, want = created(pj, orders, 10)
         check(acked, f"round {n}: orders acked")
         ok, took, f = caught_up(pj, CATCHUP_BOUND_S + 30, at_least=want)
@@ -931,7 +936,7 @@ def met_old_recording(args, cluster, pg, orders, old, new):
     aeron_tool(args, "io.aeron.archive.ArchiveTool", os.path.join(args.work, f"core{m}", "archive"), "mark-invalid",
                str(before[-1][0]))
     cluster.start(m)
-    check(wait_for(lambda: cluster.role(m) == "FOLLOWER", 90, 0.5), f"member {m} is back from the snapshot")
+    check(wait_for(lambda: cluster.rejoined(m), 90, 0.5), f"member {m} is back from the snapshot")
     check(orders.create(3) == 3, f"genesis {new}: 3 more orders acked")
     names = []
 

@@ -79,7 +79,6 @@ public:
     {
         projector::HistoryWorkSettings w;
         w.batchEvents = s.batchEvents;
-        w.batchMs = s.batchMs;
         w.statementTimeoutMs = s.pgStatementTimeoutMs;
         return std::make_unique<projector::HistoryWork>(*parts.exchange, w, stats);
     }
@@ -98,6 +97,7 @@ public:
             m_stop = true;
         }
         m_wake.notify_all();
+        m_work->wake();
         m_poller.stop();
         if (!m_thread.joinable())
         {
@@ -519,7 +519,7 @@ private:
                     }
                 }
             }
-            else if (m_work && m_work->due(now))
+            else if (m_work->due(now))
             {
                 step = "batch";
                 bool beat = false;
@@ -543,8 +543,9 @@ private:
             }
             else
             {
-                const std::int64_t untilRenew = lastConfirmNs + renewNs - now;
-                waitMs(std::min<std::int64_t>(untilRenew, m_settings.batchMs * 1'000'000LL) / 1'000'000LL + 1);
+                // idle: the next record wakes this thread and is written at once; what arrives during that transaction
+                // is the next batch
+                m_work->waitForWork((lastConfirmNs + renewNs - now) / 1'000'000LL + 1);
                 continue;
             }
             const std::int64_t after = nowNs();

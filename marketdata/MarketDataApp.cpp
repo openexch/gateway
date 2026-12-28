@@ -63,11 +63,6 @@ std::int64_t wallClockUs()
         .count();
 }
 
-std::int64_t monoNs()
-{
-    return rt::Supervisor::monotonicNs();
-}
-
 TradeCoreSettings tradeCoreSettings(const MarketDataSettings &s)
 {
     TradeCoreSettings t;
@@ -103,7 +98,7 @@ public:
         m_client(m_transport, meClientSettings(s)),
         m_core(coreSettings(s), trades.served, stats, &wallClockUs),
         m_feed(m_client, m_core, stats, s.bookStaleMs),
-        m_tradeCore(tradeCoreSettings(s), &wallClockUs, &monoNs),
+        m_tradeCore(tradeCoreSettings(s), &wallClockUs),
         m_follow(context, s, trades,
             [&stats] { return stats.schemaRefused.load(std::memory_order_relaxed); }, &m_tradeCore)
     {
@@ -581,7 +576,6 @@ HistoryWriterSettings writerSettings(const MarketDataSettings &s)
     w.pg.statementTimeoutMs = s.pgStatementTimeoutMs;
     w.retryMs = s.pgRetryMs;
     w.commitBatch = s.commitBatch;
-    w.commitIntervalMs = s.commitIntervalMs;
     w.recentTrades = s.recentTrades;
     w.candleHistory = s.candleHistory;
     return w;

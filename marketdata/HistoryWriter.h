@@ -15,9 +15,9 @@
 #include "TradePath.h"
 
 // HistoryWriter - md-pg, the market history writer thread of oe-marketdata: the only code that writes the md_*
-// relations. It commits the pending list (TradeLedger) in journal order, at most MD_COMMIT_BATCH entries a transaction,
-// at least every MD_COMMIT_INTERVAL_MS while anything is pending (MarketHistory.h: one transaction per batch, the cursor
-// moved from the expected old value).
+// relations. It commits the pending list (TradeLedger) in journal order, at most MD_COMMIT_BATCH entries a transaction:
+// an idle writer commits an entry when it arrives, and what arrives while its transaction runs is the next batch
+// (MarketHistory.h: one transaction per batch, the cursor moved from the expected old value).
 //
 // The start (startCheck, on the main thread before any listener binds): one connect attempt. Reached: the legacy guard
 // (exit 78), the writer lock (held elsewhere: exit 75 with `market history writer lock is held`, before the public
@@ -44,7 +44,6 @@ struct HistoryWriterSettings
     HistoryOptions pg;
     std::int64_t retryMs = 1000;
     std::int64_t commitBatch = 512;
-    std::int64_t commitIntervalMs = 50;
     // the live path's start, read with md_state (MarketHistory.h readSeed)
     std::int64_t recentTrades = 50;
     std::int64_t candleHistory = 200;

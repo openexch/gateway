@@ -6,7 +6,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <deque>
 #include <mutex>
+#include <random>
 #include <unordered_map>
 #include <vector>
 
@@ -187,6 +189,72 @@ private:
     std::atomic<bool> m_gone{ false };
 };
 
+// The rechecks of demo tokens against the users store: one per token, whatever the number of its connections, and one
+// answer serves all of them. A token with an open connection has one next check, 0.7 to 0.9 of demoRevalidateMs after
+// its last confirmation (spread, so the tokens of one moment are not asked together, and early enough that a prompt
+// answer is here before the interval ends).
+//
+// Bounds. At most `demoChecksInFlight` checks are with the store (its worker pool) at once, so a new sign-in finds room
+// in that pool's queue and waits behind few checks. The rest wait here, first due first asked, each token at most once:
+// never more entries than tokens with a connection. When the store is slower than the checks come due, every token is
+// asked in turn and less often; a connection notices that only through the stale bound (WsConn::authorityCurrent).
+//
+// Every method may be called from any thread. An answer is taken on an I/O thread, never inside the store's.
+class TokenChecks
+{
+public:
+    struct Token
+    {
+        explicit Token(net::io_context &ioc) : timer(ioc) {}
+
+        // monoNs of the last confirmation (when the store was asked); read by the connections without the lock
+        std::atomic<std::int64_t> confirmedNs{ 0 };
+
+        // under m_mutex
+        enum class State
+        {
+            SCHEDULED, // the timer runs
+            DUE,       // in m_due
+            ASKED,     // with the store
+        };
+        State state = State::SCHEDULED;
+        std::string key;
+        Principal principal;
+        std::unordered_map<std::uint64_t, std::weak_ptr<WsConn>> conns;
+        net::steady_timer timer;
+    };
+    using TokenPtr = std::shared_ptr<Token>;
+
+    TokenChecks(net::io_context &ioc, Authenticator &auth, const WsServerSettings &settings, WsCounters &counters) :
+        m_ioc(ioc), m_auth(auth), m_settings(settings), m_counters(counters)
+    {
+    }
+
+    // A connection signed in with this demo principal (its verifiedMs: the store's last confirmation, maybe a cached
+    // one). It gets onRevoked() on its own executor when the store no longer knows the token.
+    TokenPtr attach(const Principal &principal, std::uint64_t connId, std::weak_ptr<WsConn> conn);
+    void detach(const TokenPtr &token, std::uint64_t connId);
+    void clear(); // before the io_context goes
+
+private:
+    void confirmed(Token &t, std::int64_t verifiedMs);
+    void schedule(const TokenPtr &t, std::int64_t inNs);
+    void due(const TokenPtr &t);
+    void ask();
+    void answered(const TokenPtr &t, const AuthResult &result);
+    std::int64_t spreadNs(double from, double to);
+
+    net::io_context &m_ioc;
+    Authenticator &m_auth;
+    const WsServerSettings &m_settings;
+    WsCounters &m_counters;
+    std::mutex m_mutex;
+    std::unordered_map<std::string, TokenPtr> m_tokens;
+    std::deque<TokenPtr> m_due;
+    std::int64_t m_asked = 0;
+    std::minstd_rand m_random{ std::random_device{}() };
+};
+
 }
 
 struct WsServer::Impl
@@ -196,10 +264,13 @@ struct WsServer::Impl
         lookupBuckets(settings.tokenLookupRate, settings.tokenLookupBurst),
         resumeBuckets(Rate{ settings.userResumesPerSecond, 1000, "" },
             std::max(settings.userResumeBurst, 4 * settings.userMaxConnections)),
+        checks(ioc, auth, settings, counters),
         acceptor(net::make_strand(ioc)),
         waker(static_cast<std::size_t>(settings.maxConnections) + 16)
     {
     }
+
+    ~Impl() { checks.clear(); }
 
     void accept();
 
@@ -314,14 +385,16 @@ struct WsServer::Impl
     SourceAddress sources;
     KeyedRateLimiter lookupBuckets;
     KeyedRateLimiter resumeBuckets; // by userId
-    net::io_context ioc;
-    tcp::acceptor acceptor;
-    Waker waker;
+    // used by a connection's destructor, so declared before the io_context, which destroys the last connections
     WsCounters counters;
-    std::atomic<std::uint64_t> nextConnId{ 1 };
     std::mutex quotaMutex;
     std::unordered_map<std::string, SourceQuota> sourceQuotas;
     std::unordered_map<std::int64_t, std::int64_t> userConnections;
+    TokenChecks checks;
+    net::io_context ioc;
+    tcp::acceptor acceptor;
+    Waker waker;
+    std::atomic<std::uint64_t> nextConnId{ 1 };
     std::uint16_t port = 0;
     std::vector<std::thread> threads;
     std::mutex mutex;
@@ -367,6 +440,7 @@ public:
 
     ~WsConn()
     {
+        detachToken();
         if (m_userReserved)
         {
             m_impl.releaseUser(m_userId);
@@ -386,6 +460,18 @@ public:
     void start()
     {
         net::dispatch(m_ws.get_executor(), [self = shared_from_this()] { self->readRequest(); });
+    }
+
+    // The store knows the demo token no more, or as another user's: closed now.
+    void onRevoked()
+    {
+        m_revoked = true;
+        if (!m_upgraded || m_finished || m_closing || m_closeAfterWrite)
+        {
+            return;
+        }
+        m_impl.counters.authFailed.fetch_add(1, std::memory_order_relaxed);
+        closeWith(1008, "AUTH_REVOKED");
     }
 
     void onKick()
@@ -681,6 +767,12 @@ private:
         m_lastActivityNs = monoNs();
         m_outlet = std::make_shared<WsOutlet>(m_impl.settings.handoverDepth, m_impl.waker);
         m_outlet->conn = weak_from_this();
+        if (m_revoked)
+        {
+            onRevoked(); // while the upgrade was on its way
+            armTimer();
+            return;
+        }
         if (m_userId > 0)
         {
             open();
@@ -706,7 +798,7 @@ private:
         m_principal = std::move(principal);
         if (PrincipalMode::DEMO == m_principal->mode)
         {
-            m_demoRevalidateAtNs = monoNs() + m_impl.settings.demoRevalidateMs * 1'000'000LL;
+            m_token = m_impl.checks.attach(*m_principal, m_id, weak_from_this());
         }
         m_userReserved = true;
         establishSource();
@@ -1100,41 +1192,13 @@ private:
 
     // ---------------------------------------------------------------- writes, in handover order
 
-    bool sameAuthority(const Principal &principal) const
+    void detachToken()
     {
-        return m_principal && principal.userId == m_principal->userId && principal.mode == m_principal->mode &&
-            (PrincipalMode::DEMO != principal.mode || principal.tokenHash == m_principal->tokenHash);
-    }
-
-    void beginDemoRevalidation()
-    {
-        if (m_revalidationPending || !m_principal || PrincipalMode::DEMO != m_principal->mode)
+        if (m_token)
         {
-            return;
+            m_impl.checks.detach(m_token, m_id);
+            m_token.reset();
         }
-        m_revalidationPending = true;
-        m_impl.auth.revalidateDemo(*m_principal, [self = shared_from_this()](AuthResult result) {
-            net::post(self->m_ws.get_executor(), [self, result = std::move(result)]() mutable {
-                self->m_revalidationPending = false;
-                if (self->m_finished || self->m_closing)
-                {
-                    return;
-                }
-                if (AuthOutcome::OK != result.outcome || !self->sameAuthority(result.principal))
-                {
-                    self->m_impl.counters.authFailed.fetch_add(1, std::memory_order_relaxed);
-                    const bool later = AuthOutcome::UNAVAILABLE == result.outcome || AuthOutcome::BUSY == result.outcome;
-                    self->closeWith(later ? 1013 : 1008, later ? "AUTH_UNAVAILABLE" : "AUTH_REVOKED");
-                    return;
-                }
-                self->m_principal = std::move(result.principal);
-                self->m_demoRevalidateAtNs = monoNs() + self->m_impl.settings.demoRevalidateMs * 1'000'000LL;
-                if (!self->m_writing)
-                {
-                    self->writeNext();
-                }
-            });
-        });
     }
 
     bool authorityCurrent(std::int64_t nowNs)
@@ -1151,17 +1215,19 @@ private:
                 return false;
             }
         }
-        else if (PrincipalMode::DEMO == m_principal->mode)
+        else if (m_token)
         {
-            if (m_revalidationPending)
+#ifndef GW_NC_NO_STALE_BOUND
+            if (nowNs - m_token->confirmedNs.load(std::memory_order_acquire) > m_impl.settings.tokenStaleMs * 1'000'000LL)
             {
+                // as REST: a token the store has not confirmed for GATEWAY_TOKEN_STALE_MS is not served
+                m_impl.counters.authFailed.fetch_add(1, std::memory_order_relaxed);
+                closeWith(1013, "AUTH_UNAVAILABLE");
                 return false;
             }
-            if (m_demoRevalidateAtNs >= 0 && nowNs >= m_demoRevalidateAtNs)
-            {
-                beginDemoRevalidation();
-                return false;
-            }
+#else
+            (void)nowNs;
+#endif
         }
         return true;
     }
@@ -1236,10 +1302,11 @@ private:
                     delay = std::chrono::duration_cast<net::steady_timer::duration>(std::chrono::duration<double>(left));
                 }
             }
-            else if (PrincipalMode::DEMO == m_principal->mode && !m_revalidationPending &&
-                m_demoRevalidateAtNs >= 0)
+            else if (m_token)
             {
-                const std::int64_t left = m_demoRevalidateAtNs - monoNs();
+                // the stale bound: one nanosecond past it, where authorityCurrent closes
+                const std::int64_t left = m_token->confirmedNs.load(std::memory_order_acquire) +
+                    m_impl.settings.tokenStaleMs * 1'000'000LL + 1 - monoNs();
                 if (left <= 0)
                 {
                     delay = net::steady_timer::duration::zero();
@@ -1369,6 +1436,7 @@ private:
         }
         m_finished = true;
         m_timer.cancel();
+        detachToken();
         if (m_outlet)
         {
             m_outlet->markGone();
@@ -1410,8 +1478,8 @@ private:
     bool m_opened = false;
     bool m_authPending = false;
     std::int64_t m_authDeadlineNs = -1;
-    std::int64_t m_demoRevalidateAtNs = -1;
-    bool m_revalidationPending = false;
+    TokenChecks::TokenPtr m_token; // demo: the token, shared with its other connections
+    bool m_revoked = false;
     bool m_writing = false;
     bool m_pinging = false;
     bool m_closing = false;
@@ -1425,6 +1493,167 @@ private:
     std::int64_t m_lastActivityNs = 0;
     std::int64_t m_lastPingNs = 0;
 };
+
+TokenChecks::TokenPtr TokenChecks::attach(const Principal &principal, std::uint64_t connId, std::weak_ptr<WsConn> conn)
+{
+    std::string key = principal.tokenHash + ":" + std::to_string(principal.userId);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    TokenPtr &slot = m_tokens[key];
+    const bool added = !slot;
+    if (added)
+    {
+        slot = std::make_shared<Token>(m_ioc);
+        slot->key = std::move(key);
+        slot->principal = principal;
+    }
+    const TokenPtr t = slot;
+    t->conns.emplace(connId, std::move(conn));
+    confirmed(*t, principal.verifiedMs);
+    if (added)
+    {
+        schedule(t, t->confirmedNs.load(std::memory_order_relaxed) + spreadNs(0.7, 0.9) - monoNs());
+    }
+    return t;
+}
+
+void TokenChecks::detach(const TokenPtr &t, std::uint64_t connId)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    t->conns.erase(connId);
+    if (!t->conns.empty())
+    {
+        return;
+    }
+    t->timer.cancel();
+    if (Token::State::DUE == t->state)
+    {
+        std::erase(m_due, t);
+        t->state = Token::State::SCHEDULED;
+    }
+    const auto it = m_tokens.find(t->key);
+    if (it != m_tokens.end() && it->second == t)
+    {
+        m_tokens.erase(it);
+    }
+}
+
+void TokenChecks::clear()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_due.clear();
+    m_tokens.clear();
+}
+
+// Under m_mutex. A cached confirmation can be older than the one held.
+void TokenChecks::confirmed(Token &t, std::int64_t verifiedMs)
+{
+    const std::int64_t atNs = monoNs() - std::max<std::int64_t>(0, m_auth.nowMs() - verifiedMs) * 1'000'000LL;
+    if (atNs > t.confirmedNs.load(std::memory_order_relaxed))
+    {
+        t.confirmedNs.store(atNs, std::memory_order_release);
+    }
+}
+
+// Under m_mutex.
+std::int64_t TokenChecks::spreadNs(double from, double to)
+{
+    return static_cast<std::int64_t>(static_cast<double>(m_settings.demoRevalidateMs) * 1e6 *
+        std::uniform_real_distribution<double>(from, to)(m_random));
+}
+
+// Under m_mutex.
+void TokenChecks::schedule(const TokenPtr &t, std::int64_t inNs)
+{
+    t->state = Token::State::SCHEDULED;
+    t->timer.expires_after(std::chrono::nanoseconds(std::max<std::int64_t>(0, inNs)));
+    t->timer.async_wait([this, weak = std::weak_ptr<Token>(t)](beast::error_code ec) {
+        const TokenPtr token = weak.lock();
+        if (!ec && token)
+        {
+            due(token);
+        }
+    });
+}
+
+void TokenChecks::due(const TokenPtr &t)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (t->conns.empty() || Token::State::SCHEDULED != t->state)
+        {
+            return;
+        }
+        t->state = Token::State::DUE;
+        m_due.push_back(t);
+    }
+    ask();
+}
+
+void TokenChecks::ask()
+{
+    for (;;)
+    {
+        TokenPtr t;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_due.empty() || m_asked >= m_settings.demoChecksInFlight)
+            {
+                return;
+            }
+            t = std::move(m_due.front());
+            m_due.pop_front();
+            t->state = Token::State::ASKED;
+            m_asked++;
+        }
+        m_auth.revalidateDemo(t->principal, [this, t](AuthResult result) {
+            net::post(m_ioc, [this, t, result = std::move(result)] { answered(t, result); });
+        });
+    }
+}
+
+void TokenChecks::answered(const TokenPtr &t, const AuthResult &result)
+{
+    std::unordered_map<std::uint64_t, std::weak_ptr<WsConn>> closing;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_asked--;
+        if (t->conns.empty())
+        {
+            // its last connection went meanwhile
+        }
+        else if (AuthOutcome::OK == result.outcome)
+        {
+            confirmed(*t, result.principal.verifiedMs);
+            schedule(t, t->confirmedNs.load(std::memory_order_relaxed) + spreadNs(0.7, 0.9) - monoNs());
+        }
+#ifndef GW_NC_CLOSE_ON_BUSY_RECHECK
+        else if (AuthOutcome::UNAVAILABLE == result.outcome || AuthOutcome::BUSY == result.outcome
+#ifdef GW_NC_REVOKED_ASKS_AGAIN
+            || AuthOutcome::UNAUTHORIZED == result.outcome
+#endif
+        )
+        {
+            // no answer about the token: asked again 0.1 to 0.3 of the interval from now, spread for the same reason;
+            // the last confirmation keeps counting
+            m_counters.authRechecksUnanswered.fetch_add(1, std::memory_order_relaxed);
+            schedule(t, spreadNs(0.1, 0.3));
+        }
+#endif
+        else
+        {
+            closing.swap(t->conns);
+            m_tokens.erase(t->key);
+        }
+    }
+    for (const auto &[id, weak] : closing)
+    {
+        if (const std::shared_ptr<WsConn> c = weak.lock())
+        {
+            net::post(c->executor(), [c] { c->onRevoked(); });
+        }
+    }
+    ask();
+}
 
 void Waker::run()
 {
@@ -1486,6 +1715,10 @@ void WsServer::Impl::accept()
         else
         {
             counters.connections.fetch_add(1, std::memory_order_relaxed);
+#ifndef GW_NC_NAGLE
+            beast::error_code noDelayEc; // a small frame behind another must not wait for the client's delayed ACK
+            socket.set_option(tcp::no_delay(true), noDelayEc);
+#endif
             if (settings.sendBufferBytes > 0)
             {
                 beast::error_code ignored;

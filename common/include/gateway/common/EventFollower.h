@@ -30,6 +30,14 @@
 // from W in pages of `replayPage` and buffers live events meanwhile (at most `gapBufferEvents`). A gap closes once a
 // reply has named the core's head and every event up to it was handed over: a gap that fills is only delay.
 //
+// Lost frames (onHole). Live frames and replies share one egress queue in apply order, so an eventSeq that appears
+// (a live event, or the head a reply names) with others missing below it proves that frames were lost before it. The
+// owner is told at each such discovery, also of a further loss while a gap is already open: the events come back by
+// replay, whatever else was lost with them (a balance line has no sequence) does not. It is told once more when the
+// first eventSeq becomes known: a loss before it could not show.
+// Not noticed: a loss with no order event in it. A balance line lost alone (a deposit or a withdrawal has no order
+// event, and a line can be lost while the event beside it arrives) skips no eventSeq, so nothing here can tell.
+//
 // Overrun. The core's ring starts above W + 1, the core is behind the cursor, or the buffer bound is reached: the
 // window is cleared, W moves to the newest event known, and the owner is told (onOverrun) before any buffered event
 // above the new W is handed over. The events in the hole are gone for this follower; what that means for its clients
@@ -101,6 +109,10 @@ public:
     // An overrun: the window is empty and the watermark moved past a hole. Called before any buffered event above the
     // new watermark is handed over (those follow through onInOrder).
     virtual void onOverrun(GapReason reason) = 0;
+    // Order events of the session were lost before this moment, or may have been (the first eventSeq known); the events
+    // are replayed. A query submitted from now on is answered with everything the lost frames carried. A loss without an
+    // order event in it makes no call.
+    virtual void onHole() {}
 };
 
 class EventFollower
@@ -161,6 +173,7 @@ private:
         PROBE,
     };
 
+    void sawSeq(std::int64_t eventSeq, bool live);
     void acceptInOrder(const wire::OrderEvent &event);
     void append(const wire::OrderEvent &event);
     void openGap(GapReason reason);
@@ -192,6 +205,7 @@ private:
     // the window
     std::deque<wire::OrderEvent> m_window;
     std::int64_t m_watermark = -1;          // W; -1 = not known yet (no head probe answered)
+    std::int64_t m_seenSeq = -1;            // the highest eventSeq seen live or named by a reply (onHole)
     std::int64_t m_evictedMaxPosition = -1;
     std::int64_t m_coreLastSeq = -1;        // the core's lastSeq in its latest OrderEventsEnd
     std::int64_t m_coreFirstAvailable = -1;

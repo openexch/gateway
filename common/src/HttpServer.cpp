@@ -281,6 +281,10 @@ void HttpServer::Impl::accept()
         else
         {
             server.m_connections.fetch_add(1, std::memory_order_relaxed);
+#ifndef GW_NC_NAGLE
+            beast::error_code noDelayEc; // a small answer behind another must not wait for the client's delayed ACK
+            socket.set_option(tcp::no_delay(true), noDelayEc);
+#endif
             std::make_shared<Session>(std::move(socket), *this, server.m_connections, server.m_requests)->start();
         }
         accept();

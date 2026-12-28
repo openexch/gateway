@@ -77,6 +77,9 @@ add_test(NAME sbe_schema_ids
         --constant "RECORD_SCHEMA_ID=com.openexchange.core.infrastructure.orderjournal.generated")
 add_test(NAME sbe_schema_ids.negative_controls
     COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/scripts/check-sbe-schema-ids.py" --self-test)
+# The judge of it.core_stall over planted answers: a refusal of an order the core had already made must be red.
+add_test(NAME it_core_stall_judge.negative_controls
+    COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/it/core_stall_it.py" --self-test)
 
 # Control for the codec parity row: the codec built with CreateOrder's price and quantity swapped (GW_NC_SWAPPED_FIELD,
 # test-only, never linked into a binary) must fail the golden case and name the template.
@@ -144,11 +147,13 @@ set(GW_SESSION_CONTROLS
     "GW_NC_NOT_CONNECTED_FATAL|session_offer_table|request failed during election"
     "GW_NC_NO_REOFFER|session_reoffers_after_a_new_leader|request [0-9]+ unanswered after election"
     "GW_NC_FRESH_KEY|session_ack_loss_same_key|second order for one Idempotency-Key"
+    "GW_NC_TRANSPORT_ERROR_IS_FINAL|session_transport_error_on_a_reoffer_is_unknown|applied create told as failed"
     "GW_NC_LATE_REPLY_BY_KEY|session_504_and_the_late_reply|reply delivered to the wrong request"
     "GW_NC_NO_QUERY_BUDGET|session_query_budget|query rate above the bound"
     "GW_NC_ADMINACK_ANY_VERSION|session_adminack_of_another_version_never_registers|registered on a v7 AdminAck"
     "GW_NC_NO_STORAGE_STARVATION|session_storage_starvation_exits_70|storage starvation retried forever"
-    "GW_NC_OFFER_PAST_DEADLINE|session_nothing_offered_in_its_deadline_cycle|offered in its deadline cycle")
+    "GW_NC_OFFER_PAST_DEADLINE|session_nothing_offered_in_its_deadline_cycle|offered in its deadline cycle"
+    "GW_NC_WALK_THE_TABLE|session_cycle_does_not_grow_with_the_requests_in_flight|a duty cycle walks the requests in flight")
 foreach(control IN LISTS GW_SESSION_CONTROLS)
     string(REPLACE "|" ";" parts "${control}")
     list(GET parts 0 define)
@@ -170,10 +175,12 @@ endforeach()
 #   GW_NC_QUERY_TOKEN        the principal resolver also reads ?token= from the URL
 #   GW_NC_HASH_ON_IO         PBKDF2 runs on the request's I/O strand instead of the hash pool
 #   GW_NC_NO_IDENTITY_CHECK  register writes the row without asking the core
+#   GW_NC_NAGLE              the listener's accepted sockets keep Nagle's algorithm (no TCP_NODELAY)
 set(GW_AUTH_CONTROLS
     "GW_NC_QUERY_TOKEN|unit/AuthTest.cpp|${PROJECT_SOURCE_DIR}/common/src/Authenticator.cpp|auth_token_never_read_from_url|token accepted from URL"
     "GW_NC_HASH_ON_IO|unit/GatewayApiTest.cpp|${PROJECT_SOURCE_DIR}/gateway/GatewayApi.cpp|api_unauthenticated_budget|order request delayed by login burst"
-    "GW_NC_NO_IDENTITY_CHECK|unit/GatewayApiTest.cpp|${PROJECT_SOURCE_DIR}/gateway/GatewayApi.cpp|api_identity_check|new user inherited an existing account")
+    "GW_NC_NO_IDENTITY_CHECK|unit/GatewayApiTest.cpp|${PROJECT_SOURCE_DIR}/gateway/GatewayApi.cpp|api_identity_check|new user inherited an existing account"
+    "GW_NC_NAGLE|unit/GatewayApiTest.cpp|${PROJECT_SOURCE_DIR}/common/src/HttpServer.cpp|http_accepted_socket_no_delay|an accepted HTTP socket waits for the client's ACK")
 foreach(control IN LISTS GW_AUTH_CONTROLS)
     string(REPLACE "|" ";" parts "${control}")
     list(GET parts 0 define)
@@ -186,6 +193,8 @@ foreach(control IN LISTS GW_AUTH_CONTROLS)
     set(extra_sources "")
     if(rule_source MATCHES "GatewayApi.cpp$")
         set(extra_sources "${PROJECT_SOURCE_DIR}/gateway/GatewayRoutes.cpp") # the rest of GatewayApi's members
+    elseif(rule_source MATCHES "HttpServer.cpp$")
+        set(extra_sources "${PROJECT_SOURCE_DIR}/gateway/GatewayApi.cpp" "${PROJECT_SOURCE_DIR}/gateway/GatewayRoutes.cpp")
     endif()
     add_executable(${target} unit/TestMain.cpp ${test_source} ${rule_source} ${extra_sources})
     target_include_directories(${target} PRIVATE unit "${PROJECT_SOURCE_DIR}/gateway")
@@ -225,6 +234,7 @@ endforeach()
 # (test-only defines, never in a binary) and runs the case that guards it; the case must fail with the named text.
 #   GW_NC_KEYFINAL_INVERTED       the status table answers keyFinal inverted for every reason
 #   GW_NC_NO_CANCEL_REOFFER_RULE  a re-offered unkeyed cancel is answered by its UNKNOWN_ORDER or NOT_OPEN reject
+#   GW_NC_REFUSED_AFTER_REOFFER   a re-offered unkeyed cancel is answered by the refusal of a paused or closed exchange
 #   GW_NC_FULL_REFUSES_CANCEL     a keyed cancel at a full exchange is answered by its reject
 #   GW_NC_NO_ASSET_CHECK          a deposit is sent with an assetId the core's asset list does not hold
 #   GW_NC_RANDOM_FUNDING_ID       register funding uses a fresh random requestId per attempt
@@ -232,6 +242,7 @@ endforeach()
 set(GW_REST_CONTROLS
     "GW_NC_KEYFINAL_INVERTED|unit/RestTest.cpp|rest_status_table|keyFinal wrong for [A-Z_]+"
     "GW_NC_NO_CANCEL_REOFFER_RULE|unit/RestRoutesTest.cpp|routes_cancel_reoffer_rule|successful cancel answered NOT_FOUND"
+    "GW_NC_REFUSED_AFTER_REOFFER|unit/RestRoutesTest.cpp|routes_cancel_refused_after_a_reoffer|applied cancel told as refused"
     "GW_NC_FULL_REFUSES_CANCEL|unit/RestRoutesTest.cpp|routes_full_exchange|a cancel met a full exchange"
     "GW_NC_NO_ASSET_CHECK|unit/RestRoutesTest.cpp|routes_treasury_unknown_asset|request unanswered: decode drop"
     "GW_NC_RANDOM_FUNDING_ID|unit/RestRoutesTest.cpp|routes_register_funding|registration funded twice"
@@ -292,12 +303,18 @@ set_tests_properties(stream PROPERTIES ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:gw_
 #   GW_NC_NO_TOTAL_BOUND        the outbound queues have no bound together
 #   GW_NC_REPLAY_OVER_A_HOLE    the window serves a resume it no longer covers, without a word
 #   GW_NC_SILENT_OVERRUN        events above the core's ring are lost without a resync
+#   GW_NC_HOLE_KEEPS_BALANCES   lost frames leave the kept balances in place
+#   GW_NC_CLOSE_ON_BUSY_RECHECK  a token recheck without an answer closes the connection
+#   GW_NC_NO_STALE_BOUND        a connection is served however old the last confirmation of its token is
+#   GW_NC_REVOKED_ASKS_AGAIN    a token the store no longer knows is asked for again instead of closed
+#   GW_NC_NAGLE                 an accepted socket keeps Nagle's algorithm (no TCP_NODELAY)
 set(GW_STREAM_CONTROLS
     "GW_NC_STITCH_INCLUSIVE|stream_stitch_across_pages|fill [0-9]+ delivered twice"
     "GW_NC_SINGLE_PAGE_ASOF|stream_stitch_across_pages|client state differs from oracle"
     "GW_NC_NO_REPLAY|stream_gap_is_replayed|client state differs from oracle"
     "GW_NC_NO_HEARTBEAT|stream_resume_from_heartbeat|quiet user forced to resync"
     "GW_NC_BALANCE_REPLY_LAST|stream_balance_stitch|stale balance after snapshot"
+    "GW_NC_HOLE_KEEPS_BALANCES|stream_hole_reads_the_balances_again|an amount lost in a filled gap stays wrong"
     "GW_NC_NO_RESNAPSHOT_PACING|stream_resnapshot_is_paced|snapshot query rate above the bound"
     "GW_NC_UNBOUNDED_QUEUE|stream_slow_client_bound|queue exceeded bound"
     "GW_NC_COALESCE_FILLS|stream_fills_never_coalesce|fill [0-9]+ missing"
@@ -310,7 +327,11 @@ set(GW_STREAM_CONTROLS
     "GW_NC_NO_TOTAL_BOUND|stream_queue_total_bound|all queues together exceeded their bound"
     "GW_NC_REPLAY_OVER_A_HOLE|stream_resume_overtaken_by_the_window|a replay the window has overtaken ends in a resync"
     "GW_NC_SILENT_OVERRUN|stream_burst_larger_than_the_ring|a resync names the hole"
-    "GW_NC_CLOSE_WAITS_FOR_READ|ws_server_close_frees_the_slot|a server close held its connection")
+    "GW_NC_CLOSE_WAITS_FOR_READ|ws_server_close_frees_the_slot|a server close held its connection"
+    "GW_NC_CLOSE_ON_BUSY_RECHECK|ws_demo_recheck_without_an_answer_keeps_the_connection|a busy token check closed a healthy connection"
+    "GW_NC_NO_STALE_BOUND|ws_demo_stale_bound_closes_the_connection|a token unconfirmed past the stale bound is still served"
+    "GW_NC_REVOKED_ASKS_AGAIN|ws_established_demo_closes_after_revocation|the established demo connection survived token revocation"
+    "GW_NC_NAGLE|ws_accepted_socket_no_delay|an accepted stream socket waits for the client's ACK")
 foreach(control IN LISTS GW_STREAM_CONTROLS)
     string(REPLACE "|" ";" parts "${control}")
     list(GET parts 0 define)
@@ -585,6 +606,7 @@ set(GW_PROJECTOR_PG_CONTROLS
     "PROJ_NC_BEAT_ALWAYS|ProjectionStore.cpp|beat_rule|beat without a fresh head"
     "PROJ_NC_BEAT_NO_EPOCH|ProjectionStore.cpp|beat_rule|beat across genesis ids"
     "PROJ_NC_REBUILD_KEEPS_BEAT|ProjectionStore.cpp|rebuild_reads|rebuilding history served as complete"
+    "PROJ_NC_BATCH_WINDOW|HistoryWork.cpp|write_on_arrival|a record waited for a batch window"
     "PROJ_NC_DROP_ONE|HistoryWork.cpp|projection_dense|journalSeq missing in projection: 2 [(]applied_seq [0-9]+[)]"
     "PROJ_NC_NO_PRUNED_SKIP|HistoryWork.cpp|prune_then_project|conflict at journalSeq 1 [(]stored none stored[)]"
     "PROJ_NC_PRUNED_ANY_MISSING|HistoryWork.cpp|prune_then_project|a missing row of a kept order was not a conflict"
@@ -613,7 +635,7 @@ foreach(entry IN LISTS GW_PROJECTOR_PG_CONTROLS)
     list(APPEND GW_PROJECTOR_PG_CONTROL_TESTS "${target}|${case}|${text}")
 endforeach()
 if(GW_PG_TESTS)
-    foreach(case apply_story fk_order_first_records crash_points overlap_compare dense_apply one_mapping_from_postgres
+    foreach(case apply_story fk_order_first_records crash_points write_on_arrival overlap_compare dense_apply one_mapping_from_postgres
             read_contract_compat reference_equivalence beat_rule rebuild_reads reader_role_prepared projection_dense
             projection_byte_equal prune_story schema_record prune_then_project prune_concurrent_writer)
         add_test(NAME pg.projector.${case} COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/pg/pg_it.py"
@@ -670,6 +692,7 @@ add_test(NAME marketdata.gw_md_tc_send_drops COMMAND gw_md_tc_send_drops md_ws_c
 #   MD_NC_NO_BOOK_VERSION        bookVersion left out of the book frames
 #   MD_NC_NUMBER_PRICE           prices and quantities written as JSON numbers
 #   MD_NC_RENAMED_UPDATE_TYPE    a change's updateType written under another name
+#   MD_NC_NAGLE                  an accepted socket keeps Nagle's algorithm (no TCP_NODELAY)
 # and of the trade path (the pure part; the PostgreSQL and process parts are registered below):
 #   MD_NC_WALLCLOCK_BUCKET       a candle bucket from the time the trade arrived, not from its journal timestamp
 #   MD_NC_QUOTE_64               the quote volume as a 64-bit product
@@ -734,7 +757,9 @@ set(GW_MD_CONTROLS
     "MD_NC_MARKETID_STRING|md_frame_shapes|marketId is not a JSON number"
     "MD_NC_NO_BOOK_VERSION|md_frame_shapes|book frame without bookVersion"
     "MD_NC_NUMBER_PRICE|md_frame_shapes|price is not a decimal string"
-    "MD_NC_RENAMED_UPDATE_TYPE|md_frame_shapes|simulator cannot decode BOOK_DELTA")
+    "MD_NC_RENAMED_UPDATE_TYPE|md_frame_shapes|simulator cannot decode BOOK_DELTA"
+    "MD_NC_FLUSH_WINDOW_FIRST|md_live_first_trade_at_once|the first trade waited for the flush window"
+    "MD_NC_NAGLE|md_ws_accepted_socket_no_delay|an accepted market data socket waits for the client's ACK")
 foreach(control IN LISTS GW_MD_CONTROLS)
     string(REPLACE "|" ";" parts "${control}")
     list(GET parts 0 define)
@@ -758,6 +783,7 @@ endforeach()
 # checks, the one-transaction commit with the writer killed, the batch splits, the writer
 # thread through two outages; and the controls (the source named is compiled into the test with the define):
 #   MD_NC_COMMIT_SPLIT     the cursor commits in a transaction of its own before the rows
+#   MD_NC_COMMIT_WINDOW    a short batch waits 50 ms for more before it is committed
 #   MD_NC_NO_WRITER_LOCK   the start takes no writer lock
 #   MD_NC_WALLCLOCK_BUCKET / MD_NC_QUOTE_64   as in the T0 controls, against the stored rows
 #   MD_NC_REST_FROM_MEMORY  GET /api/candles answers a failed read with 200
@@ -767,6 +793,7 @@ target_link_libraries(gw_md_pg_tests PRIVATE cluster_tools::runtime_embedded_dri
 target_compile_options(gw_md_pg_tests PRIVATE ${GW_WARNINGS})
 set(GW_MD_PG_CONTROLS
     "MD_NC_COMMIT_SPLIT|MarketHistory.cpp|md_history_exactly_once|missing trade [0-9]+"
+    "MD_NC_COMMIT_WINDOW|HistoryWriter.cpp|md_writer_commits_on_arrival|a trade waited for a commit window"
     "MD_NC_NO_WRITER_LOCK|MarketHistory.cpp|md_history_start|two market history writers"
     "MD_NC_WALLCLOCK_BUCKET|Candles.cpp|md_candles_batch_splits|candle bucket depends on arrival time"
     "MD_NC_QUOTE_64|Candles.cpp|md_candles_batch_splits|quote volume overflow"
@@ -788,7 +815,7 @@ foreach(entry IN LISTS GW_MD_PG_CONTROLS)
 endforeach()
 if(GW_PG_TESTS)
     foreach(case md_history_start md_history_exactly_once md_history_another_writer md_candles_batch_splits
-            md_writer_outage md_live_start_and_candles_route md_trades_prune)
+            md_writer_commits_on_arrival md_writer_outage md_live_start_and_candles_route md_trades_prune)
         add_test(NAME pg.marketdata.${case} COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/pg/pg_it.py"
             --binary "$<TARGET_FILE:gw_md_pg_tests>" --image "${GW_PG_TEST_IMAGE}" ${case})
         set_tests_properties(pg.marketdata.${case} PROPERTIES TIMEOUT 300 LABELS "pg;marketdata" RUN_SERIAL TRUE)
@@ -885,7 +912,7 @@ if(GW_TEST_BUILDS)
     # +201..205 and its node ports base+90..92. The defaults keep every block below this host's ephemeral range (Linux:
     # 32768 and up), where an outgoing connection or a socket of any process could hold a member's port; a block that
     # reaches it is named by a configure warning (both are settings: a host with other listeners moves them).
-    set(GW_IT_PORT_BASE "9800" CACHE STRING "first port of the T1 port blocks")
+    set(GW_IT_PORT_BASE "9200" CACHE STRING "first port of the T1 port blocks")
     set(GW_IT_PORT_SPAN "300" CACHE STRING "ports per T1 case (a three-member core needs 206)")
     foreach(_setting GW_IT_PORT_BASE GW_IT_PORT_SPAN)
         if(NOT "${${_setting}}" MATCHES "^[0-9]+$")
@@ -992,6 +1019,15 @@ if(GW_TEST_BUILDS)
                     --bin-dir "${PROJECT_BINARY_DIR}/bin" --core-jar "${GW_IT_CORE_JAR}" --probe-jar "${GW_IT_PROBE_JAR}"
                     --mode ${mode} --work "${CMAKE_CURRENT_BINARY_DIR}/it-work/engine.${mode}" --port-base ${_port})
             set_tests_properties(it.engine.${mode} PROPERTIES TIMEOUT 900 LABELS t1 RUN_SERIAL TRUE)
+        endforeach()
+        # orders through the real oe-gateway while the core commits nothing for longer than its session timeout
+        foreach(mode embedded external)
+            gw_it_port(_port it.core_stall.${mode})
+            add_test(NAME it.core_stall.${mode}
+                COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/it/core_stall_it.py"
+                    --bin-dir "${PROJECT_BINARY_DIR}/bin" --core-jar "${GW_IT_CORE_JAR}" --probe-jar "${GW_IT_PROBE_JAR}"
+                    --mode ${mode} --work "${CMAKE_CURRENT_BINARY_DIR}/it-work/core_stall.${mode}" --port-base ${_port})
+            set_tests_properties(it.core_stall.${mode} PROPERTIES TIMEOUT 600 LABELS t1 RUN_SERIAL TRUE)
         endforeach()
         # the auth routes through the real oe-gateway: the core cluster plus a throwaway PostgreSQL container
         if(GW_PG_TESTS)

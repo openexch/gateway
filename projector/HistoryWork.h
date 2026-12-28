@@ -32,8 +32,8 @@
 // greatest cutoff a delete ran with: every record of a deleted order is at or below that order's updated_at_us, the
 // core's log time never decreasing along the journal) and the order it names has no row. It counts as verified, not as equal, and
 // nothing of it is written; any other missing row is a payload conflict ("none stored").
-// A batch ends at HISTORY_PROJECTOR_BATCH_EVENTS records or HISTORY_PROJECTOR_BATCH_MS, whichever comes first; the
-// bookkeeping items (a replay started or ended, the epoch, a halt) end it at once.
+// A batch is what is queued when the writer is free, at most HISTORY_PROJECTOR_BATCH_EVENTS records: an idle writer
+// writes the next record at once, and what arrives while its transaction runs is the next batch.
 // An uncertain commit (the COMMIT's answer lost) is resolved by reading the cursor again (onWriter): equal to the cursor
 // before the batch, the batch is written again; equal to its last sequence, it committed; anything else, the state is
 // read again from the database and pj-duty starts over from it (a new generation).
@@ -85,7 +85,6 @@ struct WriterStats
 struct HistoryWorkSettings
 {
     std::int64_t batchEvents = 256;
-    std::int64_t batchMs = 50;
     std::int64_t statementTimeoutMs = 3000;
 };
 
@@ -100,6 +99,8 @@ public:
     void onWriter(const ProjectionState &state) override;
     void onStandby() override;
     bool due(std::int64_t nowNs) override;
+    void waitForWork(std::int64_t ms) override;
+    void wake() override { m_exchange.wake(); }
     bool write(PgConn &conn, const std::string &token, StateAdvance &advance, std::string &error) override;
     void committed(const StateAdvance &advance) override;
 
@@ -130,7 +131,6 @@ private:
     bool m_needLoad = false; // the next transaction loads the memo, clears old replay rows and starts a generation
     ProjectionState m_state; // as committed
     std::vector<Item> m_batch;
-    std::int64_t m_batchStartNs = 0;
     std::int64_t m_batchLastSeq = 0; // the last APPLY of m_batch (0: none)
     std::vector<MemoRow> m_loadMemo;
     Outcome m_outcome; // of the transaction being written

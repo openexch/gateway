@@ -217,7 +217,7 @@ struct LiveRig
 {
     explicit LiveRig(std::vector<int> expected = { 1, 2, 3 }, std::size_t recent = 3, std::size_t history = 4) :
         served(expected), core(BookCoreSettings{ expected, MarketDataReadyBounds{ 10'000, 15'000 } }, served, stats, [this] { return wallUs; }),
-        trades(TradeCoreSettings{ expected, recent, history, 20, 1000 }, [this] { return wallUs; }, [this] { return now; }),
+        trades(TradeCoreSettings{ expected, recent, history, 20, 1000 }, [this] { return wallUs; }),
         recentTrades(recent), me(core, stats, now)
     {
         core.attachTrades(&trades);

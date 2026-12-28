@@ -212,7 +212,7 @@ struct Rig
 {
     explicit Rig(std::string databaseUrl, std::int64_t batchEvents = 100'000) :
         url(std::move(databaseUrl)), ex(1'000'000), lease(LEASE_MS),
-        work(ex, HistoryWorkSettings{ batchEvents, 0, T }, stats)
+        work(ex, HistoryWorkSettings{ batchEvents, T }, stats)
     {
     }
 
@@ -695,6 +695,73 @@ TEST(crash_points)
             run(name, round);
         }
     }
+}
+
+// The pj-pg loop over a trickle (a record every 20 ms): each is committed as soon as the writer is free, not after a
+// window; and a burst that arrives while a transaction runs goes into the next ones, not one transaction a record.
+TEST(write_on_arrival)
+{
+    const std::string url = gwtest::freshDatabase("pj_arrival");
+    Rig rig(url, 256);
+    CHECK(rig.start());
+    rig.epoch(EPOCH);
+    CHECK(Hold::HELD == rig.commit() || Hold::HELD == (sleepMs(60), rig.commit()));
+    const std::int64_t trickle = 100;
+    const std::int64_t burst = 2000;
+    const std::vector<JournalRecord> all = stream(trickle + burst);
+    std::atomic<bool> stop{ false };
+    std::atomic<bool> failed{ false };
+    std::thread writer([&] {
+        while (!stop && !failed)
+        {
+            if (Hold::HELD != rig.commit())
+            {
+                failed = true;
+            }
+            rig.work.waitForWork(1000);
+        }
+    });
+    const auto ms = [] {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+    std::int64_t applied = 0;
+    const auto until = [&](std::int64_t seq) {
+        const double deadline = ms() + 20'000;
+        while (applied < seq && !failed && ms() < deadline)
+        {
+            applied = std::max(applied, rig.ex.collect().appliedSeq);
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+        return applied >= seq;
+    };
+    std::vector<double> took;
+    for (std::int64_t q = 1; q <= trickle; ++q)
+    {
+        const double at = ms();
+        rig.push(Item::Kind::APPLY, all[static_cast<std::size_t>(q - 1)]);
+        CHECK(until(q));
+        took.push_back(ms() - at);
+        sleepMs(20);
+    }
+    const int before = rig.batches;
+    for (std::int64_t q = trickle + 1; q <= trickle + burst; ++q)
+    {
+        rig.push(Item::Kind::APPLY, all[static_cast<std::size_t>(q - 1)]);
+    }
+    CHECK(until(trickle + burst));
+    stop = true;
+    rig.work.wake();
+    writer.join();
+    CHECK_MSG(!failed, "a commit failed: " + rig.lastError);
+    std::sort(took.begin(), took.end());
+    std::printf("record to committed, one record every 20 ms: median %.2f ms, p90 %.2f ms, max %.2f ms; burst of %lld in %d "
+        "transactions\n", took[took.size() / 2], took[took.size() * 9 / 10], took.back(), static_cast<long long>(burst),
+        rig.batches - before);
+    CHECK_MSG(took[took.size() / 2] < 40, "a record waited for a batch window: median " +
+        std::to_string(took[took.size() / 2]) + " ms");
+    CHECK_MSG(rig.batches - before <= 40, "a burst was not batched: " + std::to_string(rig.batches - before));
+    rig.release();
+    checkDense(url, trickle + burst, "written on arrival");
 }
 
 TEST(overlap_compare)

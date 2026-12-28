@@ -136,15 +136,9 @@ void StreamCore::onRegistered(std::uint64_t sessionEpoch, std::int64_t leadershi
             u.orders = Cache::NONE;
             u.open.clear();
         }
-        bool wantsBalances = false;
-        for (const std::uint64_t cid : u.conns)
-        {
-            const Conn *c = conn(cid);
-            wantsBalances = wantsBalances || (nullptr != c && 0 != (c->subscribed & channel::BALANCES));
-        }
         u.bal = Bal::NONE;
         u.balances.clear();
-        if (wantsBalances)
+        if (wantsBalances(u))
         {
             startBalances(u); // the lines of the outage are gone: the user's balances are read again and sent as a snapshot
         }
@@ -170,15 +164,18 @@ void StreamCore::onLiveBalance(const wire::BalanceUpdate &line, std::int64_t)
     User &u = it->second;
     if (Bal::LOADING == u.bal)
     {
-        // older than the UserBalances reply still to come (one egress queue per session, apply order): discarded
+        // older than the UserBalances reply still to come (one egress queue per session, apply order): not kept; it
+        // still goes to the connections that show an older amount
         m_stats.staleBalanceLines.fetch_add(1, std::memory_order_relaxed);
-        return;
     }
-    if (Bal::READY != u.bal)
+    else if (Bal::READY == u.bal)
+    {
+        u.balances[line.assetId] = { line.available, line.locked };
+    }
+    else
     {
         return;
     }
-    u.balances[line.assetId] = { line.available, line.locked };
     Text frame;
     for (const std::uint64_t cid : u.conns)
     {
@@ -300,7 +297,18 @@ bool StreamCore::onOutcome(const session::Outcome &o, std::int64_t nowNs)
 
 void StreamCore::retryLater(const Work &w)
 {
-    queueWork(w); // the same page (or read) again; a stale one is skipped by the scheduler
+    const auto it = m_users.find(w.userId);
+    if (it == m_users.end())
+    {
+        return;
+    }
+    User &u = it->second;
+    const bool wanted = WorkKind::SNAPSHOT_PAGE == w.kind ? Cache::STITCHING == u.orders && u.stitchGen == w.gen
+                                                          : Bal::LOADING == u.bal && u.balGen == w.gen;
+    if (wanted)
+    {
+        queueRead(u, w.kind); // the same page (or read) again
+    }
 }
 
 // ================================================================ events (the follower's listener)
@@ -374,6 +382,27 @@ void StreamCore::onCaughtUp()
     }
 }
 
+// Order events were lost (or may have been, before the first eventSeq known). Balance lines may be among the lost frames,
+// and nothing replays them. A balance line lost alone never gets here: see StreamCore.h.
+void StreamCore::onHole()
+{
+#ifndef GW_NC_HOLE_KEEPS_BALANCES
+    for (auto &[id, u] : m_users)
+    {
+        if (Bal::READY != u.bal)
+        {
+            continue; // a read under way is answered after the loss: its reply holds what the lost lines said
+        }
+        u.bal = Bal::NONE;
+        u.balances.clear();
+        if (wantsBalances(u))
+        {
+            startBalances(u);
+        }
+    }
+#endif
+}
+
 // The follower cleared its window and moved the watermark past a hole; the buffered events above it follow (routed).
 void StreamCore::onOverrun(follow::GapReason gapReason)
 {
@@ -381,7 +410,7 @@ void StreamCore::onOverrun(follow::GapReason gapReason)
     return; // test-only control: a hole nobody is told about
 #endif
     const ResyncReason reason = resyncOf(gapReason);
-    // every order cache and stitch is void; balances are not sequenced and stay
+    // every order cache and stitch is void; the balances were read again when the hole was seen (onHole)
     for (auto &[id, u] : m_users)
     {
         u.orders = Cache::NONE;
@@ -410,6 +439,7 @@ void StreamCore::onOverrun(follow::GapReason gapReason)
         c->resumePending = false;
         if (0 != (c->subscribed & channel::ORDERS))
         {
+            c->ordersAgain = c->ordersAgain || c->ordersActive;
             c->ordersActive = false;
             c->ordersPending = true;
             if (0 != (c->subscribed & channel::FILLS))
@@ -453,7 +483,7 @@ void StreamCore::startStitch(User &u)
     u.stitchGen = ++m_generation;
     u.stitch.reset();
     u.open.clear();
-    queueWork(Work{ WorkKind::SNAPSHOT_PAGE, u.id, u.stitchGen });
+    queueRead(u, WorkKind::SNAPSHOT_PAGE);
 }
 
 void StreamCore::onSnapshotPage(User &u, const session::SnapshotReply &r)
@@ -466,7 +496,7 @@ void StreamCore::onSnapshotPage(User &u, const session::SnapshotReply &r)
     }
     if (!last)
     {
-        queueWork(Work{ WorkKind::SNAPSHOT_PAGE, u.id, u.stitchGen }, true); // the user's next page before other users
+        queueRead(u, WorkKind::SNAPSHOT_PAGE, true); // the user's next page before other users
         return;
     }
     finishStitch(u);
@@ -580,12 +610,25 @@ void StreamCore::serveOrdersFromCache(User &u, Conn &c)
     }
 }
 
+bool StreamCore::wantsBalances(const User &u)
+{
+    for (const std::uint64_t cid : u.conns)
+    {
+        const Conn *c = conn(cid);
+        if (nullptr != c && 0 != (c->subscribed & channel::BALANCES))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 void StreamCore::startBalances(User &u)
 {
     u.bal = Bal::LOADING;
     u.balGen = ++m_generation;
     u.heldReply.reset();
-    queueWork(Work{ WorkKind::BALANCES, u.id, u.balGen });
+    queueRead(u, WorkKind::BALANCES);
 }
 
 void StreamCore::onBalancesReply(User &u, const session::BalancesReply &r)
@@ -818,6 +861,7 @@ void StreamCore::unsubscribe(std::uint64_t connId, unsigned channels)
     {
         c->ordersActive = false;
         c->ordersPending = false;
+        c->ordersAgain = false;
         if (c->fillsWithOrders)
         {
             c->fillsWithOrders = false;
@@ -879,6 +923,10 @@ void StreamCore::ensureSnapshots(Conn &c, User &u)
         {
             startStitch(u);
         }
+        else
+        {
+            promoteRead(u, WorkKind::SNAPSHOT_PAGE);
+        }
     }
     if (c.balancesPending && !c.closing)
     {
@@ -890,6 +938,10 @@ void StreamCore::ensureSnapshots(Conn &c, User &u)
         else if (Bal::NONE == u.bal)
         {
             startBalances(u);
+        }
+        else
+        {
+            promoteRead(u, WorkKind::BALANCES);
         }
     }
 }
@@ -1246,23 +1298,54 @@ int StreamCore::pump()
 
 // ================================================================ queries
 
-void StreamCore::queueWork(Work w, bool front)
+bool StreamCore::firstRead(const User &u, WorkKind kind)
 {
+    for (const std::uint64_t cid : u.conns)
+    {
+        const Conn *c = conn(cid);
+        if (nullptr != c && !c->closing &&
+            (WorkKind::SNAPSHOT_PAGE == kind ? c->ordersPending && !c->ordersAgain : c->balancesPending))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void StreamCore::queueRead(User &u, WorkKind kind, bool front)
+{
+    const bool page = WorkKind::SNAPSHOT_PAGE == kind;
+    Waiting &waiting = page ? u.pageRead : u.balanceRead;
+    waiting.workId = ++m_workId; // an entry queued before is void
+    waiting.first = firstRead(u, kind);
+    std::deque<Work> &line = waiting.first ? m_firstReads : m_readsAgain;
+    const Work w{ kind, u.id, page ? u.stitchGen : u.balGen, waiting.workId };
     if (front)
     {
-        m_work.push_front(w);
+        line.push_front(w);
     }
     else
     {
-        m_work.push_back(w);
+        line.push_back(w);
+    }
+}
+
+void StreamCore::promoteRead(User &u, WorkKind kind)
+{
+    const Waiting &waiting = WorkKind::SNAPSHOT_PAGE == kind ? u.pageRead : u.balanceRead;
+    if (0 != waiting.workId && !waiting.first && firstRead(u, kind))
+    {
+        queueRead(u, kind);
     }
 }
 
 int StreamCore::schedule(std::int64_t)
 {
     int work = 0;
-    std::vector<Work> held; // snapshot pages before the watermark is known (their span could not be checked)
-    while (!m_work.empty())
+    // snapshot pages before the watermark is known (their span could not be checked), by line
+    std::vector<Work> heldFirst;
+    std::vector<Work> heldAgain;
+    while (!m_firstReads.empty() || !m_readsAgain.empty())
     {
 #ifndef GW_NC_NO_RESNAPSHOT_PACING
         if (m_outstandingUserWork >= m_settings.queryBurst)
@@ -1270,11 +1353,13 @@ int StreamCore::schedule(std::int64_t)
             break; // the rest wait here, in order, not in the session (whose deadline would expire them)
         }
 #endif
-        const Work w = m_work.front();
-        m_work.pop_front();
+        const bool first = m_readsAgain.empty() || (!m_firstReads.empty() && m_firstInARow < FIRST_READS_IN_A_ROW);
+        std::deque<Work> &line = first ? m_firstReads : m_readsAgain;
+        const Work w = line.front();
+        line.pop_front();
         if (WorkKind::SNAPSHOT_PAGE == w.kind && m_follower.watermark() < 0)
         {
-            held.push_back(w);
+            (first ? heldFirst : heldAgain).push_back(w);
             continue;
         }
         const auto it = m_users.find(w.userId);
@@ -1283,6 +1368,11 @@ int StreamCore::schedule(std::int64_t)
             continue;
         }
         User &u = it->second;
+        Waiting &waiting = WorkKind::SNAPSHOT_PAGE == w.kind ? u.pageRead : u.balanceRead;
+        if (waiting.workId != w.id)
+        {
+            continue; // queued again since
+        }
         session::Command command;
         if (WorkKind::SNAPSHOT_PAGE == w.kind)
         {
@@ -1308,19 +1398,20 @@ int StreamCore::schedule(std::int64_t)
         const session::SubmitResult r = m_queries.submit(std::move(command));
         if (!r.accepted)
         {
-            m_work.push_front(w); // the session's table is full: next cycle
+            line.push_front(w); // the session's table is full: next cycle
             break;
         }
+        waiting.workId = 0;
+        m_firstInARow = first && !m_readsAgain.empty() ? m_firstInARow + 1 : 0;
         (WorkKind::SNAPSHOT_PAGE == w.kind ? m_stats.snapshotQueries : m_stats.balanceQueries)
             .fetch_add(1, std::memory_order_relaxed);
         m_outstanding.emplace(r.ticket, w);
         m_outstandingUserWork++;
         work++;
     }
-    for (auto it = held.rbegin(); it != held.rend(); ++it)
-    {
-        m_work.push_front(*it); // back at the front, in their order
-    }
+    // back at the front, in their order
+    m_firstReads.insert(m_firstReads.begin(), heldFirst.begin(), heldFirst.end());
+    m_readsAgain.insert(m_readsAgain.begin(), heldAgain.begin(), heldAgain.end());
     return work;
 }
 

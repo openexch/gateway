@@ -212,8 +212,10 @@ public:
     // The next batch, at most `max` entries; empty `trades` and `entries` 0 when nothing is pending. Needs the state.
     bool nextBatch(std::size_t max, CommitBatch &out) const;
     void committed(const CommitBatch &batch);
-    // Waits until `max` entries are pending, the stop flag is set or `timeoutMs` passed.
-    void waitForWork(std::size_t max, std::int64_t timeoutMs);
+    // Waits until nextBatch has something, wake is called or `timeoutMs` passed.
+    void waitForWork(std::int64_t timeoutMs);
+    // Waits `ms` whatever is pending (the retry after a failure); wake ends it.
+    void pause(std::int64_t ms);
     void wake();
 
     // ---- both (and the admin thread)
@@ -241,6 +243,8 @@ public:
     std::optional<std::string> conflict() const;
 
 private:
+    bool committable() const; // m_lock held: nextBatch would return true
+
     mutable std::mutex m_lock;
     std::condition_variable m_cv;
     std::size_t m_capacity;

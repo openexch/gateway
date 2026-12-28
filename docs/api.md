@@ -114,7 +114,7 @@ Every 429 and every 503 from `oe-gateway` carries `Retry-After` in whole seconds
 | 503 | `HISTORY_UNAVAILABLE` | The history projection cannot answer, or an order is not projected yet. |
 | 503 | `HISTORY_BUSY` | Too many history reads at once (balance movements included). |
 | 503 | `MOVEMENTS_UNAVAILABLE` | Balance movements are not served: this gateway does not read the money database, or that database cannot answer now. |
-| 504 | `OUTCOME_UNKNOWN` | The command was offered to the core and no answer came before `GATEWAY_REQUEST_TIMEOUT_MS` (5000). It may have been applied. |
+| 504 | `OUTCOME_UNKNOWN` | The command was offered to the core and no answer came before `GATEWAY_REQUEST_TIMEOUT_MS` (5000), or it was offered again after a session loss and only the last offer is known to have failed. It may have been applied. |
 
 ## 2. Authentication
 
@@ -145,8 +145,12 @@ Rules:
   Login rotates the token, logout clears it. A looked-up token is cached for `GATEWAY_TOKEN_CACHE_TTL_MS` (5000, never
   above `GATEWAY_TOKEN_STALE_MS`: refused at start); a logout through another gateway instance takes effect here when
   that cache entry expires. When the users store cannot answer, a token that was valid keeps being served for up to `GATEWAY_TOKEN_STALE_MS` (30000, at most 60000) after
-  its last confirmation, then the answer is 503 `AUTH_UNAVAILABLE`, never 401. A token logged out on another
+  its last confirmation (counted from when the store was asked, not from when it answered), then the answer is 503 `AUTH_UNAVAILABLE`, never 401. A token logged out on another
   instance therefore stops working here within that time, also while the store cannot answer.
+  An open stream connection (section 5) follows the same bounds: its token is checked again within every
+  `GATEWAY_TOKEN_CACHE_TTL_MS` while frames go on (one check per token for all its connections), a token the store answers is logged out or rotated closes them at once
+  (1008 `AUTH_REVOKED`), and a store that does not answer is asked again until the last confirmation is
+  `GATEWAY_TOKEN_STALE_MS` old (1013 `AUTH_UNAVAILABLE`).
 - A bearer token the gateway has not cached costs a users-store lookup and takes a token of a per-source budget,
   `GATEWAY_TOKEN_LOOKUP_RATE` (60/min) with `GATEWAY_TOKEN_LOOKUP_BURST` (20); spent is 429 `RATE_LIMITED`. At most
   `GATEWAY_TOKEN_LOOKUP_INFLIGHT` (default half of `GATEWAY_PG_QUEUE`, so 32) such lookups wait at once; above that is
@@ -617,7 +621,9 @@ Cancel. No body (a body is 400 `this request takes no body`). `Idempotency-Key` 
 - Without a key: if the gateway had to offer the cancel more than once (core session loss or leader change in flight)
   and the core then answers `UNKNOWN_ORDER` or `NOT_OPEN`, the answer is 200
   `{"orderId":"1042","status":"NOT_OPEN","duplicate":true,"reoffered":true}`: the order is not open, and whether this
-  request closed it is not known. An acknowledged cancel that was re-offered also carries `"reoffered":true`.
+  request closed it is not known. An acknowledged cancel that was re-offered also carries `"reoffered":true`. If the core
+  answers the last offer with a 503 of table 4.3 (the exchange was paused or closed in between), the answer is 504
+  `OUTCOME_UNKNOWN`: an earlier offer may have been applied.
 - A single-offer cancel of an order that is no longer open answers 404 (`UNKNOWN_ORDER`; the core keeps no terminal
   order) or 409 (`NOT_OPEN`). An order that is not yours is answered as an
   unknown one in every case.
@@ -648,7 +654,7 @@ At most `GATEWAY_BULK_CANCEL_MAX` (200) orders are cancelled per request; the re
 | `NOT_OPEN` | the order is not open (also an `UNKNOWN_ORDER` after a re-offer) | |
 | `NOT_FOUND` | unknown or not yours | |
 | `FAILED` | another core reject | `"code":"REJECTED","reason":"<core reason>"`; `code` is `EXCHANGE_PAUSED`, `EXCHANGE_CLOSED` or `ADMISSION_CLOSED` when the exchange takes no cancel (4.3) |
-| `OUTCOME_UNKNOWN` | offered, unanswered by the deadline | `"code":"OUTCOME_UNKNOWN"` |
+| `OUTCOME_UNKNOWN` | offered, unanswered by the deadline; or offered more than once and the last offer met a paused or closed exchange | `"code":"OUTCOME_UNKNOWN"` |
 | `NOT_SENT` | never offered | `"code":"INTERNAL"`, `"CORE_UNAVAILABLE"` or `"OVERLOADED"` |
 
 Any item answered after a re-offer carries `"reoffered":true`. `accepted` counts `CANCEL_PENDING`. `truncated` and
@@ -870,7 +876,7 @@ Every server frame has `type`. Ids and money follow section 1; `eventSeq` is a J
 |---|---|---|
 | `subscribed` | `{"type":"subscribed","channels":["orders","fills"]}` | after every subscribe and unsubscribe; lists the channels now active |
 | `snapshot` (orders) | `{"type":"snapshot","channel":"orders","asOf":{"eventSeq":88200},"orders":[Order,...]}` | on subscribe to `orders` and after a `resync` |
-| `snapshot` (balances) | `{"type":"snapshot","channel":"balances","assets":[{"assetId":"2","asset":"USD","available":"9349.995","locked":"650.005"}]}` | on subscribe to `balances`, and after the stream re-registers with the core |
+| `snapshot` (balances) | `{"type":"snapshot","channel":"balances","assets":[{"assetId":"2","asset":"USD","available":"9349.995","locked":"650.005"}]}` | on subscribe to `balances`, and again after the stream re-registers with the core or loses order events (5.5) |
 | `order` | `{"type":"order","eventSeq":88212,"event":"FILL","order":Order}` | every order event of the user; `event` is the core event kind |
 | `fill` | `{"type":"fill","eventSeq":88212,"fill":{"tradeId":"500231","orderId":"1042","marketId":"1","side":"BUY","price":"65000.5","quantity":"0.004","maker":null,"executedAt":1763373601200311}}` | one per `FILL` event with a trade (`tradeId` above 0; a `FILL` without one goes out as an `order` frame only); never coalesced; `maker` is `null` on the stream (it is set in history) |
 | `balance` | `{"type":"balance","assetId":"2","asset":"USD","available":"9349.995","locked":"650.005"}` | each change of one of the user's balances |
@@ -985,8 +991,12 @@ times `STREAM_USER_MAX_CONNECTIONS` when that is more); above that the connectio
 `resync` reasons: `EVENT_GAP` (events were lost and could not be replayed), `LEADER_CHANGE` and `SESSION_LOST` (the
 stream's core session changed and the replay could not cover the hole), `RESUME_TOO_OLD`. After a `resync` the stream
 sends a new orders snapshot to connections subscribed to `orders`; a `fills`-only connection continues with the next
-fill. Balances are not sequenced: they are re-sent as a snapshot when the stream registers with the core again, and a
-`resync` from an event gap does not resend them.
+fill. Balances are not sequenced: the stream reads them again and sends a new `balances` snapshot when it registers with
+the core again and whenever it sees that it lost order events from the core, also when they could be replayed and no
+`resync` is sent. A `balances` snapshot replaces every amount shown. These reads share
+`STREAM_QUERY_RATE` with all others, so the new snapshot can take a moment. Not covered: a balance change lost
+with no order event lost beside it (a deposit or a withdrawal has none) is not noticed, and the amount shown is wrong
+until the asset's next change or the next `balances` snapshot.
 
 A `resync` can also follow a moment in which very many orders change at once, for example when they expire together.
 The orders snapshot after it shows the orders that are still open, so ended orders are gone from it; the single `order`
@@ -1017,9 +1027,9 @@ the connection is closed with code 4001 (`RESYNC`): nothing is dropped silently.
 |---|---|
 | 1001 | idle (`STREAM_WS_IDLE_MS`) |
 | 1003 | a binary frame (text frames only) |
-| 1008 | first-frame auth failed (`UNAUTHORIZED`), timed out (`AUTH_TIMEOUT`), or the first frame was neither `{"op":"auth","token":"..."}` nor the anonymous `{"op":"subscribe","channels":["engine"]}` |
+| 1008 | first-frame auth failed (`UNAUTHORIZED`), timed out (`AUTH_TIMEOUT`), the JWT of the connection expired (`AUTH_EXPIRED`), its demo token was logged out or rotated (`AUTH_REVOKED`), or the first frame was neither `{"op":"auth","token":"..."}` nor the anonymous `{"op":"subscribe","channels":["engine"]}` |
 | 1009 | a client frame above `STREAM_WS_MAX_MESSAGE_BYTES` |
-| 1013 | first-frame auth could not be checked (`AUTH_UNAVAILABLE`), the user is at `STREAM_USER_MAX_CONNECTIONS` (`USER_CAPACITY`), the stream could not open the connection (`OVERLOADED`), the user resumed too often (`RATE_LIMITED`, 5.5), or anonymous connections are at `STREAM_ANON_MAX_CONNECTIONS` (`ANON_CAPACITY`) |
+| 1013 | first-frame auth could not be checked, or the users store has not confirmed the connection's demo token for `GATEWAY_TOKEN_STALE_MS` (`AUTH_UNAVAILABLE`), the user is at `STREAM_USER_MAX_CONNECTIONS` (`USER_CAPACITY`), the stream could not open the connection (`OVERLOADED`), the user resumed too often (`RATE_LIMITED`, 5.5), or anonymous connections are at `STREAM_ANON_MAX_CONNECTIONS` (`ANON_CAPACITY`) |
 | 4001 | `RESYNC`: an outbound bound was reached (5.6) |
 | 4003 | a client frame named a user |
 

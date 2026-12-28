@@ -99,27 +99,27 @@ std::optional<TokenCache::Entry> TokenCache::get(const std::string &tokenHash)
 void TokenCache::put(const std::string &tokenHash, Entry entry, std::int64_t staleMs)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    const std::int64_t now = entry.verifiedMs;
-    m_entries[tokenHash] = std::move(entry);
-    // entries past the stale bound can never be served again: drop them now and then (no count bound)
-    if (++m_puts % 256 == 0)
-    {
-        for (auto it = m_entries.begin(); it != m_entries.end();)
-        {
-            it = now - it->second.verifiedMs > staleMs ? m_entries.erase(it) : std::next(it);
-        }
-    }
+    store(tokenHash, std::move(entry), staleMs);
 }
 
 void TokenCache::putIfUnchanged(const std::string &tokenHash, Entry entry, std::int64_t staleMs, std::uint64_t generation)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (generation != m_generation)
+    if (generation == m_generation)
     {
-        return;
+        store(tokenHash, std::move(entry), staleMs);
     }
+}
+
+void TokenCache::store(const std::string &tokenHash, Entry entry, std::int64_t staleMs)
+{
     const std::int64_t now = entry.verifiedMs;
-    m_entries[tokenHash] = std::move(entry);
+    const auto [at, added] = m_entries.try_emplace(tokenHash, entry);
+    if (!added && at->second.verifiedMs <= entry.verifiedMs) // a slow answer does not undo a newer confirmation
+    {
+        at->second = std::move(entry);
+    }
+    // entries past the stale bound can never be served again: drop them now and then (no count bound)
     if (++m_puts % 256 == 0)
     {
         for (auto it = m_entries.begin(); it != m_entries.end();)
@@ -276,6 +276,7 @@ bool Authenticator::serveStale(const std::optional<TokenCache::Entry> &e, const 
     AuthResult r = ok(e->userId, PrincipalMode::DEMO);
     r.principal.username = e->username;
     r.principal.tokenHash = hash;
+    r.principal.verifiedMs = e->verifiedMs;
     r.detail = "served from the token cache while the users store cannot answer";
     done(std::move(r));
     return true;
@@ -291,6 +292,7 @@ void Authenticator::resolveDemo(const std::string &token, const std::function<Ta
         AuthResult r = ok(cached->userId, PrincipalMode::DEMO);
         r.principal.username = cached->username;
         r.principal.tokenHash = hash;
+        r.principal.verifiedMs = cached->verifiedMs;
         done(std::move(r));
         return;
     }
@@ -344,14 +346,16 @@ void Authenticator::resolveDemo(const std::string &token, const std::function<Ta
         } release{ counted ? &m_unknownInflight : nullptr };
         m_lookups.fetch_add(1, std::memory_order_relaxed);
         StoredUser user;
+        const std::int64_t verifiedMs = m_monotonicMs(); // the answer says what held when the store was asked
         const StoreStatus st = m_store->findByToken(worker, hash, user);
         if (StoreStatus::OK == st)
         {
-            m_cache.putIfUnchanged(hash, TokenCache::Entry{ user.userId, user.username, m_monotonicMs() },
+            m_cache.putIfUnchanged(hash, TokenCache::Entry{ user.userId, user.username, verifiedMs },
                 m_settings.tokenStaleMs, generation);
             AuthResult r = ok(user.userId, PrincipalMode::DEMO);
             r.principal.username = user.username;
             r.principal.tokenHash = hash;
+            r.principal.verifiedMs = verifiedMs;
             (*shared)(std::move(r));
             return;
         }
@@ -402,14 +406,16 @@ void Authenticator::revalidateDemo(Principal principal, Done done)
     const bool taken = m_pool->trySubmit([this, principal = std::move(principal), shared, generation](int worker) {
         m_lookups.fetch_add(1, std::memory_order_relaxed);
         StoredUser user;
+        const std::int64_t verifiedMs = m_monotonicMs(); // the answer says what held when the store was asked
         const StoreStatus st = m_store->findByToken(worker, principal.tokenHash, user);
         if (StoreStatus::OK == st && user.userId == principal.userId)
         {
             m_cache.putIfUnchanged(principal.tokenHash,
-                TokenCache::Entry{ user.userId, user.username, m_monotonicMs() }, m_settings.tokenStaleMs, generation);
+                TokenCache::Entry{ user.userId, user.username, verifiedMs }, m_settings.tokenStaleMs, generation);
             AuthResult r = ok(user.userId, PrincipalMode::DEMO);
             r.principal.username = user.username;
             r.principal.tokenHash = principal.tokenHash;
+            r.principal.verifiedMs = verifiedMs;
             (*shared)(std::move(r));
             return;
         }
@@ -433,9 +439,10 @@ void Authenticator::revalidateDemo(Principal principal, Done done)
     }
 }
 
-void Authenticator::remember(const std::string &tokenHash, std::int64_t userId, const std::string &username)
+void Authenticator::remember(const std::string &tokenHash, std::int64_t userId, const std::string &username,
+    std::int64_t askedMs)
 {
-    m_cache.put(tokenHash, TokenCache::Entry{ userId, username, m_monotonicMs() }, m_settings.tokenStaleMs);
+    m_cache.put(tokenHash, TokenCache::Entry{ userId, username, askedMs }, m_settings.tokenStaleMs);
 }
 
 void Authenticator::forget(const std::string &tokenHash)

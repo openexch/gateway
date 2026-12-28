@@ -66,6 +66,9 @@ public:
     virtual void onStandby() = 0;
     // A batch is ready to commit now.
     virtual bool due(std::int64_t nowNs) = 0;
+    // Nothing was due: waits up to `ms` for work to arrive (or for wake, called from another thread at the stop).
+    virtual void waitForWork(std::int64_t ms) = 0;
+    virtual void wake() = 0;
     // The batch's rows, inside the fenced transaction; `advance` is what the state row moves to with them.
     virtual bool write(PgConn &conn, const std::string &token, projector::StateAdvance &advance, std::string &error) = 0;
     virtual void committed(const projector::StateAdvance &advance) = 0;

@@ -475,7 +475,6 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
     s.tickersIntervalMs = positive(r, "MD_TICKERS_INTERVAL_MS", s.tickersIntervalMs);
     s.pendingTrades = positive(r, "MD_PENDING_TRADES", s.pendingTrades);
     s.commitBatch = positive(r, "MD_COMMIT_BATCH", s.commitBatch);
-    s.commitIntervalMs = positive(r, "MD_COMMIT_INTERVAL_MS", s.commitIntervalMs);
     s.recentTrades = positive(r, "MD_RECENT_TRADES", s.recentTrades);
     if (s.recentTrades > MARKET_TAPE_KEEP_PER_MARKET)
     {
