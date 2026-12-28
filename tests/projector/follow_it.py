@@ -861,6 +861,13 @@ def order_recordings(args, i):
             re.finditer(r"recordingId=(\d+)\|.*?\|streamId=4102\|.*?alias=(coj\.v1\.s\d+\.g\d+)", out)]
 
 
+def own_snapshot(args, i):
+    """Member i has written a whole snapshot of its own: the consensus module's entry is the last one of it."""
+    out = aeron_tool(args, "io.aeron.cluster.ClusterTool", os.path.join(args.work, f"core{i}", "cluster"),
+                     "recording-log")
+    return re.search(r"serviceId=-1, type=SNAPSHOT, isValid=true", out) is not None
+
+
 def case_regenesis(args, cluster, pg, orders):
     old, new = GENESIS, GENESIS + 1
     url_old = pg.fresh("pj_regen_old")
@@ -931,6 +938,8 @@ def met_old_recording(args, cluster, pg, orders, old, new):
                      "snapshot")
     check("SNAPSHOT" in out, "a snapshot taken", out[-300:])
     check(wait_for(lambda: cluster.role(m) == "FOLLOWER", 30, 0.5), f"member {m} still follows")
+    # the tool answers for the leader; a member killed before its own snapshot is whole replays the log from the start
+    check(wait_for(lambda: own_snapshot(args, m), 30, 0.2), f"member {m} has the snapshot too")
     cluster.kill(m)
     before = order_recordings(args, m)
     aeron_tool(args, "io.aeron.archive.ArchiveTool", os.path.join(args.work, f"core{m}", "archive"), "mark-invalid",
