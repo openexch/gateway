@@ -204,6 +204,8 @@ def run(args, cluster, pg, orders, procs):
     both = loop.connect(st_ws, USER, ["orders", "fills"], name="orders-and-fills")
     only = loop.connect(st_ws, USER, ["fills"], name="fills-only")
     check(fi.wait_for(lambda: both.snapshots == 1, 15, 0.1), "orders-and-fills: subscribed, snapshot")
+    check(fi.wait_for(lambda: any(f["type"] == "subscribed" for f in list(only.frames)), 15, 0.1),
+          "fills-only: subscribed")
     trade = [0]
     expected = set()
 
@@ -232,7 +234,8 @@ def run(args, cluster, pg, orders, procs):
     time.sleep(1.0)
     both = loop.connect(st_ws, USER, ["orders", "fills"], resume=resume["orders"], name="orders-and-fills")
     only = loop.connect(st_ws, USER, ["fills"], resume=resume["fills"], name="fills-only")
-    got_resync = fi.wait_for(lambda: both.resyncs and only.resyncs and both.snapshots >= 1 and
+    got_resync = fi.wait_for(lambda: both.resyncs and only.resyncs and
+                             anchor_after_resync(both, "orders") is not None and
                              anchor_after_resync(only, "fills") is not None, 20, 0.1)
     if not got_resync:
         check(False, f"INCONCLUSIVE: no resync on resume (orders-and-fills {both.resyncs}, fills-only {only.resyncs}) "
