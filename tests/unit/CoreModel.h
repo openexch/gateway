@@ -95,7 +95,8 @@ public:
         emit(e);
         return e.orderId;
     }
-    void fill(std::int64_t orderId, std::int64_t quantity)
+    // `tradeId`: 0 = the next one; a trade has two orders, and both can be one user's
+    void fill(std::int64_t orderId, std::int64_t quantity, std::int64_t tradeId = 0)
     {
         position += 100;
         wire::OrderEvent e = open.at(orderId);
@@ -104,7 +105,7 @@ public:
         e.remainingQty -= quantity;
         e.lastQty = quantity;
         e.lastPrice = e.price;
-        e.tradeId = ++nextTradeId;
+        e.tradeId = 0 == tradeId ? ++nextTradeId : tradeId;
         e.status = 0 == e.remainingQty ? money::OrderStatus::FILLED : money::OrderStatus::PARTIALLY_FILLED;
         e.updatedAtUs = timeBaseUs + position;
         fills[e.userId].push_back(e.tradeId);

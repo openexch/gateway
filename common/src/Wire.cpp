@@ -20,6 +20,7 @@
 #include "com_openexchange_core_infrastructure_generated/Deposit.h"
 #include "com_openexchange_core_infrastructure_generated/DepositAck.h"
 #include "com_openexchange_core_infrastructure_generated/DepositReject.h"
+#include "com_openexchange_core_infrastructure_generated/ExchangeHoldState.h"
 #include "com_openexchange_core_infrastructure_generated/OrderAck.h"
 #include "com_openexchange_core_infrastructure_generated/OrderEvent.h"
 #include "com_openexchange_core_infrastructure_generated/OrderEventBatch.h"
@@ -36,8 +37,6 @@
 #include "com_openexchange_core_infrastructure_generated/RequestOrderSnapshot.h"
 #include "com_openexchange_core_infrastructure_generated/RequestUserBalances.h"
 #include "com_openexchange_core_infrastructure_generated/SettleFault.h"
-#include "com_openexchange_core_infrastructure_generated/SettlementApplied.h"
-#include "com_openexchange_core_infrastructure_generated/SettlementAppliedBatch.h"
 #include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
 #include "com_openexchange_core_infrastructure_generated/UserBalances.h"
 #include "com_openexchange_core_infrastructure_generated/Withdraw.h"
@@ -59,6 +58,27 @@ static_assert(MONEY_SCHEMA_VERSION == GW_MONEY_SCHEMA_VERSION,
 
 namespace {
 
+// GateReasons: one bit per GateReason value. The named bits are the values the generated GateReason names, so a pin to a
+// schema with one more reason names its bit with no edit here (WireRefusalTest ties them to the GateReasons set).
+std::uint32_t namedGateReasonBits()
+{
+    std::uint32_t bits = 0;
+    for (unsigned b = 0; b < 32; ++b)
+    {
+        try
+        {
+            money::GateReason::get(static_cast<std::uint8_t>(b));
+            bits |= 1u << b;
+        }
+        catch (const std::runtime_error &)
+        {
+            // the schema names no reason of this value
+        }
+    }
+    return bits;
+}
+const std::uint32_t GATE_REASONS_BITS = namedGateReasonBits();
+
 struct Layout
 {
     std::uint16_t id;
@@ -69,7 +89,7 @@ struct Layout
     const char *groupName[2];
 };
 
-// The templates this build decodes, with the lengths of money schema v14 (from the exported codecs).
+// The templates this build decodes, with the lengths of money schema v15 (from the exported codecs).
 const Layout DECODED[] = {
     { tid::BALANCE_UPDATE, "BalanceUpdate", money::BalanceUpdate::sbeBlockLength(), 0, {}, {} },
     { tid::WITHDRAW_REJECT, "WithdrawReject", money::WithdrawReject::sbeBlockLength(), 0, {}, {} },
@@ -102,13 +122,11 @@ const Layout DECODED[] = {
 // The templates this build ignores (IGNORED_TEMPLATES, same order), checked like the decoded ones and never read.
 const Layout IGNORED[] = {
     { tid::ORDER_FAULT, "OrderFault", money::OrderFault::sbeBlockLength(), 0, {}, {} },
-    { tid::SETTLEMENT_APPLIED, "SettlementApplied", money::SettlementApplied::sbeBlockLength(), 0, {}, {} },
     { tid::SETTLE_FAULT, "SettleFault", money::SettleFault::sbeBlockLength(), 0, {}, {} },
-    { tid::SETTLEMENT_APPLIED_BATCH, "SettlementAppliedBatch", money::SettlementAppliedBatch::sbeBlockLength(), 1,
-        { money::SettlementAppliedBatch::Settlements::sbeBlockLength(), 0 }, { "settlements", "" } },
     { tid::REFERENCE_PRICE_ACK, "ReferencePriceAck", money::ReferencePriceAck::sbeBlockLength(), 0, {}, {} },
     { tid::START_CHECK_STATE, "StartCheckState", money::StartCheckState::sbeBlockLength(), 1,
         { money::StartCheckState::Checks::sbeBlockLength(), 0 }, { "checks", "" } },
+    { tid::EXCHANGE_HOLD_STATE, "ExchangeHoldState", money::ExchangeHoldState::sbeBlockLength(), 0, {}, {} },
 };
 static_assert(std::size(IGNORED) == IGNORED_TEMPLATES.size(), "one layout per ignored template");
 
@@ -170,6 +188,35 @@ typename E::Value enumOf(std::uint8_t raw, const char *field)
     return value;
 }
 
+template<typename E>
+bool namedIn(typename E::Value value) noexcept
+{
+    try
+    {
+        return E::NULL_VALUE != E::get(static_cast<std::uint8_t>(value));
+    }
+    catch (const std::runtime_error &)
+    {
+        return false;
+    }
+}
+
+// A reason: kept as its number when the schema has no name for it (Wire.h, named).
+template<typename E>
+typename E::Value reasonOf(std::uint8_t raw, const char *field)
+{
+#ifdef GW_NC_UNKNOWN_REASON_REFUSED
+    return enumOf<E>(raw, field); // test-only control: a frame with an unnamed reason is refused whole
+#else
+    const auto value = static_cast<typename E::Value>(raw);
+    if (E::NULL_VALUE == value)
+    {
+        throw BadValue{ field };
+    }
+    return value;
+#endif
+}
+
 bool flagOf(std::uint8_t raw, const char *field)
 {
     return money::BoolFlag::TRUE == enumOf<money::BoolFlag>(raw, field);
@@ -186,18 +233,16 @@ money::HaltedBy::Value haltedByOf(std::uint8_t raw, bool circuitBreaker, const c
     return who;
 }
 
-// A reason the core gives (a reject, an order event, a gate): the value as it came, also one the schema does not name.
-// A reason decides nothing here but a text, and the frame around it says something the reader must not miss (the gate
-// closed, the order was refused); rest::reasonName and rest::gateReasonsJson show such a value as REASON_<n> or
-// BIT_<n>. NULL_VALUE (255) is no reason and stays refused.
-template<typename E>
-typename E::Value reasonOf(std::uint8_t raw, const char *field)
+// The gate as it reads to this build: closed when a reason it cannot name is set, whatever the state field says.
+money::GateState::Value gateStateOf(std::uint8_t raw, std::uint32_t reasons, const char *field)
 {
-    if (static_cast<std::uint8_t>(E::NULL_VALUE) == raw)
-    {
-        throw BadValue{ field };
-    }
-    return static_cast<typename E::Value>(raw);
+    const money::GateState::Value state = enumOf<money::GateState>(raw, field);
+#ifdef GW_NC_UNKNOWN_GATE_REASON_OPEN
+    (void)reasons; // test-only control: an unnamed reason leaves the gate as the state field says
+    return state;
+#else
+    return 0 != unnamedGateReasons(reasons) ? money::GateState::SUSPENDED : state;
+#endif
 }
 
 char *bytes(const std::uint8_t *payload)
@@ -292,12 +337,12 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             money::AdmissionState d(buffer, offset, length, block, version);
             AdmissionState m;
             m.marketId = d.marketId();
-            m.gateState = enumOf<money::GateState>(d.gateStateRaw(), "gateState");
+            m.gateReasons = d.gateReasons().rawValue();
+            m.gateState = gateStateOf(d.gateStateRaw(), m.gateReasons, "gateState");
             m.gateReason = reasonOf<money::GateReason>(d.gateReasonRaw(), "gateReason");
             m.circuitBreaker = flagOf(d.circuitBreakerRaw(), "circuitBreaker");
             m.atUs = d.atUs();
             m.logPosition = d.logPosition();
-            m.gateReasons = d.gateReasons().rawValue();
             m.haltedBy = haltedByOf(d.haltedByRaw(), m.circuitBreaker, "haltedBy");
             h.onAdmissionState(m);
             return;
@@ -475,11 +520,14 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
             m.configVersion = d.configVersion();
             m.behaviorVersion = d.behaviorVersion();
             m.limitsVersion = d.limitsVersion();
-            m.requestTtlMs = d.requestTtlMs();
-            m.requestPerUserCap = d.requestPerUserCap();
+            m.orderRequestTtlMs = d.orderRequestTtlMs();
+            m.moneyRequestTtlMs = d.moneyRequestTtlMs();
             m.orderEventRingCapacity = d.orderEventRingCapacity();
-            m.gateState = enumOf<money::GateState>(d.gateStateRaw(), "gateState");
+            m.maxRememberedRequests = d.maxRememberedRequests();
+            m.maxUsers = d.maxUsers();
+            m.maxOpenOrders = d.maxOpenOrders();
             m.gateReasons = d.gateReasons().rawValue();
+            m.gateState = gateStateOf(d.gateStateRaw(), m.gateReasons, "gateState");
             m.asOfLogPosition = d.asOfLogPosition();
             m.genesisId = d.genesisId();
             m.maxWireVersion = d.maxWireVersion();
@@ -514,8 +562,8 @@ void deliver(const Layout &layout, const std::uint8_t *payload, std::size_t leng
                 c.minNotional = k.minNotional();
                 c.maxNotional = k.maxNotional();
                 c.riskConfigVersion = k.riskConfigVersion();
-                c.gateState = enumOf<money::GateState>(k.gateStateRaw(), "markets.gateState");
                 c.gateReasons = k.gateReasons().rawValue();
+                c.gateState = gateStateOf(k.gateStateRaw(), c.gateReasons, "markets.gateState");
                 c.circuitBreaker = flagOf(k.circuitBreakerRaw(), "markets.circuitBreaker");
                 c.haltedBy = haltedByOf(k.haltedByRaw(), c.circuitBreaker, "markets.haltedBy");
                 h.onCoreConfigMarket(c);
@@ -693,6 +741,20 @@ std::size_t maxCommandLength() noexcept
         block = b > block ? b : block;
     }
     return HEADER_LENGTH + block;
+}
+
+bool named(money::CoreRejectReason::Value reason) noexcept { return namedIn<money::CoreRejectReason>(reason); }
+bool named(money::RejectReason::Value reason) noexcept { return namedIn<money::RejectReason>(reason); }
+std::uint32_t unnamedGateReasons(std::uint32_t bits) noexcept { return bits & ~GATE_REASONS_BITS; }
+
+std::string logName(money::CoreRejectReason::Value reason)
+{
+    return named(reason) ? money::CoreRejectReason::c_str(reason) : "reason " + std::to_string(static_cast<int>(reason));
+}
+
+std::string logName(money::RejectReason::Value reason)
+{
+    return named(reason) ? money::RejectReason::c_str(reason) : "reason " + std::to_string(static_cast<int>(reason));
 }
 
 const char *nameOf(Refusal refusal) noexcept

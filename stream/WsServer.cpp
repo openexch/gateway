@@ -401,6 +401,12 @@ public:
             m_pendingCloseCode = m_outlet->closeCode();
             m_pendingCloseReason = "RESYNC";
             m_closeRequestedNs = monoNs();
+            // what the duty thread queued after the bound is not sent: it goes now, not when a blocked write ends
+            Text unsent;
+            while (m_outlet->take(unsent))
+            {
+                m_outlet->written(unsent->size());
+            }
         }
         if (!m_writing)
         {

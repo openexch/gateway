@@ -5,6 +5,8 @@
 
 #include "cluster_tools/adapters/sbe/JournalTradeCodec.h"
 
+#include "ServedMarkets.h"
+
 namespace openexchange { namespace gateway { namespace marketdata {
 
 namespace jc = cluster_tools::sbe_adapter::journal_codec;
@@ -19,6 +21,7 @@ const char *nameOf(MdHalt halt) noexcept
         case MdHalt::JOURNAL_PREFIX_PURGED: return "JOURNAL_PREFIX_PURGED";
         case MdHalt::SOURCE_SCHEMA: return "SOURCE_SCHEMA";
         case MdHalt::UNKNOWN_MARKET: return "UNKNOWN_MARKET";
+        case MdHalt::HISTORY_CONFLICT: return "HISTORY_CONFLICT";
         case MdHalt::COUNT: break;
     }
     return "?";
@@ -73,11 +76,11 @@ Forward forwardRule(const ForwardInput &in) noexcept
 }
 
 Taken takeRecord(const std::uint8_t *frame, std::size_t length, std::uint16_t templateId,
-    const std::vector<int> &expectedMarkets, TradeRow &out) noexcept
+    TradeRow &out) noexcept
 {
     if (jc::TEMPLATE_TRADE != templateId)
     {
-        return Taken::ADVANCE; // records 2..5: only the sequence advances, no field of them is read
+        return Taken::ADVANCE; // every other record: only the sequence advances, no field is read
     }
     jc::TradeRecord t;
 #ifdef MD_NC_TAKER_IN_TRADE
@@ -106,12 +109,10 @@ Taken takeRecord(const std::uint8_t *frame, std::size_t length, std::uint16_t te
     out.executedAtUs = t.clusterTimeUs;
     out.journalSeq = t.journalSeq;
 #ifndef MD_NC_NO_MARKET_CHECK
-    if (expectedMarkets.end() == std::find(expectedMarkets.begin(), expectedMarkets.end(), t.marketId))
+    if (!ServedMarkets::valid(t.marketId))
     {
         return Taken::UNKNOWN_MARKET;
     }
-#else
-    (void)expectedMarkets;
 #endif
     return Taken::TRADE;
 }
@@ -144,7 +145,7 @@ bool TradeHalts::any() const noexcept
 MdHalt TradeHalts::primary() const noexcept
 {
     for (const MdHalt h : { MdHalt::EPOCH_MISMATCH, MdHalt::SOURCE_SCHEMA, MdHalt::UNKNOWN_MARKET,
-             MdHalt::JOURNAL_PREFIX_PURGED, MdHalt::GAP })
+             MdHalt::HISTORY_CONFLICT, MdHalt::JOURNAL_PREFIX_PURGED, MdHalt::GAP })
     {
         if (has(h))
         {
@@ -161,7 +162,7 @@ bool TradeLedger::push(const PendingEntry &e)
     std::lock_guard<std::mutex> lock(m_lock);
     if (!e.hasTrade && m_entries.size() > m_inFlight && !m_entries.back().hasTrade)
     {
-        PendingEntry &b = m_entries.back(); // a run of records 2..5: one entry, its last sequence and position
+        PendingEntry &b = m_entries.back(); // a run of other records: one entry, its last sequence and position
         b.seq = e.seq;
         b.source = e.source;
         b.key = e.key;
@@ -237,7 +238,7 @@ bool TradeLedger::nextBatch(std::size_t max, CommitBatch &out) const
     }
     out.entries = n;
     out.last = m_entries[n - 1];
-    m_inFlight = n; // frozen until committed: a later record 2..5 is not folded into them
+    m_inFlight = n; // frozen until committed: a later record without a trade is not folded into them
     return out.epoch > 0 && out.firstSeq > 0;
 }
 
@@ -309,6 +310,18 @@ std::string TradeLedger::lastError() const
 {
     std::lock_guard<std::mutex> lock(m_lock);
     return m_lastError;
+}
+
+void TradeLedger::setConflict(const std::string &detail)
+{
+    std::lock_guard<std::mutex> lock(m_lock);
+    m_conflict = detail;
+}
+
+std::optional<std::string> TradeLedger::conflict() const
+{
+    std::lock_guard<std::mutex> lock(m_lock);
+    return m_conflict;
 }
 
 // ---- LiveEmitCursor

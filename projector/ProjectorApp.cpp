@@ -179,7 +179,7 @@ public:
         {
             out += (i ? "," : "") + q(f.sourceStates[i]);
         }
-        out += "],\"loginRefused\":";
+        out += "],\"conflictedSources\":" + std::to_string(f.conflictedSources) + ",\"loginRefused\":";
         if (f.loginRefusedBy.empty())
         {
             out += "null";
@@ -254,6 +254,9 @@ public:
             "(not compared: no stored bytes).", std::to_string(m_stats.prunedSkips.load(std::memory_order_relaxed)));
         line("counter", "payload_conflicts_total", "Records that differ from the stored bytes of their sequence.",
             std::to_string(m_stats.payloadConflicts.load(std::memory_order_relaxed)));
+        line("gauge", "conflicted_sources", "Sources left because a record of theirs differs from the stored bytes. Above 0 "
+            "the history may hold records the core lost, also while no halt is set (a source is still to be read).",
+            std::to_string(f.conflictedSources));
         line("counter", "source_switches_total", "Sources left.", std::to_string(f.switches));
         line("counter", "holes_total", "Holes seen on memo-free reads.", std::to_string(f.holes));
         line("counter", "below_range_total", "Memo-free reads that began above the cursor.", std::to_string(f.belowRange));

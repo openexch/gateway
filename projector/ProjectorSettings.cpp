@@ -269,7 +269,6 @@ ParseResult<ProjectorSettings> parseProjectorSettings(const Environment &env, co
     s.headProbeMs = r.positive(X + "HEAD_PROBE_MS", s.headProbeMs);
     s.headFreshMs = r.positive(X + "HEAD_FRESH_MS", s.headFreshMs);
     s.archiveTimeoutMs = r.positive(X + "ARCHIVE_TIMEOUT_MS", s.archiveTimeoutMs);
-    s.relistMs = r.positive(X + "RELIST_MS", s.relistMs);
     s.sourceBehindMs = r.positive(X + "SOURCE_BEHIND_MS", s.sourceBehindMs);
     s.sourceBackoffMs = r.positive(X + "SOURCE_BACKOFF_MS", s.sourceBackoffMs);
     s.sourceBackoffMaxMs = r.positive(X + "SOURCE_BACKOFF_MAX_MS", s.sourceBackoffMaxMs);

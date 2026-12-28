@@ -15,10 +15,20 @@ Cases (each prints PASS/FAIL lines; a control build must fail with its text):
                   history: first_journal_seq above 1 and md_history_partial 1
   schema          a frame of journal schema 3 at the next record: the halt SOURCE_SCHEMA, nothing of it
                   stored
+  journal_update  an archive that goes from journal version 2 to 3 at an engine update (a new recording): followed
+                  across the change by a running service, by a restart before it and by a restart after it, trades of
+                  both versions stored, a record 6 (MarketAdded) between trades only advances the sequence, the added
+                  market's trades follow; then the whole archive read again from its start gives the same history
+  market_added_v2 a record 6 under journal version 2: the halt SOURCE_SCHEMA, the cursor stays before it
   second_instance a second oe-marketdata on the same database exits 75 with
                   `market history writer lock is held` before its public port opens; the first is untouched
-  unknown_market  a trade of a market outside MD_EXPECTED_MARKETS: the halt UNKNOWN_MARKET, neither
-                  stored nor skipped; a restart with the market in the set stores it once
+  added_market    trades of a market outside MD_EXPECTED_MARKETS on a running service: stored once under its own id
+                  with the other markets' trades, no halt, served on /ws and /api/candles with no restart; after a
+                  restart with the same MD_EXPECTED_MARKETS it is served from its stored rows
+  unknown_market  a trade of a market id outside 1..64: the halt UNKNOWN_MARKET, neither stored nor skipped
+  stored_tail_lost  the engine lost trades that are stored and gives their ids again: the halt HISTORY_CONFLICT names the
+                  first such record, nothing is committed, a restart finds it again; after marketdata-reset the history
+                  holds only what happened
   live            the public trade surface: twice, the service started with the market history frozen: a subscriber
                   gets the book and one ERROR HISTORY_UNAVAILABLE naming tape, candles, ticker, no handshake TICKERS,
                   no series, and GET /api/candles is 503; when the history returns the trade path starts and every
@@ -50,7 +60,8 @@ import urllib.request
 SECRET = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 EPOCH_A = 7
 EPOCH_B = 8
-TS0 = 1_790_000_000_000_000  # epoch microseconds: the ME journal's clusterTimeUs (journal schema 2)
+TS0 = 1_790_000_000_000_000  # epoch microseconds: the ME journal's clusterTimeUs
+NEVER = 900_000  # trade ids above this one belong to records an engine member lost and wrote again
 INTERVALS = (60, 300, 900, 3600, 14400, 86400)
 
 
@@ -177,6 +188,15 @@ class Ws:
         except socket.timeout:
             return None
 
+    def until(self, wanted, timeout=20):
+        """The next text frame `wanted` accepts; the ones before it are read and passed over."""
+        end = time.time() + timeout
+        while time.time() < end:
+            frame = self.recv(1)
+            if frame is not None and wanted(frame):
+                return frame
+        raise Failure(f"no such frame within {timeout} s; the last ones: {self.frames[-5:]}")
+
     def drain(self, quiet=1.0):
         out = []
         while True:
@@ -189,10 +209,11 @@ class Ws:
         self.sock.close()
 
 
-# ---- journal records (schema 4, version 2): record 1 Trade (block 109) and record 2 Terminal (block 62)
+# ---- journal records (schema 4, versions 2 and 3): record 1 Trade (block 109), record 2 Terminal (block 62) and, from
+# version 3, record 6 MarketAdded (block 72)
 
-def trade_frame(seq, epoch, trade_id, market, price, qty, taker_is_buy, ts, schema=4):
-    head = struct.pack("<HHHH", 109, 1, schema, 2)
+def trade_frame(seq, epoch, trade_id, market, price, qty, taker_is_buy, ts, schema=4, version=3):
+    head = struct.pack("<HHHH", 109, 1, schema, version)
     block = struct.pack("<qqqqi", seq, epoch, 64 * seq, trade_id, market)
     block += struct.pack("<qqqq", 900001, 900002, 900003, 900004)  # the parties: marker values, never read
     block += struct.pack("<qqBq", price, qty, 1 if taker_is_buy else 0, ts)
@@ -201,11 +222,18 @@ def trade_frame(seq, epoch, trade_id, market, price, qty, taker_is_buy, ts, sche
     return head + block
 
 
-def terminal_frame(seq, epoch):
-    head = struct.pack("<HHHH", 62, 2, 4, 2)
+def terminal_frame(seq, epoch, version=3):
+    head = struct.pack("<HHHH", 62, 2, 4, version)
     block = struct.pack("<qqqqqiBqqB", seq, epoch, 64 * seq, 900007, 900008, 1, 3, TS0, 900009, 0)
     block += b"\x00" * (62 - len(block))
     return head + block[:62]
+
+
+def market_added_frame(seq, epoch, market, version=3):
+    head = struct.pack("<HHHH", 72, 6, 4, version)
+    block = struct.pack("<qqqIi16sqqq", seq, epoch, 64 * seq, 2, market, b"NEW-USD", 1, 10**15, 1)
+    assert len(head + block) == 80
+    return head + block
 
 
 class Journal:
@@ -216,14 +244,14 @@ class Journal:
         self.head = 0
         self.ts0 = ts0
 
-    def trade(self, seq, epoch, trade_id, market=1, schema=4):
+    def trade(self, seq, epoch, trade_id, market=1, schema=4, version=3):
         price = 100_000_000 * (40_000 + (seq * 37) % 900)
         qty = 1_000_000 * (1 + (seq * 13) % 500)
         ts = self.ts0 + seq * 7_000_000 + seq % 1000  # a sub-millisecond part the API keeps (epoch microseconds)
         buy = seq % 2 == 0
         if schema == 4:
             self.trades[seq] = (market, trade_id, price, qty, buy, ts)
-        return trade_frame(seq, epoch, trade_id, market, price, qty, buy, ts, schema)
+        return trade_frame(seq, epoch, trade_id, market, price, qty, buy, ts, schema, version)
 
 
 def expected_candles(trades):
@@ -300,9 +328,9 @@ class Postgres:
 class Archive:
     """One JournalArchiveFixture: a MediaDriver and an Archive in a JVM, driven over stdin/stdout."""
 
-    def __init__(self, ctx, name):
+    def __init__(self, ctx, name, port=None):
         self.ctx = ctx
-        self.port = free_port()
+        self.port = port or free_port()
         self.dir = tempfile.mkdtemp(prefix=f"md-trade-it-{name}-", dir="/dev/shm")
         log = open(os.path.join(ctx.work, f"archive-{name}.log"), "w")
         self.proc = subprocess.Popen(["java", "--add-opens", "java.base/jdk.internal.misc=ALL-UNNAMED", "-Xmx512m", "-cp", f"{ctx.jar}:{ctx.classes}", "JournalArchiveFixture",
@@ -311,7 +339,11 @@ class Archive:
                                      stderr=log, text=True, bufsize=1)
         ready = self.proc.stdout.readline().strip()
         check(ready.startswith("READY"), f"the archive fixture did not start: {ready}")
-        self.cmd("RECORD aeron:ipc?term-length=64k")
+        self.record(1)
+
+    def record(self, first, genesis=0):
+        """Opens a recording named as the engine names it: after its first record and the genesis (0: none yet)."""
+        return self.cmd(f"RECORD aeron:ipc?term-length=64k|alias=mej.v1.s{first}.g{genesis}")
 
     def cmd(self, line):
         self.proc.stdin.write(line + "\n")
@@ -479,8 +511,8 @@ class Ctx:
             check(ok, "the test media driver did not start")
         self.pg = Postgres(args.image, self.work)
 
-    def archive(self, name):
-        a = Archive(self, name)
+    def archive(self, name, port=None):
+        a = Archive(self, name, port)
         self.archives.append(a)
         return a
 
@@ -502,6 +534,9 @@ class Ctx:
     def check_trade_set(self, journal):
         stored = self.stored()
         want = {v[1]: (v[0], v[2], v[3], v[4], v[5], seq) for seq, v in journal.trades.items()}
+        never = sorted(t for t in stored if t > NEVER and t not in want)
+        if never:
+            raise Failure(f"trades that never happened are stored: {never[:3]}")
         for tid in sorted(want):
             if tid not in stored:
                 raise Failure(f"missing trade {tid}")
@@ -531,12 +566,13 @@ class Ctx:
         shutil.rmtree(self.driver_parent, ignore_errors=True)
 
 
-def append_records(archive, journal, first, last, epoch, market_of=lambda seq: 1, trade_id_of=lambda seq: seq):
+def append_records(archive, journal, first, last, epoch, market_of=lambda seq: 1, trade_id_of=lambda seq: seq,
+                   version=3):
     for seq in range(first, last + 1):
         if seq % 5 == 0:
-            archive.append(terminal_frame(seq, epoch))  # a record 2: only the sequence advances
+            archive.append(terminal_frame(seq, epoch, version))  # a record 2: only the sequence advances
         else:
-            archive.append(journal.trade(seq, epoch, trade_id_of(seq), market_of(seq)))
+            archive.append(journal.trade(seq, epoch, trade_id_of(seq), market_of(seq), version=version))
     journal.head = last
 
 
@@ -676,6 +712,72 @@ def case_schema(ctx):
     md.stop()
 
 
+def case_journal_update(ctx):
+    a = ctx.archive("a")
+    j = Journal()
+
+    def settled(md, last, what):
+        md.wait_committed(last)
+        check(not md.trades()["halts"], f"{what}: a halt is set: {md.trades()}")
+        ctx.check_trade_set(j)
+        print(f"PASS {what}: every trade up to journalSeq {last} stored once")
+
+    def add_market(market):
+        j.head += 1
+        a.append(market_added_frame(j.head, EPOCH_A, market))
+
+    append_records(a, j, 1, 20, EPOCH_A, version=2)
+    md = ctx.md("version-2", a)
+    md.wait_started()
+    settled(md, 20, "version 2")
+    md.stop()
+    md = ctx.md("across", a)  # a restart on the version 2 side
+    md.wait_started()
+    append_records(a, j, 21, 33, EPOCH_A, version=2)
+    settled(md, 33, "restarted before the update, version 2")
+    a.cmd("STOP")  # the engine update: its next build records version 3 from here
+    a.record(34, EPOCH_A)
+    append_records(a, j, 34, 42, EPOCH_A)
+    settled(md, 42, "the update under a running service, version 3")
+    add_market(4)
+    append_records(a, j, 44, 58, EPOCH_A, market_of=lambda seq: 4 if seq % 2 else 1)
+    settled(md, 58, "record 6 between trades, and the added market's trades")
+    md.stop()
+    add_market(5)  # written while the service is down
+    append_records(a, j, 60, 70, EPOCH_A, market_of=lambda seq: 5 if seq % 2 else 4)
+    md = ctx.md("version-3", a)  # a restart on the version 3 side
+    md.wait_started()
+    settled(md, 70, "restarted after the update, record 6 first")
+    append_records(a, j, 71, 84, EPOCH_A, market_of=lambda seq: 1 + seq % 5)
+    settled(md, 84, "and on")
+    md.stop()
+    ctx.pg.reset()
+    md = ctx.md("whole", a)
+    md.wait_started()
+    settled(md, 84, "the archive of both versions read from its start")
+    check(int(ctx.pg.md("SELECT first_journal_seq FROM md_state")) == 1, "the history does not start at 1")
+    md.stop()
+
+
+def case_market_added_v2(ctx):
+    a = ctx.archive("a")
+    j = Journal()
+    append_records(a, j, 1, 20, EPOCH_A, version=2)
+    a.append(market_added_frame(21, EPOCH_A, 4, version=2))
+    append_records(a, j, 22, 30, EPOCH_A, version=2)
+    md = ctx.md("market-added-v2", a)
+    md.wait_started()
+    md.wait_halt("SOURCE_SCHEMA")
+    md.wait_committed(20)
+    time.sleep(1)  # anything it would commit past the halt, it commits by now
+    check(int(ctx.pg.md("SELECT last_journal_seq FROM md_state")) == 20, "the cursor is not 20 under the halt")
+    check(ctx.pg.md("SELECT count(*) FROM md_trades WHERE journal_seq > 20") == "0", "a trade after the halt is stored")
+    detail = md.trades()["haltDetail"]
+    check("template" in detail, f"refused for another reason: {detail}")
+    print(f"PASS halt SOURCE_SCHEMA: {detail}")
+    md.stop()
+
+
 def case_second_instance(ctx):
     a = ctx.archive("a")
     j = Journal()
@@ -702,27 +804,64 @@ def case_second_instance(ctx):
     first.stop()
 
 
+def case_added_market(ctx):
+    a = ctx.archive("a")
+    j = Journal()
+    append_records(a, j, 1, 10, EPOCH_A)
+
+    def round_of(name, market, last, what):
+        """A client asks for `market` before anything of it exists; its trades then arrive on that subscription."""
+        md = ctx.md(name, a)
+        md.wait_started()
+        client = Ws(md.public)
+        client.send({"action": "subscribe", "marketId": market})
+        book = client.until(lambda f: f.get("type") == "BOOK_SNAPSHOT")
+        check(book["marketId"] == market and book["stale"] is True and book["bids"] == [] and book["asks"] == [],
+              f"{what}: not an empty stale book: {book}")
+        query = f"/api/candles?marketId={market}&interval=1m&limit=500"
+        status, body = http(md.public, query)
+        check(status == 200 and json.loads(body)["candles"] == [], f"{what}: candles before any trade {status} {body}")
+        books = json.loads(http(md.admin, "/health")[1])["books"]
+        check(str(market) not in books, f"{what}: asking put market {market} on /health: {books}")
+        append_records(a, j, j.head + 1, last, EPOCH_A, market_of=lambda seq: market if seq % 2 else 1)
+        live = client.until(lambda f: f.get("type") == "TRADES_BATCH" and f.get("trades"))
+        check(live["marketId"] == market and live["trades"][0]["tradeId"] == expected_tape(j, market, 50)[0],
+              f"{what}: the first trades did not reach the subscription: {live}")
+        md.wait_committed(last)
+        check(not md.trades()["halts"], f"a halt is set: {md.trades()}")
+        ctx.check_trade_set(j)
+        check(str(market) in json.loads(http(md.admin, "/health")[1])["books"], f"{what}: market {market} not on /health")
+        status, body = http(md.public, query)
+        check(status == 200 and json.loads(body)["candles"] == candles_json(j, market, 60, 500), f"{what}: {status} {body}")
+        client.close()
+        return md
+
+    round_of("running", 4, 40, "running").stop()
+    print("PASS market 4, outside MD_EXPECTED_MARKETS, stored and served with no restart, on a subscription made before it")
+    md = round_of("restarted", 5, 70, "restarted")
+    again = Ws(md.public)
+    again.send({"action": "subscribe", "marketId": 4})
+    tape = again.until(lambda f: f.get("type") == "TRADES_BATCH" and f.get("marketId") == 4)
+    check([t["tradeId"] for t in tape["trades"]] == expected_tape(j, 4, 50), f"restarted: tape {tape}")
+    print("PASS after a restart market 4 is served from its stored rows, and market 5 on a subscription made before it")
+    again.close()
+    md.stop()
+
+
 def case_unknown_market(ctx):
     a = ctx.archive("a")
     j = Journal()
     append_records(a, j, 1, 10, EPOCH_A)
-    a.append(j.trade(11, EPOCH_A, 11, market=4))
+    a.append(j.trade(11, EPOCH_A, 11, market=65))
     append_records(a, j, 12, 14, EPOCH_A)
     md = ctx.md("halted", a)
     md.wait_started()
     md.wait_halt_or_commit("UNKNOWN_MARKET", 11)
     if ctx.pg.md("SELECT count(*) FROM md_trades WHERE trade_id = 11") != "0":
-        raise Failure("trade stored for a market with no book")
+        raise Failure("trade stored for a market id outside 1..64")
     md.wait_halt("UNKNOWN_MARKET")
     check(int(ctx.pg.md("SELECT last_journal_seq FROM md_state")) == 10, "the cursor is not 10 under the halt")
     print(f"PASS halt UNKNOWN_MARKET: {md.trades()['haltDetail']}")
-    md.stop()
-    md = ctx.md("market-added", a, extra={"MD_EXPECTED_MARKETS": "1,2,3,4"})
-    md.wait_started()
-    md.wait_committed(14)
-    ctx.check_trade_set(j)
-    check(ctx.pg.md("SELECT count(*) FROM md_trades WHERE trade_id = 11") == "1", "trade 11 not stored once")
-    print("PASS restarted with market 4 in the set: trade 11 stored once, the trade set exact")
     md.stop()
 
 
@@ -851,13 +990,152 @@ def case_live(ctx):
     ctx.check_trade_set(j)
 
 
+def lost_tail(archive, last, restart, head):
+    """An archive as a member leaves it that lost the end of its log: the older recording holds 1..last, but from
+    `restart` on those records never happened; the newer one starts there and holds what happened. Returns the journal."""
+    j = Journal()
+    append_records(archive, j, 1, restart - 1, EPOCH_A)
+    append_records(archive, Journal(), restart, last, EPOCH_A, trade_id_of=lambda seq: NEVER + seq)
+    archive.cmd("STOP")
+    archive.record(restart, EPOCH_A)
+    append_records(archive, j, restart, head, EPOCH_A)
+    return j
+
+
+def case_replaced_tail(ctx):
+    a = ctx.archive("a")
+    j = lost_tail(a, 110, 91, 130)
+    md = ctx.md("replaced", a)
+    md.wait_started()
+    md.wait_committed(130)
+    n = ctx.check_trade_set(j)
+    check(not md.trades()["halts"], f"a halt is set: {md.trades()}")
+    print(f"PASS the 20 records the newer recording replaced are never read: {n} trades, each one that happened")
+    md.stop()
+
+
+def case_stored_tail_lost(ctx):
+    a = ctx.archive("a")
+    j = Journal()
+    append_records(a, j, 1, 50, EPOCH_A)
+    append_records(a, Journal(), 51, 60, EPOCH_A)  # stored below, then lost by the engine
+    md = ctx.md("before", a)
+    md.wait_started()
+    md.wait_committed(60)
+    a.cmd("STOP")
+    a.record(51, EPOCH_A)
+    for seq in range(51, 61):
+        a.append(terminal_frame(seq, EPOCH_A))
+    append_records(a, j, 61, 80, EPOCH_A, trade_id_of=lambda seq: seq - 10)
+    rows = "SELECT count(*) || ' ' || (SELECT last_journal_seq FROM md_state) FROM md_trades"
+    before = ctx.pg.md(rows)
+    for md in (md, None):
+        if md is None:
+            md = ctx.md("restarted", a)
+        wait_until(lambda: md.proc.poll() is not None or
+                   "HISTORY_CONFLICT" in ((md.trades() or {}).get("halts") or []), 30, 0.1)
+        check(md.proc.poll() is None, f"the service stopped instead of naming the conflict: {md.text()[-1500:]}")
+        md.wait_halt("HISTORY_CONFLICT")
+        detail = md.trades()["haltDetail"]
+        check(detail.startswith("journalSeq 61 is trade 51 of market 1 (") and "stored already from journalSeq 51" in
+              detail, f"the first wrong record is not named: {detail}")
+        time.sleep(1)
+        check(ctx.pg.md(rows) == before, f"the history moved under the halt: {before} to {ctx.pg.md(rows)}")
+        check("another writer" not in md.text(), f"reported as another writer: {md.text()[-1500:]}")
+        md.stop()
+    print(f"PASS halt HISTORY_CONFLICT, again after a restart: {detail}")
+    ctx.pg.reset()  # marketdata-reset
+    md = ctx.md("after-reset", a)
+    md.wait_started()
+    md.wait_committed(80)
+    n = ctx.check_trade_set(j)
+    print(f"PASS after marketdata-reset: {n} trades, each one that happened")
+    md.stop()
+
+
+def case_newer_while_reading(ctx):
+    a = ctx.archive("a")
+    j = Journal()
+    append_records(a, j, 1, 60, EPOCH_A)
+    md = ctx.md("reading", a)
+    md.wait_started()
+    md.wait_committed(60)
+    a.cmd("STOP")  # the member goes on in a new recording of the same archive
+    a.record(61, EPOCH_A)
+    append_records(a, j, 61, 80, EPOCH_A)
+    md.wait_committed(80)
+    ctx.check_trade_set(j)
+    print("PASS a newer recording that goes on where the older one ended: every trade once")
+    port = a.port
+    a.proc.kill()  # the member dies; it comes back with records it had written, some of them lost
+    a.proc.wait()
+    b = ctx.archive("a-again", port)
+    j = Journal()
+    append_records(b, j, 1, 60, EPOCH_A)
+    b.cmd("STOP")
+    b.record(61, EPOCH_A)
+    append_records(b, j, 61, 99, EPOCH_A)
+    append_records(b, Journal(), 100, 140, EPOCH_A, trade_id_of=lambda seq: NEVER + seq)
+    b.cmd("STOP")
+    b.record(100, EPOCH_A)
+    append_records(b, j, 100, 160, EPOCH_A)
+    md.wait_committed(160)
+    ctx.check_trade_set(j)
+    check(not md.trades()["halts"], f"a halt is set: {md.trades()}")
+    print("PASS the archive restarted under the reader with a newer recording that replaces the end of the one it read")
+    md.stop()
+
+
+def case_source_waits(ctx):
+    a = ctx.archive("a")
+    b = ctx.archive("b")
+    j = Journal()
+    append_records(a, j, 1, 40, EPOCH_A)
+    append_records(b, Journal(), 1, 40, EPOCH_A)
+    both = {"MD_ME_JOURNAL_ARCHIVES": f"127.0.0.1:{a.port},127.0.0.1:{b.port}"}
+    md = ctx.md("two", a, extra=both)
+    md.wait_started()
+    md.wait_committed(40)
+    a.cmd("STOP")  # and no newer recording: nobody knows where that will start
+    append_records(b, j, 41, 60, EPOCH_A)
+    if not wait_until(lambda: (md.trades() or {}).get("committedSeq") == 60, 30, 0.1):
+        raise Failure(f"the other source was not read while the first one waits: {json.dumps(md.trades())}")
+    ok = wait_until(lambda: "gives no record for now: newest_stopped" in md.text(), 10, 0.1)
+    check(ok, f"the wait is not named in the log:\n{md.text()[-2000:]}")
+    check(md.trades()["sources"][0].startswith("WAITING newest_stopped"), f"not on /health: {md.trades()['sources']}")
+    print("PASS a source that gives nothing for now is left, named, and the other one read")
+    b.cmd("STOP")  # now both wait
+    ok = wait_until(lambda: all(s.startswith("WAITING") for s in md.trades()["sources"]), 30, 0.1)
+    check(ok, f"both sources should wait: {md.trades()['sources']}")
+    time.sleep(3)
+    t = md.trades()
+    check(not t["halts"], f"waiting sources are judged as a halt: {t}")
+    check(not t["fresh"], f"the journal reads fresh while no source gives a record: {t}")
+    lines = md.text().count("left: gives no record for now")
+    a.record(41, EPOCH_A)
+    append_records(a, Journal(), 41, 60, EPOCH_A)
+    append_records(a, j, 61, 90, EPOCH_A)
+    md.wait_committed(90)
+    ctx.check_trade_set(j)
+    check(lines <= 4, f"{lines} lines about two waiting sources: one per change is enough")
+    print("PASS no halt and not fresh while both wait; the first one that gives records again is read on")
+    md.stop()
+
+
 CASES = {
+    "replaced_tail": case_replaced_tail,
+    "stored_tail_lost": case_stored_tail_lost,
+    "newer_while_reading": case_newer_while_reading,
+    "source_waits": case_source_waits,
     "live": case_live,
     "exactly_once": case_exactly_once,
     "epoch": case_epoch,
     "purged": case_purged,
     "schema": case_schema,
+    "journal_update": case_journal_update,
+    "market_added_v2": case_market_added_v2,
     "second_instance": case_second_instance,
+    "added_market": case_added_market,
     "unknown_market": case_unknown_market,
 }
 

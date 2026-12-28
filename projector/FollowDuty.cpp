@@ -240,7 +240,9 @@ public:
         follow.endpointResolveTimeout = std::chrono::milliseconds(s.archiveTimeoutMs);
         follow.probeInterval = std::chrono::milliseconds(s.archiveProbeMs);
         follow.backoff = std::chrono::milliseconds(s.sourceBackoffMs);
-        follow.relistInterval = std::chrono::milliseconds(s.relistMs);
+#ifndef PROJ_NC_READ_TO_THE_END
+        follow.authoritative = true; // an event a newer recording replaced is never read (README, "Following the journal")
+#endif
         follow.keyByArchiveId = false; // the core's archives take a new id at every start (the memo would never survive)
         for (std::size_t i = 0; i < s.archive.archives.size(); ++i)
         {
@@ -255,7 +257,7 @@ public:
             config.keyByArchiveId = false;
             config.credentials = s.clusterCredentials.encode();
             m_followers.push_back(std::make_unique<aa::ChainFollower>(i, config, follow, m_memo, context.aeron,
-                monitor(), [this] { invoker(); }, &m_metrics, this, aa::ArchiveSourceSeams{}, exitAction()));
+                monitor(), &m_metrics, this, aa::ArchiveSourceSeams{}, exitAction()));
             SourceState st;
             st.backoff = std::make_unique<Backoff>(s.sourceBackoffMs, s.sourceBackoffMaxMs);
             st.view.role = s.nodeEndpoints.size() > i && !s.nodeEndpoints[i] ? NodeRole::NOT_A_MEMBER : NodeRole::UNKNOWN;
@@ -380,18 +382,6 @@ private:
             std::fflush(stderr);
             std::_Exit(exit_code::SOFTWARE);
         };
-    }
-
-    // the archive wait loop's park: keeps the session's keepalives going while a control call waits
-    void invoker()
-    {
-        if (m_session && !m_inInvoker)
-        {
-            m_inInvoker = true;
-            m_session->client.doWork();
-            m_inInvoker = false;
-        }
-        std::this_thread::yield();
     }
 
     void log(rt::LogLevel level, const std::string &text)
@@ -1125,6 +1115,20 @@ private:
             }
 #endif
         }
+        if (m_waitLeave && nullptr == m_sources[*m_waitLeave].view.wait)
+        {
+            m_waitLeave.reset(); // it gives records again
+        }
+        if (m_waitLeave)
+        {
+            // not a mark (nothing is known about what it holds), and it does not hold the leader back
+            const std::size_t source = *m_waitLeave;
+            m_waitLeave.reset();
+            leave(source, Mark::NONE, std::string("its archive gives no record for now: ") +
+                m_sources[source].view.wait + " (recording " + std::to_string(m_waitRecording) + ")", 0, 0, now, tp, true,
+                !m_waitChanged);
+            m_waitChanged = false;
+        }
         for (const ar::SourceFault &fault : m_faults)
         {
             onLibraryFault(fault, now, tp);
@@ -1358,6 +1362,25 @@ private:
         }
     }
 
+    void onArchiveWait(std::size_t source, ar::ArchiveWait wait, const ar::RecordingKey &key) noexcept override
+    {
+        if (source < m_sources.size())
+        {
+            m_sources[source].view.wait = ar::ArchiveWait::NONE == wait ? nullptr : ar::archiveWaitName(wait);
+            m_waitRecording = key.recordingId;
+            m_waitChanged = true;
+        }
+    }
+
+    // once per listing: a waiting archive is left at each, also when its reason did not change since the last time
+    void onChainExhausted(std::size_t source) noexcept override
+    {
+        if (source < m_sources.size() && nullptr != m_sources[source].view.wait)
+        {
+            m_waitLeave = source;
+        }
+    }
+
     void onForeignEpochRecording(std::size_t, const ar::Recording &, std::int64_t) noexcept override
     {
         m_view.foreignEpochRecordings++;
@@ -1420,17 +1443,19 @@ private:
         v.foreignEpochRecordings = ar::ArchiveMetrics::get(m_metrics.foreignEpochRecordings);
         v.sourceStates.clear();
         v.loginRefusedBy.clear();
+        v.conflictedSources = 0;
         const std::vector<SourceView> vs = views(now);
         for (std::size_t i = 0; i < vs.size(); ++i)
         {
             const SourceView &s = vs[i];
+            v.conflictedSources += Mark::PAYLOAD_CONFLICT == s.mark ? 1 : 0;
             if (s.loginRefused)
             {
                 v.loginRefusedBy.push_back(m_names[i]);
             }
             v.sourceStates.push_back(std::string(nameOf(s.mark)) + "/" + nameOf(s.role) + "/" +
                 std::to_string(std::max<std::int64_t>(0, (s.blockedUntilNs - now) / MS)) + "ms" +
-                (budgetFull(s) ? "/budget-full" : ""));
+                (budgetFull(s) ? "/budget-full" : "") + (nullptr != s.wait ? std::string("/waiting ") + s.wait : ""));
         }
         m_viewBox.set(std::move(v));
     }
@@ -1463,7 +1488,6 @@ private:
     std::int64_t m_writerSinceNs = 0;
     int m_exit = 0;
     std::unique_ptr<SessionBundle> m_session;
-    bool m_inInvoker = false;
     bool m_probeInFlight = false;
     std::uint64_t m_probeTicket = 0;
     std::int64_t m_lastProbeSentNs = -1;
@@ -1496,6 +1520,9 @@ private:
     bool m_freshRead = true;
     bool m_reRead = false;
     std::optional<LeaveRequest> m_leaveRequest;
+    std::optional<std::size_t> m_waitLeave; // the source whose archive said wait at its last listing
+    std::int64_t m_waitRecording = -1;
+    bool m_waitChanged = false;             // since the last leave for it: said once, not at each try
     std::vector<ar::SourceFault> m_faults;
     std::optional<OpenReplay> m_open;
 

@@ -46,11 +46,8 @@ void TradeCore::onTradePathStart(MarketSeed seed)
     }
     for (MarketSeed::Market &s : seed.markets)
     {
-        Market *m = market(s.marketId);
-        if (nullptr == m)
-        {
-            continue;
-        }
+        m_anyTrade = m_anyTrade || !s.tape.empty() || !s.candles1m.empty();
+        Market *m = &m_markets[s.marketId]; // an expected market, or another one the market history holds
         for (const TradeRow &t : s.tape)
         {
             m->tape.push_back(t);
@@ -83,15 +80,16 @@ void TradeCore::onTradePathStart(MarketSeed seed)
 
 void TradeCore::onLiveTrade(const TradeRow &trade)
 {
-    if (!m_started || nullptr == market(trade.marketId))
+    if (!m_started)
     {
-        return; // never before the start; a market outside the set never reaches here (UNKNOWN_MARKET halts first)
+        return; // never before the start; a market id outside 1..64 never reaches here (UNKNOWN_MARKET halts first)
     }
     if (m_buffer.empty())
     {
         m_firstBufferedNs = m_monoNs();
     }
     m_buffer.push_back(trade);
+    m_anyTrade = true;
 }
 
 bool TradeCore::takeStart() noexcept
@@ -185,7 +183,7 @@ std::vector<std::pair<int, Frame>> TradeCore::flushDue(std::int64_t nowNs)
     for (auto &kv : byMarket)
     {
         const int id = kv.first;
-        Market &m = *market(id);
+        Market &m = m_markets[id]; // the first trades of a market the ME added make it here
         const std::vector<TradeRow> &trades = kv.second;
         for (const TradeRow &t : trades)
         {

@@ -58,6 +58,7 @@ const char *nameOf(Mark m) noexcept
 struct SourceState
 {
     Mark mark = Mark::NONE;
+    ar::ArchiveWait wait = ar::ArchiveWait::NONE; // why the archive gives no record for now (never a mark)
     std::int64_t blockedUntilNs = 0;
     std::string why;
 };
@@ -74,9 +75,9 @@ struct LeaveRequest
 class JournalFollow::Impl final : public ar::FrameSink, public ar::FollowObserver
 {
 public:
-    Impl(const DutyContext &context, const MarketDataSettings &s, TradeShared &shared, std::function<void()> invoker,
+    Impl(const DutyContext &context, const MarketDataSettings &s, TradeShared &shared,
         std::function<std::uint64_t()> egressSchemaRefusals, LiveTrades *live) :
-        m_context(context), m_settings(s), m_shared(shared), m_ledger(shared.ledger), m_invoker(std::move(invoker)),
+        m_context(context), m_settings(s), m_shared(shared), m_ledger(shared.ledger),
         m_egressSchemaRefusals(std::move(egressSchemaRefusals)), m_live(live),
         m_memo(s.journal.archives.size(), &shared.archiveMetrics)
     {
@@ -89,13 +90,16 @@ public:
         follow.probeInterval = std::chrono::milliseconds(s.sourceProbeMs);
         follow.backoff = std::chrono::milliseconds(s.sourceBackoffMs);
         follow.keyByArchiveId = false;
+#ifndef MD_NC_READ_TO_THE_END
+        follow.authoritative = true; // a trade a newer recording replaced is never read ("Sources", JournalFollow.h)
+#endif
         // every source presents the ME session's GATEWAY credential at archive connect (JournalSources.h)
         const std::vector<aa::ArchiveSourceConfig> configs = meJournalSourceConfigs(s);
         for (std::size_t i = 0; i < configs.size(); ++i)
         {
             const aa::ArchiveSourceConfig &config = configs[i];
             m_followers.push_back(std::make_unique<aa::ChainFollower>(i, config, follow, m_memo, context.aeron,
-                monitor(), [this] { invokerStep(); }, &shared.archiveMetrics, this, aa::ArchiveSourceSeams{},
+                monitor(), &shared.archiveMetrics, this, aa::ArchiveSourceSeams{},
                 [](const std::string &message) {
                     stderrLine(Priority::CRITICAL, "oe-marketdata: FATAL archive client: %s (exit 70)\n", message.c_str());
                     std::fflush(stderr);
@@ -115,6 +119,13 @@ public:
             setHalt(MdHalt::SOURCE_SCHEMA, "the ME egress carries an order schema other than version " +
                 std::to_string(cluster_tools::sbe_adapter::forwarder_codec::MATCH_VERSION) + ": never decoded "
                 "by guess");
+        }
+        if (!m_halts.has(MdHalt::HISTORY_CONFLICT))
+        {
+            if (const std::optional<std::string> conflict = m_ledger.conflict())
+            {
+                setHalt(MdHalt::HISTORY_CONFLICT, *conflict);
+            }
         }
         if (!m_started)
         {
@@ -220,7 +231,9 @@ public:
             m_view.refusals++;
             m_leave = LeaveRequest{ frame.sourceIndex, Mark::SCHEMA, std::string("frame refused by the journal gate: ") +
                 ar::refusalLabel(frame.reason) + " (the ME journal is schema " + std::to_string(ar::JOURNAL_SCHEMA_ID) +
-                " version " + std::to_string(ar::JOURNAL_SCHEMA_VERSION) + " only; never decoded by guess)" };
+                " versions " + std::to_string(ar::JOURNAL_SCHEMA_VERSION_MIN) + " to " +
+                std::to_string(ar::JOURNAL_SCHEMA_VERSION) + " only, record 6 from version " +
+                std::to_string(ar::MARKET_ADDED_SINCE_VERSION) + "; never decoded by guess)" };
         }
         catch (...)
         {
@@ -266,6 +279,34 @@ public:
         }
     }
 
+    void onArchiveWait(std::size_t source, ar::ArchiveWait wait, const ar::RecordingKey &key) noexcept override
+    {
+        if (source >= m_sources.size())
+        {
+            return;
+        }
+        m_sources[source].wait = wait;
+        m_waitRecording = key.recordingId;
+        if (ar::ArchiveWait::NONE == wait && nullptr != m_context.log)
+        {
+            m_context.log->push(rt::LogLevel::INFO, rt::Supervisor::monotonicNs(), "md-duty: journal source %zu gives "
+                "records again", source);
+        }
+    }
+
+    // once per listing: a waiting archive is left at each, also when its reason did not change since the last time
+    void onChainExhausted(std::size_t source) noexcept override
+    {
+#ifndef MD_NC_STAY_ON_A_WAITING_SOURCE
+        if (source < m_sources.size() && ar::ArchiveWait::NONE != m_sources[source].wait)
+        {
+            m_waitLeave = source;
+        }
+#else
+        (void)source;
+#endif
+    }
+
 private:
     std::shared_ptr<at::AeronFatalMonitor> monitor()
     {
@@ -278,17 +319,6 @@ private:
             m_ownMonitor = std::make_shared<at::AeronFatalMonitor>([](const std::string &) {});
         }
         return m_ownMonitor;
-    }
-
-    void invokerStep()
-    {
-        if (m_invoker && !m_inInvoker)
-        {
-            m_inInvoker = true;
-            m_invoker();
-            m_inInvoker = false;
-        }
-        std::this_thread::yield();
     }
 
     void log(rt::LogLevel level, const std::string &text)
@@ -306,7 +336,8 @@ private:
     bool latched() const noexcept
     {
         return m_halts.has(MdHalt::EPOCH_MISMATCH) || m_halts.has(MdHalt::SOURCE_SCHEMA) ||
-            m_halts.has(MdHalt::UNKNOWN_MARKET) || m_halts.has(MdHalt::JOURNAL_PREFIX_PURGED);
+            m_halts.has(MdHalt::UNKNOWN_MARKET) || m_halts.has(MdHalt::JOURNAL_PREFIX_PURGED) ||
+            m_halts.has(MdHalt::HISTORY_CONFLICT);
     }
 
     void setHalt(MdHalt h, const std::string &detail)
@@ -377,8 +408,11 @@ private:
                 m_detaching = false;
                 m_firstOfRead = true;
                 m_followers[i]->policy().attach(tp);
-                log(rt::LogLevel::INFO, "attaching journal source " + m_names[i] + " at journalSeq " +
-                    std::to_string(m_next));
+                if (ar::ArchiveWait::NONE == s.wait) // a waiting one is asked again each back-off: no line each time
+                {
+                    log(rt::LogLevel::INFO, "attaching journal source " + m_names[i] + " at journalSeq " +
+                        std::to_string(m_next));
+                }
                 return 1;
             }
         }
@@ -459,11 +493,15 @@ private:
         {
             s.mark = l.mark;
         }
+        const bool stillWaiting = ar::ArchiveWait::NONE != s.wait && s.why == l.why;
         s.why = l.why;
         s.blockedUntilNs = now + m_settings.sourceBackoffMs * MS;
-        m_view.switches++;
-        log(Mark::NONE == l.mark ? rt::LogLevel::WARN : rt::LogLevel::ERROR, "journal source " + m_names[l.source] +
-            " left: " + l.why);
+        if (!stillWaiting)
+        {
+            m_view.switches++;
+            log(Mark::NONE == l.mark ? rt::LogLevel::WARN : rt::LogLevel::ERROR, "journal source " + m_names[l.source] +
+                " left: " + l.why);
+        }
         if (m_current && *m_current == l.source && !m_detaching)
         {
             m_followers[l.source]->policy().detach(tp);
@@ -476,6 +514,7 @@ private:
         if (!m_current)
         {
             m_faults.clear();
+            m_waitLeave.reset();
             return;
         }
         const std::size_t cur = *m_current;
@@ -508,6 +547,14 @@ private:
             const LeaveRequest l = *m_faultLeave;
             m_faultLeave.reset();
             leave(l, now, tp);
+        }
+        if (m_waitLeave)
+        {
+            const std::size_t source = *m_waitLeave;
+            m_waitLeave.reset();
+            leave(LeaveRequest{ source, Mark::NONE, std::string("gives no record for now: ") +
+                ar::archiveWaitName(m_sources[source].wait) + " (recording " + std::to_string(m_waitRecording) + ")" },
+                now, tp);
         }
         for (const ar::SourceFault &f : m_faults)
         {
@@ -579,7 +626,7 @@ private:
         e.key = frame.key;
         e.endPosition = frame.endPosition;
         e.readAtNs = rt::Supervisor::monotonicNs();
-        switch (takeRecord(frame.bytes, frame.length, p.templateId, m_settings.expectedMarkets, e.trade))
+        switch (takeRecord(frame.bytes, frame.length, p.templateId, e.trade))
         {
             case Taken::TRADE:
                 e.hasTrade = true;
@@ -589,7 +636,7 @@ private:
             case Taken::UNKNOWN_MARKET:
                 setHalt(MdHalt::UNKNOWN_MARKET, "journalSeq " + std::to_string(p.journalSeq) + " is trade " +
                     std::to_string(e.trade.tradeId) + " of market " + std::to_string(e.trade.marketId) + ", outside "
-                    "MD_EXPECTED_MARKETS: neither stored nor skipped; a restart with the market in the set resumes here");
+                    "1.." + std::to_string(MARKET_ID_MAX_SERVED) + ": neither stored nor skipped");
                 return ar::SinkAction::ABORT;
             case Taken::BAD_RECORD:
                 if (!m_leave)
@@ -602,6 +649,11 @@ private:
         if (!m_ledger.push(e))
         {
             return ar::SinkAction::ABORT; // the pending list is full: read again later, nothing dropped
+        }
+        if (e.hasTrade && m_shared.served.add(e.trade.marketId))
+        {
+            log(rt::LogLevel::INFO, "market " + std::to_string(e.trade.marketId) + " is served now: its first trade is "
+                "journalSeq " + std::to_string(p.journalSeq));
         }
         if (Forward::START == v)
         {
@@ -683,7 +735,9 @@ private:
         v.marks.clear();
         for (const SourceState &s : m_sources)
         {
-            v.marks.push_back(std::string(nameOf(s.mark)) + (now < s.blockedUntilNs ? "/backoff " +
+            const std::string state = ar::ArchiveWait::NONE == s.wait ? std::string(nameOf(s.mark))
+                : std::string("WAITING ") + ar::archiveWaitName(s.wait);
+            v.marks.push_back(state + (now < s.blockedUntilNs ? "/backoff " +
                 std::to_string((s.blockedUntilNs - now) / MS) + " ms" : std::string()));
         }
         m_shared.view.set(v);
@@ -693,7 +747,6 @@ private:
     const MarketDataSettings &m_settings;
     TradeShared &m_shared;
     TradeLedger &m_ledger;
-    std::function<void()> m_invoker;
     std::function<std::uint64_t()> m_egressSchemaRefusals;
     LiveTrades *m_live;
     std::shared_ptr<at::AeronFatalMonitor> m_ownMonitor;
@@ -703,7 +756,6 @@ private:
     std::vector<std::string> m_names;
     std::optional<std::size_t> m_current;
     bool m_detaching = false;
-    bool m_inInvoker = false;
     bool m_started = false;
     std::int64_t m_next = 0;
     std::optional<std::int64_t> m_epoch;
@@ -711,6 +763,8 @@ private:
     bool m_reRead = false;
     std::optional<LeaveRequest> m_leave;
     std::optional<LeaveRequest> m_faultLeave;
+    std::optional<std::size_t> m_waitLeave;
+    std::int64_t m_waitRecording = -1;
     std::vector<ar::SourceFault> m_faults;
     TradeHalts m_halts;
     LiveEmitCursor m_liveEmit;
@@ -720,8 +774,8 @@ private:
 };
 
 JournalFollow::JournalFollow(const DutyContext &context, const MarketDataSettings &settings, TradeShared &shared,
-    std::function<void()> invoker, std::function<std::uint64_t()> egressSchemaRefusals, LiveTrades *live) :
-    m_impl(std::make_unique<Impl>(context, settings, shared, std::move(invoker), std::move(egressSchemaRefusals), live))
+    std::function<std::uint64_t()> egressSchemaRefusals, LiveTrades *live) :
+    m_impl(std::make_unique<Impl>(context, settings, shared, std::move(egressSchemaRefusals), live))
 {
 }
 

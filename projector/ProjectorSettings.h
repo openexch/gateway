@@ -61,7 +61,7 @@
 // The writer:
 //   _LEASE_MS 10000, _LEASE_POLL_MS 1000   the writer lease and the standby's poll
 //   _BATCH_EVENTS 256, _BATCH_MS 50, _QUEUE_EVENTS 4096
-//   _HEAD_PROBE_MS 1000, _HEAD_FRESH_MS 3000, _ARCHIVE_TIMEOUT_MS 5000, _RELIST_MS 1000, _SOURCE_BEHIND_MS 5000,
+//   _HEAD_PROBE_MS 1000, _HEAD_FRESH_MS 3000, _ARCHIVE_TIMEOUT_MS 5000, _SOURCE_BEHIND_MS 5000,
 //   _SOURCE_BACKOFF_MS 1000, _SOURCE_BACKOFF_MAX_MS 30000, _GAP_RETRY_MS 5000, _READY_LAG_MS 5000
 //   _BEAT_CANDIDATES 4096  answered head probes kept while the cursor is below their head (one per probe); past it the
 //                          oldest is dropped (counted in /health beatsDropped): the beat then waits for a newer probe
@@ -118,7 +118,6 @@ struct ProjectorSettings
     std::int64_t headProbeMs = 1000;
     std::int64_t headFreshMs = 3000;
     std::int64_t archiveTimeoutMs = 5000;
-    std::int64_t relistMs = 1000;
     std::int64_t sourceBehindMs = 5000;
     std::int64_t sourceBackoffMs = 1000;
     std::int64_t sourceBackoffMaxMs = 30'000;

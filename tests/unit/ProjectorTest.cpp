@@ -157,7 +157,7 @@ TEST(projector_settings_accepted_with_defaults)
     CHECK(4096 == s.beatCandidates);
     CHECK(3000 == s.pgStatementTimeoutMs && 1000 == s.pgRetryMs && 10'000 == s.pgIdleInTxTimeoutMs);
     CHECK(5 == s.pgKeepaliveIdleS && 2 == s.pgKeepaliveIntervalS && 3 == s.pgKeepaliveCount);
-    CHECK(5000 == s.archiveTimeoutMs && 1000 == s.relistMs && 5000 == s.sourceBehindMs);
+    CHECK(5000 == s.archiveTimeoutMs && 5000 == s.sourceBehindMs);
     CHECK(1000 == s.sourceBackoffMs && 30'000 == s.sourceBackoffMaxMs && 5000 == s.gapRetryMs);
     CHECK(3000 == s.nodeFreshMs && 3000 == s.nodeFirstRoundMs && 64 == s.sessionMaxInflight);
     CHECK(100 == s.queryRateCount && 1000 == s.queryRatePeriodMs && 200 == s.queryBurst);

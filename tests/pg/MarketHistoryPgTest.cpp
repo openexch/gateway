@@ -396,9 +396,15 @@ TEST(md_history_another_writer)
     CHECK(0 == error.rfind(ANOTHER_WRITER_TEXT, 0));
     // another epoch
     CHECK(Commit::ANOTHER_WRITER == commitBatch(c, T, batch(31, 32, EPOCH + 1, 99'002), 0, error));
-    // a trade id stored already
-    CHECK(Commit::ANOTHER_WRITER == commitBatch(c, T, batch(31, 32, EPOCH, j.front().trade.tradeId), 0, error));
+    // a trade stored already, the same one
+    CommitBatch same = batch(31, 32, EPOCH, 0);
+    same.trades.front() = j.front().trade;
+    CHECK(Commit::ANOTHER_WRITER == commitBatch(c, T, same, 0, error));
     std::printf("stored already: %s\n", error.c_str());
+    // its id again with other content: not another writer, the history and the engine disagree
+    same.trades.front().quantity += 1;
+    CHECK(Commit::CONFLICT == commitBatch(c, T, same, 0, error));
+    std::printf("other content: %s\n", error.c_str());
     CHECK("31" == gwtest::sql(url, "SELECT last_journal_seq FROM md_state"));
     checkTrades(url, tradesOf(j));
 }
@@ -477,7 +483,8 @@ TEST(md_writer_outage)
     s.retryMs = 200;
     s.commitBatch = 64;
     s.commitIntervalMs = 20;
-    HistoryWriter w(s, ledger);
+    ServedMarkets served({ 1, 2, 3 });
+    HistoryWriter w(s, ledger, served);
     CHECK(0 == w.startCheck());
     CHECK(ledger.stateKnown());
     w.start();
@@ -539,10 +546,10 @@ TEST(md_live_start_and_candles_route)
     TradeLedger ledger(16);
     HistoryWriterSettings s;
     s.pg = options(url);
-    s.markets = { 1, 2, 3 };
     s.recentTrades = 5;
     s.candleHistory = 10;
-    HistoryWriter w(s, ledger);
+    ServedMarkets served({ 1, 2 }); // market 3 was added after the genesis: the history alone names it
+    HistoryWriter w(s, ledger, served);
     w.arrivalClockUs = [clock] { return clock; };
     CHECK(0 == w.startCheck());
     const WriterReport r = ledger.collect();
@@ -550,6 +557,7 @@ TEST(md_live_start_and_candles_route)
     if (r.seed)
     {
         CHECK(3 == r.seed->markets.size());
+        CHECK((served.ids() == std::vector<int>{ 1, 2, 3 }));
         const auto candles = aggregate(set);
         for (const MarketSeed::Market &m : r.seed->markets)
         {
@@ -588,7 +596,6 @@ TEST(md_live_start_and_candles_route)
     CandleRouteSettings rs;
     rs.pg = options(url);
     rs.pg.statementTimeoutMs = 1000;
-    rs.expectedMarkets = { 1, 2, 3 };
     rs.limitMax = 500;
     CandleRoute route(rs);
     route.start();
@@ -611,6 +618,8 @@ TEST(md_live_start_and_candles_route)
     const std::string body = renderCandlesBody(2, "5m", newest);
     RestAnswer a = get("/api/candles?marketId=2&interval=5m&limit=7");
     CHECK_MSG(200 == a.status && body == a.body, std::to_string(a.status) + " " + a.body);
+    a = get("/api/candles?marketId=40&interval=5m&limit=7"); // a market the history holds nothing of
+    CHECK_MSG(200 == a.status && renderCandlesBody(40, "5m", {}) == a.body, std::to_string(a.status) + " " + a.body);
     for (int outage = 1; outage <= 2; ++outage)
     {
         gwtest::run("GW_TEST_PG_PAUSE");

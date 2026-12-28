@@ -35,7 +35,7 @@
 // Decode: Decoder::decode() checks the frame before any field is read, and refuses it, counted by reason, when
 //   - it is shorter than its header, its block or a group it declares (truncated),
 //   - its header names another schema id (wrong_schema) or any version other than the exact one this build speaks
-//     (wrong_version: a v13 or a v15 frame is refused by name, never read with v14 offsets),
+//     (wrong_version: a v14 or a v16 frame is refused by name, never read with v15 offsets),
 //   - its template is neither one the gateway reads nor one it ignores (unknown_template),
 //   - its block length or a group's entry block length differs from the schema's (wrong_block_length,
 //     wrong_group_block_length: the version is exact, so the lengths are too),
@@ -43,15 +43,16 @@
 //   - an enum field holds a value the schema does not name (bad_value). A reason is the exception (the reason of a
 //     reject or an order event, gateReason and the gateReasons bits): a value the schema does not name is delivered as
 //     it came, because the frame says more than its reason (the order was refused, the gate closed) and a reason is
-//     only shown (Rest.h, reasonName and gateReasonsJson). NULL_VALUE stays refused.
+//     only shown (Rest.h, reasonName and gateReasonsJson). A gate closed for such a reason reads SUSPENDED whatever its
+//     state field says. NULL_VALUE stays refused.
 // A frame is delivered to the handler only after it decoded completely once: every value of every entry is read and
 // checked before the first handler call, so a refusal never leaves a handler with part of a batch. decode() never
 // throws (nothing, std::exception or not, leaves it) and never reads outside [payload, payload + length).
 //
 // Ignored templates (IGNORED_TEMPLATES): frames the core sends on a channel the gateway subscribes to, or that reach
 // it before its channel mask applies, that the gateway has no reader for (OrderFault, a CONTROL broadcast; the
-// settlement broadcasts, see below; StartCheckState, a CONTROL broadcast, and ReferencePriceAck). One that passes the same header, version and length checks is
-// counted by template (DecodeCounters::ignored), delivered to no one and not refused; a malformed one is refused like
+// settle fault broadcast, see below; StartCheckState, a CONTROL broadcast, and ReferencePriceAck). One that passes the
+// same header, version and length checks is counted by template (DecodeCounters::ignored), delivered to no one and not refused; a malformed one is refused like
 // any other frame. Any other template stays unknown_template.
 //
 // Handler contract: a ReplyHandler method must not throw. One that throws anyway stops that frame's delivery at the
@@ -71,7 +72,7 @@ inline constexpr std::uint16_t MONEY_SCHEMA_VERSION = money::MessageHeader::sbeS
 // The lowest version of this build's schema generation, which a core of the generation takes in every state: what a
 // sender stamps until the core's own frames name another one. A constant of its own, not the codecs' version: that one
 // moves with every schema change inside the generation, this one does not.
-inline constexpr std::uint16_t MONEY_GENERATION_LOWEST_VERSION = 14;
+inline constexpr std::uint16_t MONEY_GENERATION_LOWEST_VERSION = 15;
 static_assert(MONEY_GENERATION_LOWEST_VERSION <= MONEY_SCHEMA_VERSION, "the codecs are older than the schema generation");
 inline constexpr std::size_t HEADER_LENGTH = money::MessageHeader::encodedLength();
 
@@ -105,12 +106,11 @@ inline constexpr std::uint16_t ORDER_EVENTS_PAGE = 115;
 inline constexpr std::uint16_t ORDER_EVENTS_END = 116;
 inline constexpr std::uint16_t USER_BALANCES = 117;
 inline constexpr std::uint16_t ORDER_FAULT = 113;
-inline constexpr std::uint16_t SETTLEMENT_APPLIED = 13;
 inline constexpr std::uint16_t SETTLE_FAULT = 21;
-inline constexpr std::uint16_t SETTLEMENT_APPLIED_BATCH = 24;
 inline constexpr std::uint16_t CORE_CONFIG_REPORT = 118;
 inline constexpr std::uint16_t REFERENCE_PRICE_ACK = 119;
 inline constexpr std::uint16_t START_CHECK_STATE = 120;
+inline constexpr std::uint16_t EXCHANGE_HOLD_STATE = 124;
 }
 
 // The schema's name of a template id, "unknown" for an id outside the gateway's sets.
@@ -127,11 +127,25 @@ inline constexpr std::array<std::uint16_t, 19> DECODED_TEMPLATES = { tid::BALANC
     tid::ORDER_EVENTS_END, tid::USER_BALANCES, tid::CORE_CONFIG_REPORT };
 // What the core sends on the channels the gateway subscribes to (ACKS and CONTROL; every reply to a command it sends
 // is in DECODED_TEMPLATES) that the gateway does not read: CoreEventPublisher.onOrderFault, BROADCAST on CH_CONTROL.
-// Also the CH_SETTLEMENTS broadcasts (SettlementApplied, SettleFault, SettlementAppliedBatch): the core opens a new
-// session with every legacy channel until its RegisterSession lands, so these can arrive before the session's real
-// mask applies.
-inline constexpr std::array<std::uint16_t, 6> IGNORED_TEMPLATES = { tid::ORDER_FAULT, tid::SETTLEMENT_APPLIED,
-    tid::SETTLE_FAULT, tid::SETTLEMENT_APPLIED_BATCH, tid::REFERENCE_PRICE_ACK, tid::START_CHECK_STATE };
+// Also the CH_SETTLEMENTS broadcast (SettleFault): the core opens a new session with every channel until its
+// RegisterSession lands, so it can arrive before the session's real mask applies. ExchangeHoldState (a CH_CONTROL
+// broadcast): what it means for a client is in the global gate's reasons.
+inline constexpr std::array<std::uint16_t, 5> IGNORED_TEMPLATES = { tid::ORDER_FAULT, tid::SETTLE_FAULT,
+    tid::REFERENCE_PRICE_ACK, tid::START_CHECK_STATE, tid::EXCHANGE_HOLD_STATE };
+
+// ---- reasons this build's schema does not name
+//
+// A newer core can close the gate, or refuse a request, for a reason this build has no name for. The frame is still
+// read: the reason is kept as the number it came with, a gate with such a reason reads as closed, and a refusal is
+// answered as a refusal. Every other unnamed enum value refuses the frame (Refusal::BAD_VALUE), and so does 255, which
+// is SBE's "no value".
+bool named(money::CoreRejectReason::Value reason) noexcept;
+bool named(money::RejectReason::Value reason) noexcept;
+// The bits of a GateReasons set that no reason of the schema stands for.
+std::uint32_t unnamedGateReasons(std::uint32_t bits) noexcept;
+// For the log: the schema's name, or "reason <n>" for a value it does not name.
+std::string logName(money::CoreRejectReason::Value reason);
+std::string logName(money::RejectReason::Value reason);
 
 // ---- commands (gateway -> core) ----
 
@@ -260,7 +274,7 @@ struct AdmissionState
     bool circuitBreaker = false;
     std::int64_t atUs = 0; // epoch microseconds of the core cluster time
     std::int64_t logPosition = 0;
-    std::uint32_t gateReasons = 0; // GateReasons bits, also ones the schema does not name
+    std::uint32_t gateReasons = 0; // GateReasons bits; with an unnamed one gateState is SUSPENDED
     money::HaltedBy::Value haltedBy = money::HaltedBy::NONE; // NONE exactly when circuitBreaker is false
     bool operator==(const AdmissionState &) const = default;
 };
@@ -434,9 +448,12 @@ struct CoreConfigHead
     std::uint32_t configVersion = 0;
     std::uint32_t behaviorVersion = 0;
     std::uint32_t limitsVersion = 0;
-    std::int64_t requestTtlMs = 0;
-    std::int32_t requestPerUserCap = 0;
+    std::int64_t orderRequestTtlMs = 0; // how long the core remembers the key of an order request
+    std::int64_t moneyRequestTtlMs = 0; // and of a deposit or a withdrawal
     std::int32_t orderEventRingCapacity = 0;
+    std::int32_t maxRememberedRequests = 0; // the bounds of the whole exchange, 0 while none is recorded
+    std::int32_t maxUsers = 0;
+    std::int32_t maxOpenOrders = 0;
     money::GateState::Value gateState = money::GateState::OPEN;
     std::uint32_t gateReasons = 0;
     std::int64_t asOfLogPosition = 0;
@@ -587,7 +604,7 @@ struct RefusalRecord
 };
 
 // One line naming the reason and what the frame carried, e.g.
-// "money frame refused: wrong_version (version 13, this build reads schema 2 version 14 only), template 110 AdminAck,
+// "money frame refused: wrong_version (version 14, this build reads schema 2 version 15 only), template 110 AdminAck,
 // 24 bytes".
 std::string describe(const RefusalRecord &record);
 

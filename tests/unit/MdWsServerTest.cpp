@@ -407,7 +407,6 @@ TEST(md_ws_source_quota_follows_the_forwarded_client)
         std::atomic<bool> answer{ false };
         std::atomic<int> reads{ 0 };
         CandleRouteSettings rs;
-        rs.expectedMarkets = { 1 };
         CandleRoute route(rs, [&](const CandleQuery &, std::vector<CandleRow> &, std::string &) {
             reads++;
             while (!answer.load())
@@ -475,6 +474,9 @@ TEST(md_ws_source_quota_ignores_forwarding_from_an_untrusted_peer)
         Client first;
         Client second;
         CHECK(first.connect(front.port(), 0, { { "X-Forwarded-For", "198.51.100.1" } }));
+        // The client has its 101 before the server has seen that write complete, and until then the upgrade is pending
+        // (a cap of 1 here). An open connection the duty thread knows is no longer pending.
+        CHECK(front.waitFor([&] { return 1 == front.open().size(); }, 3000));
         CHECK(second.connect(front.port(), 0, { { "X-Forwarded-For", "198.51.100.2" } }));
         Client third;
         CHECK_MSG(!third.connect(front.port(), 0, { { "X-Forwarded-For", "198.51.100.3" } }) && 429 == third.status,

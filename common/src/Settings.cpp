@@ -55,8 +55,9 @@
 // oe-stream only:
 //   STREAM_BALANCE_STREAM on|off (on), STREAM_EVENT_WINDOW 65536, STREAM_REPLAY_PAGE 1024, STREAM_GAP_BUFFER_EVENTS
 //   65536, STREAM_QUERY_RATE 50/s + _BURST 50, STREAM_USER_LINGER_MS 30000, STREAM_HEAD_PROBE_MS 5000,
-//   STREAM_READY_STALE_MS 15000, STREAM_HEARTBEAT_MS 5000, STREAM_WS_QUEUE_MESSAGES 256, STREAM_WS_QUEUE_BYTES
-//   1048576, STREAM_WS_AUTH_TIMEOUT_MS 5000, STREAM_WS_PING_MS 15000, STREAM_WS_IDLE_MS 60000, STREAM_PG_AUTH_POOL 1,
+//   STREAM_READY_STALE_MS 15000, STREAM_HEARTBEAT_MS 5000, STREAM_WS_QUEUE_MESSAGES 2048, STREAM_WS_QUEUE_BYTES
+//   2097152, STREAM_WS_QUEUE_TOTAL_BYTES 67108864 (every connection's queue together, not below STREAM_WS_QUEUE_BYTES),
+//   STREAM_WS_AUTH_TIMEOUT_MS 5000, STREAM_WS_PING_MS 15000, STREAM_WS_IDLE_MS 60000, STREAM_PG_AUTH_POOL 1,
 //   STREAM_REQUEST_TIMEOUT_MS 5000 (the deadline of one core query: a snapshot page, a balance read, a replay page, a
 //   head probe), STREAM_WS_MAX_MESSAGE_BYTES 65536 (a client frame above it closes the connection, 1009),
 //   STREAM_PG_QUEUE 64, STREAM_PG_STATEMENT_TIMEOUT_MS 2000, STREAM_PG_RETRY_MS 1000 (demo token lookups: the auth pool's
@@ -1355,6 +1356,12 @@ ParseResult<StreamSettings> parseStreamSettings(const Environment &env, const rt
     s.heartbeatMs = r.positive("STREAM_HEARTBEAT_MS", s.heartbeatMs);
     s.wsQueueMessages = r.positive("STREAM_WS_QUEUE_MESSAGES", s.wsQueueMessages);
     s.wsQueueBytes = r.positive("STREAM_WS_QUEUE_BYTES", s.wsQueueBytes);
+    s.wsQueueTotalBytes = r.positive("STREAM_WS_QUEUE_TOTAL_BYTES", s.wsQueueTotalBytes);
+    if (s.wsQueueTotalBytes < s.wsQueueBytes)
+    {
+        r.problem("STREAM_WS_QUEUE_TOTAL_BYTES (" + std::to_string(s.wsQueueTotalBytes) + ") must not be below "
+            "STREAM_WS_QUEUE_BYTES (" + std::to_string(s.wsQueueBytes) + "): one connection could never reach its own bound");
+    }
     s.tokenLookupRate = r.rate("STREAM_TOKEN_LOOKUP_RATE", "60/min");
     s.tokenLookupBurst = r.positive("STREAM_TOKEN_LOOKUP_BURST", s.tokenLookupBurst);
     // STREAM_WS_BIND is loopback only (parseCommon refuses any other address): the peer is always a proxy

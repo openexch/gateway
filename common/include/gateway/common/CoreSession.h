@@ -71,8 +71,9 @@
 // the core broadcasts on CONTROL) is counted by template (wire_ignored) and never logged.
 //
 // Readiness. fillStatus() writes what /ready reads: connected (client CONNECTED), registered (ack), config
-// loaded (a recorded CoreConfig was read), global gate OPEN, the time of the last successful keepalive offer, the
-// timeout streak (deadlines missed in a row; one reply clears it), and the storage-starvation bit.
+// loaded (a recorded CoreConfig was read; its version and log position go to /health), global gate OPEN, the time of
+// the last successful keepalive offer, the timeout streak (deadlines missed in a row; one reply clears it), and the
+// storage-starvation bit.
 //
 // Storage starvation. A connect attempt the media driver refuses for storage space (its detail classified by
 // cluster_tools::runtime::isStorageSpaceError) starts an episode; a successful connect or a failure for another reason
@@ -244,6 +245,8 @@ public:
         s.coreUnknownVersion = m_coreUnknownVersion;
         s.lastKeepaliveOfferNs = m_lastKeepaliveNs;
         s.configLoaded = m_config.current().loaded();
+        s.configVersion = m_config.current().head.configVersion;
+        s.configLogPosition = m_config.asOfLogPosition();
         s.gateOpen = m_config.current().gateOpen();
         const GateView &gate = m_config.current().global;
         s.startCheckMs = m_startCheckSinceNs >= 0 && START_CHECK_BIT == gate.reasons
@@ -822,8 +825,24 @@ private:
 
     static constexpr std::uint32_t START_CHECK_BIT = 1u << wire::money::GateReason::START_CHECK;
 
-    // How long the core has been checking itself after a leader change. Every leader change has such a check and it
-    // ends within milliseconds; one that lasts START_CHECK_QUIET_MS is logged once.
+    // The core closed a gate for a reason this build's schema does not name: the gate reads as closed, and each such
+    // reason is logged once.
+    void noteUnnamedGateReasons(std::int32_t marketId, std::uint32_t reasons)
+    {
+        const std::uint32_t fresh = wire::unnamedGateReasons(reasons) & ~m_unnamedGateReasonsLogged;
+        if (0 == fresh)
+        {
+            return;
+        }
+        m_unnamedGateReasonsLogged |= fresh;
+        logLine(cluster_tools::runtime::LogLevel::WARN,
+            "session: the core closed the gate of market %d (0 is the whole exchange) for a reason this build does not know "
+            "(gate reasons 0x%08x): order entry reads as closed; the core is newer than this build", marketId, reasons);
+    }
+
+    // How long the core has been checking itself. Every leader change has such a check and it ends within milliseconds;
+    // after a stop of the whole core it stays open until an operator passes it. One that lasts START_CHECK_QUIET_MS is
+    // logged once.
     void watchStartCheck(std::int64_t now)
     {
         const GateView &gate = m_config.current().global;
@@ -842,8 +861,8 @@ private:
             m_startCheckLogged = true;
             m_counters.startCheckWarnings++;
             logLine(cluster_tools::runtime::LogLevel::WARN,
-                "session: the core has been checking itself after a leader change for %" PRId64
-                " ms; new orders and withdrawals are not taken", (now - m_startCheckSinceNs) / MS);
+                "session: the core has been checking itself after a restart or a leader change, or waiting for an operator to "
+                "open it, for %" PRId64 " ms; new orders and withdrawals are not taken", (now - m_startCheckSinceNs) / MS);
         }
     }
 
@@ -946,6 +965,7 @@ private:
 
     void onAdmissionState(const wire::AdmissionState &admission) override
     {
+        noteUnnamedGateReasons(admission.marketId, admission.gateReasons);
         m_config.onAdmission(admission);
         if (nullptr != m_listener)
         {
@@ -1161,10 +1181,15 @@ private:
     {
         m_frameTemplate = wire::tid::CORE_CONFIG_REPORT;
         m_frameCorrelation = head.correlationId;
+        noteUnnamedGateReasons(0, head.gateReasons);
         m_config.beginReport(head);
     }
 
-    void onCoreConfigMarket(const wire::MarketConfig &market) override { m_config.addMarket(market); }
+    void onCoreConfigMarket(const wire::MarketConfig &market) override
+    {
+        noteUnnamedGateReasons(market.marketId, market.gateReasons);
+        m_config.addMarket(market);
+    }
     void onCoreConfigAsset(const wire::AssetConfig &asset) override { m_config.addAsset(asset); }
 
     void onDepositAck(const wire::MoneyAck &ack) override
@@ -1260,6 +1285,7 @@ private:
     std::int32_t m_coreUnknownVersion = -1;
     std::int64_t m_startCheckSinceNs = -1; // the first duty cycle that saw the global gate closed by START_CHECK
     bool m_startCheckLogged = false;
+    std::uint32_t m_unnamedGateReasonsLogged = 0;
     int m_exitCode = 0;
     cluster_tools::runtime::StorageStarvation m_storage;
     cluster_tools::runtime::ClientStorageFeed<Client> m_storageFeed;

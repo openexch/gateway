@@ -105,7 +105,7 @@ TEST(md_live_golden_frames)
     {
         LiveRig rig;
         rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-        rig.egress(JAVA_BOOK_SNAPSHOT_20x20); // market 3
+        rig.data(JAVA_BOOK_SNAPSHOT_20x20); // market 3
         rig.start(seedTrades());
         auto c = rig.open(1);
         CHECK(1 == c->frames.size() && FrameType::TICKERS == c->frames[0].type);
@@ -156,7 +156,7 @@ TEST(md_live_subscribe_order_and_refresh)
 {
     LiveRig rig;
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-    rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
+    rig.data(JAVA_BOOK_SNAPSHOT_20x20);
     rig.start(seedTrades());
     auto c = rig.open(1);
     rig.core.subscribe(1, 3, rig.now);
@@ -195,7 +195,7 @@ TEST(md_live_history_down_at_start)
     {
         LiveRig rig;
         rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-        rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
+        rig.data(JAVA_BOOK_SNAPSHOT_20x20);
         auto bare = rig.open(1);
         auto sub = rig.open(2);
         rig.core.subscribe(2, 3, rig.now);
@@ -236,7 +236,7 @@ TEST(md_live_each_trade_once)
 {
     LiveRig rig({ 1, 2, 3 }, 50, 200);
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-    rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
+    rig.data(JAVA_BOOK_SNAPSHOT_20x20);
     rig.start(seedTrades());
     auto early = rig.open(1);
     rig.core.subscribe(1, 3, rig.now);
@@ -351,10 +351,10 @@ TEST(md_live_no_party_fields)
     put(93, 913'371'005);
     put(101, 913'371'006);
     TradeRow row;
-    CHECK(Taken::TRADE == takeRecord(b.data(), b.size(), 1, { 1, 2, 3 }, row));
+    CHECK(Taken::TRADE == takeRecord(b.data(), b.size(), 1, row));
     LiveRig rig;
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-    rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
+    rig.data(JAVA_BOOK_SNAPSHOT_20x20);
     std::vector<TradeRow> history = seedTrades();
     history.push_back(row);
     rig.start(history);
@@ -412,21 +412,67 @@ std::string detailOf(const RestAnswer &a)
 
 }
 
+// The first trades of a market outside MD_EXPECTED_MARKETS, on a running trade path: its tape, ticker and candles are
+// made from them, a subscriber of it gets them, and the other markets' trades go on in the same flush.
+TEST(md_live_added_market)
+{
+    LiveRig rig; // expected 1,2,3
+    rig.start(seedTrades());
+    auto client = rig.open(1);
+    TradeRow t;
+    t.marketId = 7;
+    t.tradeId = 9001;
+    t.price = 250'000'000;
+    t.quantity = 3;
+    t.takerIsBuy = true;
+    t.executedAtUs = rig.wallUs;
+    t.journalSeq = 9001;
+    rig.served.add(7); // what the journal follower does with the record
+    rig.core.subscribe(1, 7, rig.now);
+    TradeRow other = t;
+    other.marketId = 1;
+    other.tradeId = other.journalSeq = 9002;
+    const std::size_t before = client->frames.size();
+    rig.live(t);
+    rig.live(other);
+    rig.cycle(25);
+    bool trade = false;
+    bool candle = false;
+    for (std::size_t i = before; i < client->frames.size(); ++i)
+    {
+        const json::object o = json::parse(client->frames[i].text).as_object();
+        CHECK(!o.contains("marketId") || 7 == o.at("marketId").as_int64());
+        trade = trade || (FrameType::TRADES_BATCH == client->frames[i].type &&
+            "9001" == o.at("trades").as_array().at(0).as_object().at("tradeId").as_string());
+        candle = candle || FrameType::CANDLE_UPDATE == client->frames[i].type;
+    }
+    CHECK(trade && candle);
+    CHECK(std::string::npos != rig.trades.tape(7).text->find("\"9001\"") &&
+        std::string::npos == rig.trades.tape(7).text->find("\"9002\""));
+    CHECK(std::string::npos != rig.trades.tape(1).text->find("\"9002\""));
+    CHECK(std::string::npos != rig.trades.tickers().text->find("\"marketId\":7,"));
+
+    // after a restart the seed carries it although MD_EXPECTED_MARKETS does not
+    LiveRig again;
+    again.start({ t });
+    CHECK(std::string::npos != again.trades.tape(7).text->find("\"9001\""));
+}
+
 TEST(md_candles_route_parameters)
 {
     CandleRouteSettings s;
-    s.expectedMarkets = { 1, 2, 3 };
     s.limitMax = 500;
     CandleQuery q;
     RestAnswer bad;
-    CHECK(parseCandleQuery("marketId=3&interval=5m&limit=200", s.expectedMarkets, 500, q, bad));
+    CHECK(parseCandleQuery("marketId=3&interval=5m&limit=200", 500, q, bad));
     CHECK(3 == q.marketId && 300 == q.intervalS && 200 == q.limit && "5m" == q.interval);
-    CHECK(parseCandleQuery("limit=9000&interval=1d&marketId=1", s.expectedMarkets, 500, q, bad) && 500 == q.limit &&
+    CHECK(parseCandleQuery("limit=9000&interval=1d&marketId=1", 500, q, bad) && 500 == q.limit &&
         86'400 == q.intervalS);
     // every missing or unknown value is 400 naming the field: no silent default
     const std::vector<std::pair<std::string, std::string>> cases = { { "", "marketId" },
         { "interval=1m&limit=5", "marketId" }, { "marketId=&interval=1m&limit=5", "marketId" },
-        { "marketId=4&interval=1m&limit=5", "marketId" }, { "marketId=x&interval=1m&limit=5", "marketId" },
+        { "marketId=65&interval=1m&limit=5", "marketId" }, { "marketId=0&interval=1m&limit=5", "marketId" },
+        { "marketId=x&interval=1m&limit=5", "marketId" },
         { "marketId=1&limit=5", "interval" }, { "marketId=1&interval=2m&limit=5", "interval" },
         { "marketId=1&interval=1m", "limit" }, { "marketId=1&interval=1m&limit=0", "limit" },
         { "marketId=1&interval=1m&limit=-3", "limit" }, { "marketId=1&interval=1m&limit=5&symbol=BTC", "symbol" },
@@ -434,15 +480,16 @@ TEST(md_candles_route_parameters)
     for (const auto &c : cases)
     {
         bad = RestAnswer{};
-        const bool ok = parseCandleQuery(c.first, s.expectedMarkets, 500, q, bad);
+        const bool ok = parseCandleQuery(c.first, 500, q, bad);
         CHECK_MSG(!ok && 400 == bad.status && c.second == detailOf(bad), "'" + c.first + "' -> " + bad.body);
     }
+    // any market id 1..64 may be asked for, whether anything of it arrived or not
+    CHECK(parseCandleQuery("marketId=64&interval=1m&limit=5", 500, q, bad) && 64 == q.marketId);
 }
 
 TEST(md_candles_route_body)
 {
     CandleRouteSettings s;
-    s.expectedMarkets = { 1, 2, 3 };
     s.limitMax = 2;
     CandleQuery asked;
     CandleRoute route(s, [&asked](const CandleQuery &q, std::vector<CandleRow> &out, std::string &) {
@@ -471,7 +518,6 @@ TEST(md_candles_route_body)
 TEST(md_candles_route_history_down)
 {
     CandleRouteSettings s;
-    s.expectedMarkets = { 1, 2, 3 };
     CandleRoute route(s, [](const CandleQuery &, std::vector<CandleRow> &, std::string &error) {
         error = "connection refused";
         return false;
@@ -490,7 +536,6 @@ TEST(md_candles_route_history_down)
 TEST(md_candles_route_cors)
 {
     CandleRouteSettings s;
-    s.expectedMarkets = { 1, 2, 3 };
     s.corsOrigins = { "https://app.example.test" };
     CandleRoute route(s, [](const CandleQuery &, std::vector<CandleRow> &, std::string &) { return true; });
     route.start();

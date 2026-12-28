@@ -1,7 +1,6 @@
 #include "gateway/common/Rest.h"
 
 #include <cstring>
-#include <exception>
 #include <limits>
 
 #include "gateway/common/Api.h"
@@ -425,43 +424,42 @@ const char *nameOf(money::EventKind::Value v)
     return money::EventKind::c_str(v);
 }
 
-namespace {
-
-template<typename E>
-std::string nameOrNumber(typename E::Value reason)
-{
-    try
-    {
-        return E::c_str(reason);
-    }
-    catch (const std::exception &)
-    {
-        return "REASON_" + std::to_string(static_cast<unsigned>(reason));
-    }
-}
-
-}
-
-std::string reasonName(money::CoreRejectReason::Value reason)
-{
-    return nameOrNumber<money::CoreRejectReason>(reason);
-}
-
-std::string reasonName(money::RejectReason::Value reason)
-{
-    return nameOrNumber<money::RejectReason>(reason);
-}
-
 bool terminal(money::OrderStatus::Value v)
 {
     return money::OrderStatus::FILLED == v || money::OrderStatus::CANCELLED == v || money::OrderStatus::REJECTED == v ||
         money::OrderStatus::EXPIRED == v;
 }
 
+namespace {
+constexpr const char *UNKNOWN_REASON = "OTHER";
+}
+
+const char *reasonName(money::CoreRejectReason::Value reason) noexcept
+{
+    switch (reason)
+    {
+        case money::CoreRejectReason::EXCHANGE_HELD: return api::code::EXCHANGE_PAUSED;
+        case money::CoreRejectReason::EXCHANGE_SEALED: return api::code::EXCHANGE_CLOSED;
+        default: return wire::named(reason) ? money::CoreRejectReason::c_str(reason) : UNKNOWN_REASON;
+    }
+}
+
+const char *reasonName(money::RejectReason::Value reason) noexcept
+{
+    switch (reason)
+    {
+        case money::RejectReason::EXCHANGE_HELD: return api::code::EXCHANGE_PAUSED;
+        case money::RejectReason::EXCHANGE_SEALED: return api::code::EXCHANGE_CLOSED;
+        default: return wire::named(reason) ? money::RejectReason::c_str(reason) : UNKNOWN_REASON;
+    }
+}
+
 std::string gateReasonsJson(std::uint32_t bits)
 {
     std::string out = "[";
     bool first = true;
+    const std::uint32_t unknown = wire::unnamedGateReasons(bits);
+    bits &= ~unknown;
     for (unsigned b = 0; b < 32; ++b)
     {
         if (0 == (bits & (1u << b)))
@@ -469,17 +467,14 @@ std::string gateReasonsJson(std::uint32_t bits)
             continue;
         }
         const auto value = static_cast<money::GateReason::Value>(b);
-        std::string name;
-        try
-        {
-            name = money::GateReason::c_str(value);
-        }
-        catch (...)
-        {
-            name = "BIT_" + std::to_string(b); // a reason this build's schema does not name
-        }
+        const char *name = money::GateReason::EXCHANGE_HELD == value ? api::code::EXCHANGE_PAUSED
+            : money::GateReason::EXCHANGE_SEALED == value ? api::code::EXCHANGE_CLOSED : money::GateReason::c_str(value);
         out += (first ? "" : ",") + api::quote(name);
         first = false;
+    }
+    if (0 != unknown)
+    {
+        out += (first ? "" : ",") + api::quote(UNKNOWN_REASON);
     }
     return out + "]";
 }
@@ -489,11 +484,26 @@ std::string haltedByJson(money::HaltedBy::Value haltedBy)
     return api::quote(money::HaltedBy::c_str(haltedBy));
 }
 
-const char *unavailableText(std::string_view code) noexcept
+const char *unavailableText(const Mapping &m) noexcept
 {
+    const std::string_view code = m.code;
+    if (m.unknown)
+    {
+        return "the exchange did not take the request and gave a reason this gateway does not know; send the same "
+            "request again later";
+    }
+    if (api::code::EXCHANGE_PAUSED == code)
+    {
+        return "the exchange is paused; nothing was recorded, send the same request again when it is open";
+    }
+    if (api::code::EXCHANGE_CLOSED == code)
+    {
+        return "this exchange has closed for good; nothing was recorded, do not send the request here again";
+    }
     if (api::code::START_CHECK == code)
     {
-        return "the exchange is checking itself after a leader change; nothing was recorded, send the same request again";
+        return "the exchange is checking itself after a restart; new orders and withdrawals wait. Nothing was recorded, "
+            "send the same request again";
     }
     if (api::code::CORE_BEHIND == code)
     {
@@ -502,6 +512,14 @@ const char *unavailableText(std::string_view code) noexcept
     if (api::code::MATCH_BEHIND == code)
     {
         return "the exchange is closed: its matching engine is behind; nothing was recorded";
+    }
+    if (api::code::EXCHANGE_FULL == code)
+    {
+        // Retry-After only where waiting helps
+        return m.retryAfterMs >= 0
+            ? "the exchange is full for a moment; nothing was recorded, room comes back by itself, send the same request again"
+            : "the exchange is full and waiting alone makes no room; nothing was recorded, the same request with the same "
+              "key can be sent again later";
     }
     if (api::code::NO_MATCHING == code)
     {
@@ -592,8 +610,12 @@ Mapping mapOrderReject(money::CoreRejectReason::Value reason, std::uint16_t refT
         case R::RATE_LIMIT:
             set(429, api::code::RATE_LIMITED, true, 1000);
             break;
-        case R::TOO_MANY_PENDING_REQUESTS:
-            set(429, api::code::RATE_LIMITED, false, 1000);
+        // a bound of the whole exchange is reached, not one of this user; nothing was recorded
+        case R::TOO_MANY_PENDING_REQUESTS: // room comes back as remembered requests end
+            set(503, api::code::EXCHANGE_FULL, false, 1000);
+            break;
+        case R::TOO_MANY_OPEN_ORDERS: // room comes only when an order ends or the operator raises the bound
+            set(503, api::code::EXCHANGE_FULL, false);
             break;
         case R::GATE_CLOSED:
             set(503, api::code::ADMISSION_CLOSED, false, 1000);
@@ -615,10 +637,33 @@ Mapping mapOrderReject(money::CoreRejectReason::Value reason, std::uint16_t refT
         case R::NO_MATCHING:
             set(503, api::code::NO_MATCHING, false, 1000); // ends by itself once the core reaches matching again
             break;
+        // the core recorded nothing for these two either, for a cancel as for a create or an amend; no Retry-After:
+        // nobody can say when a pause ends, and a closed exchange never opens again
+        case R::EXCHANGE_HELD:
+            set(503, api::code::EXCHANGE_PAUSED, false);
+            break;
+        case R::EXCHANGE_SEALED:
+            set(503, api::code::EXCHANGE_CLOSED, false);
+            break;
+        // a person blocked the account's new orders, and nothing was recorded; a cancel never gets this answer
+        case R::ACCOUNT_LOCKED:
+            set(403, api::code::ACCOUNT_LOCKED, false);
+            m.text = "new orders and amends are blocked for this account; nothing was recorded, open orders can still be "
+                "cancelled";
+            break;
         default:
-            // HOLD_FAULT, the ME_* family (an ME decision is never synchronous), FEED_HALTED and ME_LANE_INACTIVE
-            // (ADMIN acks only), UNREGISTERED_SESSION and NOT_RESUMABLE (the session answers those itself), NONE,
-            // and a reason a newer core gives that this build does not know
+            if (!wire::named(reason))
+            {
+                // Refused by a newer core. Whether the core remembers the refusal is not known: keyFinal false makes
+                // the client repeat under the same key, which can never be taken twice.
+                set(503, api::code::ADMISSION_CLOSED, false);
+                m.unknown = true;
+                break;
+            }
+            // HOLD_MISMATCH, SEAL_NOT_READY, MONEY_MOVED, LIMITS_MISSING, LIMIT_BELOW_USE, LIMIT_ABOVE_MATCH,
+            // UNKNOWN_USER, NOT_CANCELS_ONLY, FEED_HALTED and ME_LANE_INACTIVE (answers to ADMIN only),
+            // CANCELLED_BY_ADMIN (an order event only), HOLD_FAULT, the ME_* family (an ME decision is never
+            // synchronous), UNREGISTERED_SESSION and NOT_RESUMABLE (the session answers those itself), NONE
             m.defect = true;
             break;
     }
@@ -655,7 +700,40 @@ Mapping mapMoneyReject(money::RejectReason::Value reason)
             m.status = 503;
             m.code = api::code::CORE_BEHIND;
             break;
+        case R::EXCHANGE_HELD: // a deposit or a withdrawal: nothing was recorded for its request id
+            m.status = 503;
+            m.code = api::code::EXCHANGE_PAUSED;
+            break;
+        case R::EXCHANGE_SEALED:
+            m.status = 503;
+            m.code = api::code::EXCHANGE_CLOSED;
+            break;
+        case R::TOO_MANY_PENDING_REQUESTS: // room comes back as remembered requests end
+            m.status = 503;
+            m.code = api::code::EXCHANGE_FULL;
+            m.retryAfterMs = 1000;
+            break;
+        case R::TOO_MANY_USERS: // the first deposit of a new user: an operator has to raise the bound
+            m.status = 503;
+            m.code = api::code::EXCHANGE_FULL;
+            break;
+        case R::ACCOUNT_LOCKED: // a withdrawal: a person blocked the account's withdrawals; nothing was recorded
+            m.status = 403;
+            m.code = api::code::ACCOUNT_LOCKED;
+            m.text = "withdrawals are blocked for this account; nothing was recorded";
+            break;
+        case R::LIMITS_MISSING: // a deposit before the exchange is set up
+            m.status = 503;
+            m.code = api::code::ADMISSION_CLOSED;
+            break;
         default:
+            if (!wire::named(reason)) // as in mapOrderReject
+            {
+                m.status = 503;
+                m.code = api::code::ADMISSION_CLOSED;
+                m.unknown = true;
+                break;
+            }
             m.defect = true; // UNKNOWN_HOLD cannot reach a gateway; NONE is never a reject
             break;
     }

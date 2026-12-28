@@ -157,13 +157,14 @@ def main():
             return 1
         rc, _ = session_it.probe(args, "core-config", version=1, behavior=session_it.GENESIS_BEHAVIOR,
                                  genesis=7, wire=session_it.MONEY_WIRE, **session_it.MARKET)
+        limits = session_it.core_limits(args)
         bind_dir = driver_dir if args.mode == "external" else driver_parent
         cluster.matching = session_it.Matching(args, bind_dir, ingress, args.work)
         bound = cluster.matching.bind(7)
         rc2, _ = session_it.probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
         # the core knows user 100000: the first id demo_user_seq hands out (a users database reset behind the core)
         rc3, _ = session_it.probe(args, "deposit", user=100000, asset=0, amount=10 ** 8, rh=9, rl=2)
-        session_it.check(bound and rc == 0 and rc2 == 0 and rc3 == 0,
+        session_it.check(bound and limits and rc == 0 and rc2 == 0 and rc3 == 0,
                          "core configured, ME feed bound, gate open, user 100000 funded")
 
         # the users schema is applied in the background after the start

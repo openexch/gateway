@@ -81,7 +81,8 @@ bool readHistoryState(PgConn &conn, std::int64_t timeoutMs, MdState &state, std:
 enum class Commit : std::uint8_t
 {
     COMMITTED,
-    ANOTHER_WRITER, // rolled back: the cursor was not the expected one, or a record is stored already
+    ANOTHER_WRITER, // rolled back: the cursor was not the expected one, or a record of the batch is stored already
+    CONFLICT,       // rolled back: a trade id of the batch is stored with other content (`error` names the first one)
     FAILED,         // rolled back (or the connection is gone before COMMIT): nothing committed
     UNCERTAIN       // the COMMIT was sent and its answer lost: read the cursor to learn the outcome
 };
@@ -101,7 +102,7 @@ bool readCandles(PgConn &conn, std::int64_t timeoutMs, std::int32_t marketId, st
 bool readCandlesSince(PgConn &conn, std::int64_t timeoutMs, std::int32_t marketId, std::int32_t intervalS,
     std::int64_t fromUs, std::vector<CandleRow> &out, std::string &error);
 
-// The live path's start (TradePath.h MarketSeed) for `markets`: the newest `recentTrades` trades and the 1m candles
+// The live path's start (TradePath.h MarketSeed) for `markets` and every other market 1..64 the relations hold: the newest `recentTrades` trades and the 1m candles
 // that are the newest `candleHistory` buckets or start at or after `nowUs` - 24 h - 1 min, each oldest first.
 bool readSeed(PgConn &conn, std::int64_t timeoutMs, const std::vector<int> &markets, std::int64_t recentTrades,
     std::int64_t candleHistory, std::int64_t nowUs, MarketSeed &out, std::string &error);

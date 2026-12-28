@@ -133,7 +133,8 @@ struct FollowView
     std::size_t beatsPending = 0;           // answered probes whose head is not applied yet
     std::uint64_t beatsDropped = 0;         // of those, the oldest dropped at HISTORY_PROJECTOR_BEAT_CANDIDATES
     HaltState halt;
-    std::vector<std::string> sourceStates;  // per source: "<mark>/<role>/<blocked ms>"
+    std::vector<std::string> sourceStates;  // per source: "<mark>/<role>/<blocked ms>[/budget-full][/waiting <why>]"
+    std::size_t conflictedSources = 0;      // sources left because a record of theirs differs from the stored bytes
     std::vector<std::string> loginRefusedBy; // the sources whose archive refused the login at the last try
     std::uint64_t switches = 0;
     std::uint64_t holes = 0;

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <regex>
@@ -34,10 +35,57 @@
 // the engines' golden corpus of the verified cluster-tools tree (GoldenMatch.java)
 #include "golden_frames.inc"
 
+// Frames the matching engine's own publisher sent, with what its own decoder read of each: template, book version and
+// sending time (tests/golden/capture-match-frames.sh).
+struct MatchFrame
+{
+    int templateId;
+    std::int64_t bookVersion;
+    std::int64_t sentAtUs;
+    std::vector<std::uint8_t> bytes;
+};
+#include "match_frames.inc"
+
 using namespace openexchange::gateway;
 using namespace openexchange::gateway::marketdata;
+namespace fwd = cluster_tools::domain::forwarder;
 namespace rt = cluster_tools::runtime;
 namespace json = boost::json;
+
+namespace mdlive {
+
+std::int64_t heartbeatEpoch()
+{
+    namespace codec = cluster_tools::sbe_adapter::forwarder_codec;
+    codec::Header h;
+    std::int64_t epoch = 0;
+    CHECK(codec::readHeader(JAVA_CLUSTER_HEARTBEAT_V13.data(), JAVA_CLUSTER_HEARTBEAT_V13.size(), h) &&
+        codec::decodeHeartbeatEpoch(JAVA_CLUSTER_HEARTBEAT_V13.data(), JAVA_CLUSTER_HEARTBEAT_V13.size(), h, epoch) &&
+        0 != epoch);
+    return epoch;
+}
+
+std::vector<std::uint8_t> heartbeatOf(std::int64_t epoch)
+{
+    std::vector<std::uint8_t> b(JAVA_CLUSTER_HEARTBEAT_V13.begin(), JAVA_CLUSTER_HEARTBEAT_V13.end());
+    const std::int64_t was = heartbeatEpoch();
+    int found = 0;
+    for (std::size_t at = 8; at + sizeof was <= b.size(); ++at)
+    {
+        std::int64_t here = 0;
+        std::memcpy(&here, b.data() + at, sizeof here);
+        if (here == was)
+        {
+            std::memcpy(b.data() + at, &epoch, sizeof epoch);
+            found++;
+            at += sizeof was - 1;
+        }
+    }
+    CHECK(1 == found);
+    return b;
+}
+
+}
 
 namespace {
 
@@ -147,7 +195,7 @@ const SettingRecord *recordOf(const std::vector<SettingRecord> &records, const s
     return nullptr;
 }
 
-// ---- hand-built ME frames (order schema id 1 v14, the layouts the library's codec static_asserts). The `timestamp`
+// ---- hand-built ME frames (order schema id 1 v15, the layouts the library's codec static_asserts). The `timestamp`
 // argument is the frame's sentAtUs in milliseconds: the frame carries it in microseconds plus 999 (a sub-millisecond
 // part the rendered timestamp keeps: every frame time is epoch microseconds); clusterTimeUs closes the root block.
 constexpr std::int64_t SUB_MS_US = 999;
@@ -168,18 +216,19 @@ struct L
 std::vector<std::uint8_t> snapshot(std::int32_t market, std::int64_t version, std::int64_t timestamp,
     const std::vector<L> &bids, const std::vector<L> &asks)
 {
-    std::vector<std::uint8_t> b(8 + 44 + 4 + 20 * bids.size() + 4 + 20 * asks.size(), 0);
-    put<std::uint16_t>(b, 0, 44);
+    // the root block ends with bookVersion, clusterTimeUs
+    constexpr std::size_t ROOT = fwd::SNAPSHOT_BLOCK_LENGTH;
+    std::vector<std::uint8_t> b(8 + ROOT + 4 + 20 * bids.size() + 4 + 20 * asks.size(), 0);
+    put<std::uint16_t>(b, 0, static_cast<std::uint16_t>(ROOT));
     put<std::uint16_t>(b, 2, 22);
     put<std::uint16_t>(b, 4, 1);
-    put<std::uint16_t>(b, 6, 14);
-    put<std::int32_t>(b, 8, market);
-    put<std::int64_t>(b, 12, timestamp * 1000 + SUB_MS_US);
-    put<std::int64_t>(b, 20, version - 2);
-    put<std::int64_t>(b, 28, version - 1);
-    put<std::int64_t>(b, 36, version);
-    put<std::int64_t>(b, 44, timestamp * 1000); // clusterTimeUs
-    std::size_t at = 52;
+    put<std::uint16_t>(b, 6, 15);
+    // 8 leadershipTermId, 16 meEpoch: stamped by the rig
+    put<std::int32_t>(b, 24, market);
+    put<std::int64_t>(b, 28, timestamp * 1000 + SUB_MS_US);
+    put<std::int64_t>(b, 8 + ROOT - 16, version);
+    put<std::int64_t>(b, 8 + ROOT - 8, timestamp * 1000); // clusterTimeUs
+    std::size_t at = 8 + ROOT;
     for (const auto *side : { &bids, &asks })
     {
         put<std::uint16_t>(b, at, 20);
@@ -208,19 +257,19 @@ struct C
 std::vector<std::uint8_t> delta(std::int32_t market, std::int64_t from, std::int64_t to, std::int64_t timestamp,
     const std::vector<C> &changes)
 {
-    std::vector<std::uint8_t> b(8 + 52 + 4 + 22 * changes.size(), 0);
-    put<std::uint16_t>(b, 0, 52);
+    // the root block ends with bookVersion, fromVersion, clusterTimeUs
+    constexpr std::size_t ROOT = fwd::DELTA_BLOCK_LENGTH;
+    std::vector<std::uint8_t> b(8 + ROOT + 4 + 22 * changes.size(), 0);
+    put<std::uint16_t>(b, 0, static_cast<std::uint16_t>(ROOT));
     put<std::uint16_t>(b, 2, 25);
     put<std::uint16_t>(b, 4, 1);
-    put<std::uint16_t>(b, 6, 14);
-    put<std::int32_t>(b, 8, market);
-    put<std::int64_t>(b, 12, timestamp * 1000 + SUB_MS_US);
-    put<std::int64_t>(b, 20, to);
-    put<std::int64_t>(b, 28, to);
-    put<std::int64_t>(b, 36, to);
-    put<std::int64_t>(b, 44, from);
-    put<std::int64_t>(b, 52, timestamp * 1000); // clusterTimeUs
-    std::size_t at = 60;
+    put<std::uint16_t>(b, 6, 15);
+    put<std::int32_t>(b, 24, market);
+    put<std::int64_t>(b, 28, timestamp * 1000 + SUB_MS_US);
+    put<std::int64_t>(b, 8 + ROOT - 24, to);
+    put<std::int64_t>(b, 8 + ROOT - 16, from);
+    put<std::int64_t>(b, 8 + ROOT - 8, timestamp * 1000); // clusterTimeUs
+    std::size_t at = 8 + ROOT;
     put<std::uint16_t>(b, at, 22);
     put<std::uint16_t>(b, at + 2, static_cast<std::uint16_t>(changes.size()));
     at += 4;
@@ -233,6 +282,25 @@ std::vector<std::uint8_t> delta(std::int32_t market, std::int64_t from, std::int
         b[at + 21] = c.update;
         at += 22;
     }
+    return b;
+}
+
+// A frame that is only a message header and `body` bytes of 0x7f: for templates nothing may be read of.
+std::vector<std::uint8_t> opaque(std::uint16_t templateId, std::size_t body = 64)
+{
+    std::vector<std::uint8_t> b(8 + body, 0x7f);
+    put<std::uint16_t>(b, 0, static_cast<std::uint16_t>(body));
+    put<std::uint16_t>(b, 2, templateId);
+    put<std::uint16_t>(b, 4, 1);
+    put<std::uint16_t>(b, 6, cluster_tools::sbe_adapter::forwarder_codec::MATCH_VERSION);
+    return b;
+}
+
+// 30 LastTrade of a market: header and root block (leadershipTermId, meEpoch, marketId first)
+std::vector<std::uint8_t> lastTrade(std::int32_t market)
+{
+    std::vector<std::uint8_t> b = opaque(30, 44);
+    put<std::int32_t>(b, 24, market);
     return b;
 }
 
@@ -277,8 +345,10 @@ constexpr std::int64_t MS = 1'000'000LL;
 struct Rig
 {
     explicit Rig(std::vector<int> expected = { 1, 2, 3 }) :
-        core(BookCoreSettings{ std::move(expected), MarketDataReadyBounds{ 10'000, 15'000 } }, stats,
-            [] { return std::int64_t{ 1'700'000'009'999'123LL }; }) // the wall clock, epoch microseconds
+        served(expected),
+        core(BookCoreSettings{ expected, MarketDataReadyBounds{ 10'000, 15'000 } }, served, stats,
+            [] { return std::int64_t{ 1'700'000'009'999'123LL }; }), // the wall clock, epoch microseconds
+        me(core, stats, now)
     {
     }
     std::shared_ptr<TestOutlet> client(std::uint64_t id, int market)
@@ -291,10 +361,17 @@ struct Rig
         }
         return o;
     }
-    void egress(const std::vector<std::uint8_t> &frame, std::int64_t frameTerm = 1, std::int64_t sessionTerm = 1)
+    void up(std::int64_t term) { me.up(term); }
+    void leader(std::int64_t term) { me.leader(term); }
+    void down() { me.down(); }
+    void egress(const std::vector<std::uint8_t> &frame) { me.egress(frame, me.client.term); }
+    void egress(const std::vector<std::uint8_t> &frame, std::int64_t frameTerm) { me.egress(frame, frameTerm); }
+    void data(const std::vector<std::uint8_t> &frame) { data(frame, me.client.term); }
+    void data(const std::vector<std::uint8_t> &frame, std::int64_t term, std::int64_t epoch = mdlive::heartbeatEpoch())
     {
-        core.onEgress(frame.data(), frame.size(), frameTerm, sessionTerm, now);
+        me.data(frame, term, epoch);
     }
+    void raw(const std::vector<std::uint8_t> &frame) { me.raw(frame); }
     Status status() const
     {
         Status s;
@@ -303,8 +380,10 @@ struct Rig
         return s;
     }
     MdStats stats;
+    ServedMarkets served; // before core: the core keeps a reference
     BookCore core;
     std::int64_t now = 1'000 * MS;
+    mdlive::Me me;
 };
 
 std::string goldenDir()
@@ -377,17 +456,17 @@ std::vector<Captured> sampleFrames()
     Rig rig;
     auto client = rig.client(1, 3);
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-    rig.egress(delta80Base());
-    rig.egress(JAVA_BOOK_DELTA_80);
-    rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
-    rig.egress(JAVA_BOOK_SNAPSHOT_EMPTY);
+    rig.data(JAVA_BOOK_SNAPSHOT_EMPTY);
+    rig.data(JAVA_BOOK_SNAPSHOT_20x20);
+    rig.data(delta80Base());
+    rig.data(JAVA_BOOK_DELTA_80);
     rig.core.ping(1);
     rig.core.badRequest(1, "unknown action 'x'");
     std::vector<Captured> out = client->frames;
     // the trade side: the handshake TICKERS, the initial state, a flush and a TICKERS change
     mdlive::LiveRig live;
     live.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-    live.egress(JAVA_BOOK_SNAPSHOT_20x20);
+    live.data(JAVA_BOOK_SNAPSHOT_20x20);
     live.start(mdlive::seedTrades());
     auto c = live.open(1);
     live.core.subscribe(1, 3, live.now);
@@ -416,13 +495,16 @@ TEST(md_describe_lists_its_settings_and_interfaces)
     external.erase("MD_DRIVER_DIR");
     checkSettingsList(d.settings, { mdEnv(), external }, [](const auto &env) { return md(env); });
     const std::string json = marketDataDescribeJson();
+    // the versions the archive's frame gate reads: an archive holds 2 and 3 after an engine update
+    const std::string jMin = std::to_string(cluster_tools::archive::JOURNAL_SCHEMA_VERSION_MIN);
     const std::string j = std::to_string(cluster_tools::archive::JOURNAL_SCHEMA_VERSION);
     const std::string o = std::to_string(cluster_tools::sbe_adapter::forwarder_codec::MATCH_VERSION);
     CHECK_MSG(std::string::npos != json.find("],\"provides\":{\"market-history-db\":" +
-        std::to_string(MARKET_HISTORY_SCHEMA_VERSION) + "},\"requires\":{\"me-journal\":[" + j + "," + j +
+        std::to_string(MARKET_HISTORY_SCHEMA_VERSION) + "},\"requires\":{\"me-journal\":[" + jMin + "," + j +
         "],\"order-wire\":[" + o + "," + o + "]}}"), json);
-    CHECK(1 == MARKET_HISTORY_SCHEMA_VERSION && 2 == cluster_tools::archive::JOURNAL_SCHEMA_VERSION &&
-        14 == cluster_tools::sbe_adapter::forwarder_codec::MATCH_VERSION);
+    CHECK(1 == MARKET_HISTORY_SCHEMA_VERSION && 2 == cluster_tools::archive::JOURNAL_SCHEMA_VERSION_MIN &&
+        3 == cluster_tools::archive::JOURNAL_SCHEMA_VERSION &&
+        15 == cluster_tools::sbe_adapter::forwarder_codec::MATCH_VERSION);
 }
 
 TEST(md_settings_defaults)
@@ -452,6 +534,7 @@ TEST(md_settings_defaults)
     const SettingRecord *cred = recordOf(p.records, "ME_AUTH_CREDENTIAL");
     CHECK(nullptr != cred && std::string::npos == cred->value.find(SECRET_HEX));
     const auto client = meClientSettings(s);
+    CHECK(1103 == client.marketDataStreamId && client.egressStreamId != client.marketDataStreamId);
     CHECK(client.responseChannel == "aeron:udp?endpoint=10.0.0.9:9091");
     // a stride of 0 is one member per address: every member on the same port
     auto env = mdEnv();
@@ -695,17 +778,17 @@ TEST(md_book_golden_frames)
 
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     CHECK(3 == client->frames.size()); // a heartbeat is no frame
-    rig.egress(delta80Base());
-    rig.egress(JAVA_BOOK_DELTA_80);
-    rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
-    rig.egress(JAVA_BOOK_SNAPSHOT_EMPTY);
+    rig.data(JAVA_BOOK_SNAPSHOT_EMPTY); // in the order of their versions: a lower one would be an old frame
+    rig.data(JAVA_BOOK_SNAPSHOT_20x20);
+    rig.data(delta80Base());
+    rig.data(JAVA_BOOK_DELTA_80);
     CHECK(7 == client->frames.size());
     if (7 == client->frames.size())
     {
-        golden("book_snapshot_base", client->frames[3].text);
-        golden("book_delta_80", client->frames[4].text);
-        golden("book_snapshot_20x20", client->frames[5].text);
-        golden("book_snapshot_empty", client->frames[6].text);
+        golden("book_snapshot_empty", client->frames[3].text);
+        golden("book_snapshot_20x20", client->frames[4].text);
+        golden("book_snapshot_base", client->frames[5].text);
+        golden("book_delta_80", client->frames[6].text);
     }
     rig.core.ping(1);
     golden("pong", client->frames.back().text);
@@ -721,18 +804,18 @@ TEST(md_book_chain_break_marks_stale)
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     ChainModel chain;
     std::int64_t v = 100;
-    rig.egress(snapshot(3, v, 1'700'000'000'000LL, { { 100'000'000, 1, 1 } }, { { 200'000'000, 1, 1 } }));
+    rig.data(snapshot(3, v, 1'700'000'000'000LL, { { 100'000'000, 1, 1 } }, { { 200'000'000, 1, 1 } }));
     for (int round = 0; round < 2; ++round)
     {
         const std::size_t before = client->frames.size();
         // a delta on the chain: sent
-        rig.egress(delta(3, v, v + 1, 1'700'000'000'001LL, { { 100'000'000, 2, 2, 0, 1 } }));
+        rig.data(delta(3, v, v + 1, 1'700'000'000'001LL, { { 100'000'000, 2, 2, 0, 1 } }));
         // a delta with a wrong fromVersion: the chain breaks, the book goes stale
-        rig.egress(delta(3, v + 5, v + 6, 1'700'000'000'002LL, { { 100'000'000, 3, 3, 0, 1 } }));
+        rig.data(delta(3, v + 5, v + 6, 1'700'000'000'002LL, { { 100'000'000, 3, 3, 0, 1 } }));
         CHECK(MdBookState::BROKEN == rig.core.bookState(3, rig.now));
         // more deltas while broken: never sent
-        rig.egress(delta(3, v + 6, v + 7, 1'700'000'000'003LL, { { 100'000'000, 4, 4, 0, 1 } }));
-        rig.egress(delta(3, v + 7, v + 8, 1'700'000'000'004LL, { { 100'000'000, 5, 5, 0, 1 } }));
+        rig.data(delta(3, v + 6, v + 7, 1'700'000'000'003LL, { { 100'000'000, 4, 4, 0, 1 } }));
+        rig.data(delta(3, v + 7, v + 8, 1'700'000'000'004LL, { { 100'000'000, 5, 5, 0, 1 } }));
         const std::vector<Captured> got = since(client, before);
         bool staleSeen = false;
         for (const Captured &c : got)
@@ -743,7 +826,7 @@ TEST(md_book_chain_break_marks_stale)
         CHECK_MSG(staleSeen, "no stale snapshot after the break, round " + std::to_string(round));
         // the next snapshot clears it
         v += 20;
-        rig.egress(snapshot(3, v, 1'700'000'000'010LL, { { 100'000'000, 9, 1 } }, { { 200'000'000, 1, 1 } }));
+        rig.data(snapshot(3, v, 1'700'000'000'010LL, { { 100'000'000, 9, 1 } }, { { 200'000'000, 1, 1 } }));
         CHECK(MdBookState::FRESH == rig.core.bookState(3, rig.now));
         CHECK(FrameType::BOOK_SNAPSHOT == client->frames.back().type &&
             std::string::npos == client->frames.back().text.find("stale"));
@@ -761,17 +844,18 @@ TEST(md_session_end_resets_books)
     Rig rig;
     auto client = rig.client(1, 3);
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-    rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
+    rig.data(JAVA_BOOK_SNAPSHOT_20x20);
     CHECK(MdBookState::FRESH == rig.core.bookState(3, rig.now));
     const std::size_t before = client->frames.size();
-    rig.core.onSessionEnd(rig.now);
+    rig.down();
     const auto got = since(client, before);
     CHECK(1 == got.size() && std::string::npos != got[0].text.find("\"bids\":[],\"asks\":[]") &&
         std::string::npos != got[0].text.find("\"stale\":true"));
     CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(3, rig.now));
     // a book frame of an ended term never reaches the ladder
-    rig.core.onSessionUp(rig.now);
-    rig.egress(JAVA_BOOK_SNAPSHOT_20x20, 4, 5);
+    rig.up(5);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    rig.data(JAVA_BOOK_SNAPSHOT_20x20, 4);
     CHECK(1 == rig.stats.staleTerm.load() && MdBookState::NO_SNAPSHOT == rig.core.bookState(3, rig.now));
 }
 
@@ -785,93 +869,863 @@ TEST(md_catalog_market_ids)
     Rig rig(p.settings.expectedMarkets);
     const MarketDataReadyBounds bounds{ 10'000, 15'000 };
     auto client = rig.client(1, 64);
-    rig.core.onSessionUp(rig.now);
+    rig.up(1);
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-    for (const int id : { 1, 6, 63, 65 })
+    for (const int id : { 1, 6, 0, 65 })
     {
-        rig.egress(snapshot(id, 10, 1, {}, {}));
+        rig.data(snapshot(id, 10, 1, {}, {}));
     }
     CHECK(2 == rig.stats.foreignMarket.load());
     CHECK(!failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty());
     CHECK(MdBookState::FRESH == rig.core.bookState(6, rig.now));
     CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(64, rig.now));
-    rig.egress(snapshot(64, 20, 2, { { 100'000'000, 1, 1 } }, {}));
+    rig.data(snapshot(64, 20, 2, { { 100'000'000, 1, 1 } }, {}));
     CHECK(failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty());
-    rig.egress(delta(64, 20, 21, 3, { { 100'000'000, 2, 2, 0, 1 } }));
+    rig.data(delta(64, 20, 21, 3, { { 100'000'000, 2, 2, 0, 1 } }));
     CHECK(!client->frames.empty() && FrameType::BOOK_DELTA == client->frames.back().type &&
         64 == parsed(client->frames.back().text).at("marketId").as_int64());
-    rig.core.onSessionEnd(rig.now);
+    rig.down();
     CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(64, rig.now));
     CHECK(!rig.status().mdMarkets[63].ladderOk);
     CHECK(!client->frames.empty() && client->frames.back().text.find("\"stale\":true") != std::string::npos);
 }
 
-TEST(md_expected_set)
+// MD_EXPECTED_MARKETS is a minimum: a market the ME added while the process runs is served from its first frame on.
+TEST(md_market_joins_on_arrival)
 {
     Rig rig; // expected 1,2,3
-    auto a = rig.client(1, 3);
-    auto b = rig.client(2, 4); // refused: not served
-    CHECK_MSG(!b->frames.empty() && std::string::npos != b->frames.back().text.find("UNKNOWN_MARKET"),
-        "subscribe to market 4 was not refused");
+    const MarketDataReadyBounds bounds{ 10'000, 15'000 };
+    rig.up(1);
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-    const std::uint64_t snapshots = rig.stats.snapshots.load();
-    rig.egress(snapshot(6, 50, 1'700'000'000'000LL, { { 100'000'000, 1, 1 } }, {}));
-    rig.egress(snapshot(4, 50, 1'700'000'000'000LL, { { 100'000'000, 1, 1 } }, {}));
-    CHECK(2 == rig.stats.foreignMarket.load());
-    CHECK(snapshots == rig.stats.snapshots.load() && 0 == rig.stats.breaks.load());
-    CHECK(!rig.status().mdMarkets[3].ladderOk);
-    bool served = false;
-    for (const auto &o : { a, b })
+    for (const int id : { 1, 2, 3 })
     {
-        for (const Captured &c : o->frames)
-        {
-            if (FrameType::BOOK_SNAPSHOT == c.type || FrameType::BOOK_DELTA == c.type)
-            {
-                const json::object f = parsed(c.text);
-                const json::value &m = f.at("marketId");
-                served = served || (m.is_int64() && (4 == m.as_int64() || 6 == m.as_int64()));
-            }
-        }
+        rig.data(snapshot(id, 10, 1, {}, {}));
     }
-    CHECK_MSG(!served, "book served for a market outside the expected set");
+    auto open = rig.client(1, 3); // connected before the market exists
+    auto early = rig.client(2, 4);
+    auto ready = [&] { return failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty(); };
+    CHECK(ready());
+    CHECK_MSG(MdBookState::NOT_SERVED == rig.core.bookState(4, rig.now), "market served before anything of it arrived");
+
+    // something of it arrived, no snapshot yet (a trade, then a delta without a chain): served, readiness untouched
+    rig.served.add(4);
+    rig.data(delta(4, 20, 21, 3, { { 100'000'000, 2, 2, 0, 1 } }));
+    rig.core.doWork(rig.now);
+    CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(4, rig.now));
+    CHECK_MSG(ready() && 0 == rig.stats.booksStale.load(), "an added market without a book took the service out");
+
+    // its first snapshot reaches the subscription made before it existed, and readiness is judged on it from here on
+    const std::size_t before = early->frames.size();
+    const std::size_t others = open->frames.size();
+    rig.data(snapshot(4, 50, 1'700'000'000'000LL, { { 100'000'000, 1, 1 } }, {}));
+    const auto got = since(early, before);
+    CHECK(1 == got.size() && FrameType::BOOK_SNAPSHOT == got[0].type &&
+        4 == parsed(got[0].text).at("marketId").as_int64() && std::string::npos == got[0].text.find("stale"));
+    CHECK(others == open->frames.size());
+    CHECK(ready() && MdBookState::FRESH == rig.core.bookState(4, rig.now));
+    rig.now += 16'000 * MS;
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    for (const int id : { 1, 2, 3 }) // 4 alone is silent
+    {
+        rig.data(snapshot(id, 10, 1, {}, {}));
+    }
+    rig.core.doWork(rig.now);
+    CHECK(!ready() && 1 == rig.stats.booksStale.load());
+    rig.data(snapshot(4, 60, 1'700'000'000'000LL, {}, {}));
+    CHECK(ready());
+
+    // /health names it next to the expected ones, with its own freshness
+    AdminView v;
+    v.role = Role::MARKETDATA;
+    v.status = rig.status();
+    v.nowNs = rig.now;
+    v.watchdogMs = 5000;
+    v.marketDataBounds = bounds;
+    int http = 0;
+    const json::object books = parsed(renderHealth(v, http)).at("books").as_object();
+    CHECK(4 == books.size());
+    const json::object &four = books.at("4").as_object();
+    CHECK("fresh" == four.at("state").as_string() && !four.at("expected").as_bool() && four.at("required").as_bool());
+    CHECK(books.at("1").as_object().at("expected").as_bool());
+
+    // a new ME session: like every other book it waits for its snapshot again
+    rig.down();
+    CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(4, rig.now) && !ready());
+}
+
+// A subscription that names a market id nothing arrived for: the answer of an expected market without a snapshot, an
+// empty book marked stale, and the first frame follows on it. Asking adds no market.
+TEST(md_subscribe_before_the_first_frame)
+{
+    for (const char *const run : { "first start", "after a restart" }) // a restarted process knows nothing of the first
+    {
+        Rig rig; // expected 1,2,3
+        const MarketDataReadyBounds bounds{ 10'000, 15'000 };
+        rig.up(1);
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+        auto expected = rig.client(1, 3);
+        auto early = rig.client(2, 7);
+        CHECK(expected->frames.size() == early->frames.size() && early->frames.size() >= 2);
+        for (std::size_t i = 0; i < early->frames.size() && i < expected->frames.size(); ++i)
+        {
+            json::object want = parsed(expected->frames[i].text);
+            const json::object got = parsed(early->frames[i].text);
+            if (want.contains("marketId"))
+            {
+                want["marketId"] = 7;
+            }
+            CHECK_MSG(want == got, std::string(run) + ": not what an expected market gets: " + early->frames[i].text);
+        }
+        const std::string book = 2 <= early->frames.size() ? early->frames[1].text : std::string();
+        CHECK(std::string::npos != book.find("\"bids\":[],\"asks\":[]") &&
+            std::string::npos != book.find("\"stale\":true"));
+
+        // 64 ids asked for on one connection, and the refused ones: nothing is served, listed or judged because of it
+        for (const int id : { 1, 2, 3 })
+        {
+            rig.data(snapshot(id, 10, 1, {}, {}));
+        }
+        auto greedy = rig.client(3, 1);
+        for (int id = 1; id <= 64; ++id)
+        {
+            rig.core.subscribe(3, id, rig.now);
+        }
+        CHECK(std::string::npos == greedy->frames.back().text.find("UNKNOWN_MARKET"));
+        for (const std::int64_t id : { std::int64_t{ 0 }, std::int64_t{ -1 }, std::int64_t{ 65 }, INT64_MAX })
+        {
+            rig.core.subscribe(3, id, rig.now);
+            CHECK(std::string::npos != greedy->frames.back().text.find("UNKNOWN_MARKET"));
+        }
+        rig.core.doWork(rig.now);
+        CHECK((rig.served.ids() == std::vector<int>{ 1, 2, 3 }));
+        CHECK(MdBookState::NOT_SERVED == rig.core.bookState(7, rig.now) && 0 == rig.stats.booksStale.load());
+        CHECK(failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty());
+        AdminView v;
+        v.role = Role::MARKETDATA;
+        v.status = rig.status();
+        v.nowNs = rig.now;
+        v.watchdogMs = 5000;
+        v.marketDataBounds = bounds;
+        int http = 0;
+        CHECK(3 == parsed(renderHealth(v, http)).at("books").as_object().size());
+
+        // the first frame, on the subscription made before it
+        const std::size_t before = early->frames.size();
+        rig.data(snapshot(7, 50, 1'700'000'000'000LL, { { 100'000'000, 1, 1 } }, {}));
+        rig.data(delta(7, 50, 51, 3, { { 100'000'000, 2, 2, 0, 1 } }));
+        const auto got = since(early, before);
+        CHECK_MSG(2 == got.size() && FrameType::BOOK_SNAPSHOT == got[0].type && FrameType::BOOK_DELTA == got[1].type,
+            std::string(run) + ": the first frames did not reach the subscription");
+        CHECK(!got.empty() && 7 == parsed(got[0].text).at("marketId").as_int64() &&
+            std::string::npos == got[0].text.find("stale"));
+        CHECK((rig.served.ids() == std::vector<int>{ 1, 2, 3, 7 }));
+    }
+}
+
+TEST(md_market_id_outside_the_range)
+{
+    Rig rig;
+    auto a = rig.client(1, 3);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    const std::size_t before = a->frames.size();
+    for (const int id : { 0, -1, 65, 1'000'000 })
+    {
+        rig.data(snapshot(id, 50, 1'700'000'000'000LL, { { 100'000'000, 1, 1 } }, {}));
+        CHECK(!rig.served.add(id) && !rig.core.served(id));
+    }
+    CHECK(4 == rig.stats.foreignMarket.load() && 0 == rig.stats.snapshots.load() && 0 == rig.stats.breaks.load());
+    CHECK(before == a->frames.size());
+    CHECK((rig.served.ids() == std::vector<int>{ 1, 2, 3 }));
 }
 
 TEST(md_egress_templates_dropped_unread)
 {
     Rig rig;
     auto client = rig.client(1, 3);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     const std::size_t before = client->frames.size();
-    // a 26 (TradeExecutionBatch: user and order ids) moves the dropped counter and nothing else
-    rig.egress(JAVA_TRADE_EXECUTION_BATCH_3);
-    {
-        std::uint64_t others = rig.stats.snapshots.load() + rig.stats.deltas.load() + rig.stats.foreignMarket.load() +
-            rig.stats.malformedNoMarket.load() + rig.stats.heartbeats.load() + rig.stats.schemaRefused.load() +
-            rig.stats.staleTerm.load() + rig.stats.breaks.load();
-        for (std::size_t i = 0; i < rig.stats.dropped.size(); ++i)
-        {
-            others += 2 == i ? 0 : rig.stats.dropped[i].load();
-        }
-        CHECK_MSG(1 == rig.stats.dropped[2].load() && 0 == others && client->frames.size() == before,
-            "non-market template was decoded: 26");
-    }
-    rig.egress(JAVA_ORDER_STATUS_BATCH);
-    CHECK(1 == rig.stats.dropped[2].load()); // 26
-    CHECK(1 == rig.stats.dropped[1].load()); // 24
-    CHECK(client->frames.size() == before);
-    CHECK(0 == rig.stats.snapshots.load() && 0 == rig.stats.deltas.load() && 0 == rig.stats.foreignMarket.load() &&
-        0 == rig.stats.malformedNoMarket.load() && 0 == rig.stats.heartbeats.load());
+    const auto others = [&] {
+        return rig.stats.snapshots.load() + rig.stats.deltas.load() + rig.stats.foreignMarket.load() +
+            rig.stats.malformedNoMarket.load() + rig.stats.schemaRefused.load() + rig.stats.staleTerm.load() +
+            rig.stats.breaks.load() + rig.stats.otherEpoch.load();
+    };
+    // the session: a template this service has no use for moves one counter and nothing else
+    rig.egress(opaque(29));
+    rig.egress(opaque(24));
+    CHECK(2 == rig.stats.dropped.load() && 0 == others());
+    // books come from the market data stream only: one on the session is dropped like any other
+    rig.egress(snapshot(3, 10, 1, { { 100'000'000, 1, 1 } }, {}));
+    CHECK_MSG(3 == rig.stats.dropped.load() && 0 == others() && client->frames.size() == before,
+        "a book frame of the session egress was used");
+    // the stream: LastTrade is counted and not used, an unknown template is dropped unread
+    rig.data(lastTrade(3));
+    rig.data(opaque(26));
+    CHECK(1 == rig.stats.lastTrades.load() && 1 == rig.stats.streamDropped.load() && 0 == others());
+    CHECK(client->frames.size() == before && 1 == rig.stats.heartbeats.load());
     // a book frame of another order-schema version is refused undecoded
     auto v11 = JAVA_BOOK_SNAPSHOT_20x20;
     put<std::uint16_t>(v11, 6, 11);
-    rig.egress(v11);
+    rig.data(v11);
     CHECK(1 == rig.stats.schemaRefused.load() && 0 == rig.stats.snapshots.load());
+}
+
+// ---------------------------------------------------------------- the market data stream: term, epoch, silence
+
+namespace {
+
+const std::vector<L> BID_A = { { 100'000'000, 1, 1 } };
+const std::vector<L> BID_B = { { 150'000'000, 7, 2 } };
+
+std::size_t snapshotsWith(const std::vector<Captured> &frames, const std::string &text)
+{
+    return static_cast<std::size_t>(std::count_if(frames.begin(), frames.end(), [&](const Captured &c) {
+        return FrameType::BOOK_SNAPSHOT == c.type && std::string::npos != c.text.find(text);
+    }));
+}
+
+}
+
+// A deposed leader that still sends is dropped, whether the stream or the session showed the new term first.
+TEST(md_stream_old_term_dropped)
+{
+    for (const bool streamFirst : { true, false })
+    {
+        Rig rig;
+        auto client = rig.client(1, 1);
+        rig.up(4);
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+        rig.data(snapshot(1, 100, 1, BID_A, {}), 4);
+        if (streamFirst)
+        {
+            rig.data(snapshot(1, 200, 1, BID_B, {}), 5);
+        }
+        else
+        {
+            rig.leader(5);
+        }
+        const std::size_t before = client->frames.size();
+        const std::uint64_t taken = rig.stats.snapshots.load();
+        rig.data(snapshot(1, 300, 1, BID_A, {}), 4);
+        rig.data(delta(1, 200, 201, 1, { { 150'000'000, 8, 2, 0, 1 } }), 4);
+        CHECK_MSG(before == client->frames.size() && taken == rig.stats.snapshots.load() &&
+            2 == rig.stats.staleTerm.load() && 0 == rig.stats.deltas.load(), "a deposed leader's frame reached a book");
+        // the current leader's still pass
+        rig.data(snapshot(1, 210, 1, BID_B, {}), 5);
+        CHECK(MdBookState::FRESH == rig.core.bookState(1, rig.now) && before + 1 == client->frames.size());
+    }
+}
+
+// A higher term empties every ladder before its first frame is applied: a market the new leader has not sent yet holds
+// nothing of the old one, and a delta of the new leader that would continue the old leader's book is not applied.
+TEST(md_stream_higher_term_resets_every_ladder)
+{
+    Rig rig;
+    auto one = rig.client(1, 1);
+    auto two = rig.client(2, 2);
+    rig.up(4);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    rig.data(snapshot(1, 100, 1, BID_A, {}), 4);
+    rig.data(snapshot(2, 100, 1, BID_A, {}), 4);
+    const std::size_t ones = one->frames.size();
+    const std::size_t twos = two->frames.size();
+    rig.data(delta(1, 100, 101, 1, { { 100'000'000, 9, 9, 0, 1 } }), 5); // fits the old leader's chain exactly
+    CHECK_MSG(MdBookState::NO_SNAPSHOT == rig.core.bookState(1, rig.now) &&
+        MdBookState::NO_SNAPSHOT == rig.core.bookState(2, rig.now), "books of two leaders met in one ladder");
+    const auto got = since(one, ones);
+    CHECK(1 == got.size() && 1 == snapshotsWith(got, "\"bids\":[],\"asks\":[]") && 1 == snapshotsWith(got, "\"stale\":true"));
+    CHECK(1 == since(two, twos).size() && 1 == snapshotsWith(since(two, twos), "\"stale\":true"));
+    CHECK(1 == rig.stats.termResets.load());
+    rig.data(snapshot(1, 200, 1, BID_B, {}), 5);
+    CHECK(MdBookState::FRESH == rig.core.bookState(1, rig.now) &&
+        MdBookState::NO_SNAPSHOT == rig.core.bookState(2, rig.now));
+}
+
+// Whatever starts a new sender, every ladder is empty before its first frame, so book versions that start again far
+// below the old ones are taken: by a new leader, a new session or a new genesis.
+TEST(md_stream_lower_versions_after_every_reset)
+{
+    const std::int64_t epoch = mdlive::heartbeatEpoch();
+    struct Change
+    {
+        const char *what;
+        std::int64_t term;
+        std::int64_t epoch;
+        std::function<void(Rig &)> begin;
+    };
+    const std::vector<Change> changes = {
+        { "a new leader, seen on the stream", 5, epoch, [](Rig &) {} },
+        { "a new leader, seen on the session", 5, epoch, [](Rig &r) { r.leader(5); } },
+        { "a new session in the same term", 4, epoch, [](Rig &r) {
+             r.down();
+             r.up(4);
+             r.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+         } },
+        { "a new session in a higher term", 5, epoch, [](Rig &r) {
+             r.down();
+             r.up(5);
+             r.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+         } },
+        { "a new genesis, its terms from 0", 0, epoch + 1, [=](Rig &r) {
+             r.down();
+             r.up(0);
+             r.egress(mdlive::heartbeatOf(epoch + 1));
+         } },
+        { "another epoch on the open session", 4, epoch + 1, [=](Rig &r) { r.egress(mdlive::heartbeatOf(epoch + 1)); } },
+    };
+    for (const Change &c : changes)
+    {
+        const std::string what = c.what;
+        Rig rig;
+        auto client = rig.client(1, 1);
+        rig.up(4);
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+        rig.data(snapshot(1, 5'000, 1, BID_A, {}), 4);
+        rig.data(snapshot(2, 6'000, 1, BID_A, {}), 4);
+        c.begin(rig);
+        rig.data(snapshot(2, 7, 1, BID_B, {}), c.term, c.epoch); // market 1 is still to come
+        CHECK_MSG(MdBookState::NO_SNAPSHOT == rig.core.bookState(1, rig.now) &&
+            MdBookState::FRESH == rig.core.bookState(2, rig.now), what + ": a book outlived its sender");
+        const std::size_t before = client->frames.size();
+        rig.data(snapshot(1, 3, 1, BID_B, {}), c.term, c.epoch);
+        rig.data(delta(1, 3, 4, 1, { { 150'000'000, 8, 2, 0, 1 } }), c.term, c.epoch);
+        CHECK_MSG(MdBookState::FRESH == rig.core.bookState(1, rig.now) && before + 2 == client->frames.size() &&
+            1 == rig.stats.deltas.load() && 0 == rig.stats.breaks.load(), what + ": the lower versions were not taken");
+    }
+}
+
+// Two leaders sending at once, frame by frame: the client sees one unbroken chain of the new leader.
+TEST(md_stream_two_leaders_never_mix)
+{
+    Rig rig;
+    auto client = rig.client(1, 1);
+    rig.up(4);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    rig.data(snapshot(1, 100, 1, BID_A, {}), 4);
+    rig.data(snapshot(1, 100, 1, BID_B, {}), 5); // the same version, another book
+    for (std::int64_t v = 100; v < 120; ++v)
+    {
+        // every delta of the old leader fits the version the ladder is at
+        rig.data(delta(1, v, v + 1, 1, { { 100'000'000, 1000 + v, 1, 0, 0 } }), 4);
+        rig.data(delta(1, v, v + 1, 1, { { 150'000'000, 2000 + v, 1, 0, 1 } }), 5);
+    }
+    ChainModel chain;
+    for (const Captured &c : client->frames)
+    {
+        chain.see(c);
+    }
+    CHECK_MSG(!chain.brokenServed && chain.live && 120 == chain.version && 0 == rig.stats.breaks.load() &&
+        20 == rig.stats.deltas.load() && 20 == rig.stats.staleTerm.load(), "frames of two leaders in one ladder");
+}
+
+// The session learns of a leader the stream has already shown: the new leader's books stay, only the session has to
+// prove itself again.
+TEST(md_stream_ahead_of_the_session)
+{
+    Rig rig;
+    const MarketDataReadyBounds bounds{ 10'000, 15'000 };
+    auto client = rig.client(1, 1);
+    rig.up(4);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    rig.data(snapshot(1, 200, 1, BID_B, {}), 5);
+    const std::size_t before = client->frames.size();
+    rig.leader(5);
+    CHECK_MSG(MdBookState::FRESH == rig.core.bookState(1, rig.now) && before == client->frames.size(),
+        "the new leader's book was thrown away");
+    CHECK(!failing(marketDataSessionConditions(rig.status(), rig.now, bounds)).empty());
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    CHECK(failing(marketDataSessionConditions(rig.status(), rig.now, bounds)).empty());
+}
+
+// No book before a heartbeat of the CURRENT session has named the epoch, in a process that knows the epoch from an
+// earlier session and in a fresh one. The frames wait and count once it has.
+TEST(md_stream_waits_for_the_heartbeat)
+{
+    for (const bool running : { true, false })
+    {
+        Rig rig;
+        auto client = rig.client(1, 1);
+        rig.up(4);
+        if (running)
+        {
+            rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+            rig.data(snapshot(1, 90, 1, BID_A, {}));
+            rig.down();
+            rig.up(4);
+        }
+        const std::size_t before = client->frames.size();
+        rig.data(snapshot(1, 100, 1, BID_B, {}));
+        rig.egress(opaque(29)); // a frame of the session, but no heartbeat
+        CHECK_MSG(MdBookState::NO_SNAPSHOT == rig.core.bookState(1, rig.now) && before == client->frames.size(),
+            "a book before the session's heartbeat");
+        rig.egress(mdlive::heartbeatOf(0)); // an ME without a genesis names none
+        CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(1, rig.now));
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+        const auto got = since(client, before);
+        CHECK(MdBookState::FRESH == rig.core.bookState(1, rig.now) && 1 == got.size() &&
+            0 == snapshotsWith(got, "\"stale\":true"));
+    }
+}
+
+// A leader cut off from its cluster can still open a session: its term is below the one already seen, its books are
+// not served, and the session is given up. Only another epoch starts the terms again.
+TEST(md_stream_term_survives_a_new_session)
+{
+    Rig rig;
+    const std::int64_t epoch = mdlive::heartbeatEpoch();
+    rig.up(5);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    rig.data(snapshot(1, 100, 1, BID_A, {}));
+    rig.down();
+    rig.up(4);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    rig.data(snapshot(1, 300, 1, BID_B, {}));
+    CHECK_MSG(MdBookState::NO_SNAPSHOT == rig.core.bookState(1, rig.now), "a cut-off leader's book was served");
+    CHECK(!rig.me.lost());
+    rig.now += 2'000 * MS;
+    CHECK(rig.me.lost() && 1 == rig.stats.streamReconnects.load());
+    // a new genesis: its terms start again
+    rig.down();
+    rig.up(0);
+    rig.egress(mdlive::heartbeatOf(epoch + 1));
+    CHECK(!rig.core.bookSeen());
+    rig.data(snapshot(1, 10, 1, BID_B, {}), 0, epoch + 1);
+    CHECK(MdBookState::FRESH == rig.core.bookState(1, rig.now) && rig.core.bookSeen());
+}
+
+TEST(md_stream_other_epoch_dropped)
+{
+    Rig rig;
+    const std::int64_t epoch = mdlive::heartbeatEpoch();
+    auto client = rig.client(1, 1);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    rig.data(snapshot(1, 60, 1, BID_B, {}));
+    const std::size_t before = client->frames.size();
+    const Status then = rig.status();
+    rig.now += 100 * MS;
+    // never reaches a ladder, not with a higher term either, and it does not raise the term
+    rig.data(snapshot(1, 70, 1, BID_A, {}), 9, epoch + 7);
+    rig.data(delta(1, 60, 61, 1, { { 150'000'000, 8, 2, 0, 1 } }), 1, epoch + 7);
+    rig.data(snapshot(1, 80, 1, BID_A, {}), 1, 0);
+    CHECK_MSG(before == client->frames.size() && 3 == rig.stats.otherEpoch.load(), "a frame of another epoch was used");
+    CHECK(then.mdLastStreamNs == rig.status().mdLastStreamNs); // and it is no sign of life
+    rig.data(delta(1, 60, 61, 1, { { 150'000'000, 8, 2, 0, 1 } }));
+    CHECK(MdBookState::FRESH == rig.core.bookState(1, rig.now) && 1 == rig.stats.deltas.load());
+}
+
+// The session is alive and the stream is silent: every book turns stale, the empty one too, /ready says so, and the
+// stream is subscribed again every 15 s for as long as it lasts. The session is never given up for it.
+TEST(md_stream_silent_is_not_ready)
+{
+    Rig rig;
+    const MarketDataReadyBounds bounds{ 10'000, 15'000 };
+    rig.up(1);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    rig.data(snapshot(1, 100, 1, BID_A, {}));
+    rig.data(snapshot(2, 100, 1, {}, {}));
+    rig.data(snapshot(3, 100, 1, {}, {}));
+    CHECK(failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty());
+    bool lost = false;
+    const auto silentSeconds = [&] { // until the next subscription; the heartbeats go on
+        for (int i = 1; i <= 400; ++i)
+        {
+            rig.now += 1000 * MS;
+            rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+            rig.core.doWork(rig.now);
+            lost = lost || rig.me.lost();
+            if (rig.me.renewed(false))
+            {
+                return i;
+            }
+        }
+        return 0;
+    };
+    for (int round = 1; round <= 4; ++round)
+    {
+        const int seconds = silentSeconds();
+        CHECK_MSG(15 == seconds, "subscribed again after " + std::to_string(seconds) + " s");
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+        rig.core.doWork(rig.now);
+        const Status s = rig.status();
+        CHECK(failing(marketDataSessionConditions(s, rig.now, bounds)).empty());
+        CHECK_MSG((failing(marketDataBookConditions(s, rig.now, bounds)) == std::vector<std::string>{ "book_fresh" }) &&
+            3 == rig.stats.booksStale.load(), "ready on a silent market data stream");
+        CHECK(static_cast<std::uint64_t>(round) == rig.stats.streamRenewals.load());
+    }
+    CHECK_MSG(!lost && 0 == rig.stats.streamReconnects.load(), "a silent stream costs the session");
+    // what the old subscription lost is not guessed: a delta that fits the book from before it is not used
+    rig.data(delta(1, 100, 101, 1, { { 150'000'000, 8, 2, 0, 1 } }));
+    CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(1, rig.now));
+    // the next full books end it
+    for (const int id : { 1, 2, 3 })
+    {
+        rig.data(snapshot(id, 200, 1, BID_A, {}));
+    }
+    CHECK(failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty() && 15 == silentSeconds());
+}
+
+// A session whose market data subscription does not stand is up and stays up, not ready; the client tries again, and
+// the first full books after it stands make the service ready.
+TEST(md_stream_session_without_a_subscription)
+{
+    Rig rig;
+    const MarketDataReadyBounds bounds{ 10'000, 15'000 };
+    rig.me.client.subscribed = false;
+    rig.up(1);
+    for (int i = 0; i < 120; ++i)
+    {
+        rig.now += 1000 * MS;
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+        rig.core.doWork(rig.now);
+        CHECK(!rig.me.lost() && !rig.me.renewed(true)); // the client is at it already
+    }
+    CHECK(failing(marketDataSessionConditions(rig.status(), rig.now, bounds)).empty());
+    CHECK((failing(marketDataBookConditions(rig.status(), rig.now, bounds)) == std::vector<std::string>{ "book_fresh" }));
+    rig.me.client.subscribed = true;
+    for (const int id : { 1, 2, 3 })
+    {
+        rig.data(snapshot(id, 200, 1, BID_A, {}));
+    }
+    CHECK(failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty());
+}
+
+// An exchange without a market sends nothing, and that is no fault, however long; a trade of its genesis, known from
+// the history, says there must be a market.
+TEST(md_stream_empty_exchange_is_no_fault)
+{
+    Rig rig{ std::vector<int>{} }; // no market expected either
+    rig.up(1);
+    bool renewed = false;
+    const auto hour = [&] {
+        for (int i = 0; i < 3600; ++i)
+        {
+            rig.now += 1000 * MS;
+            rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+            renewed = renewed || rig.me.lost() || rig.me.renewed(false);
+        }
+    };
+    hour();
+    rig.data(snapshot(1, 1, 1, {}, {}), 0);                                // an ended term
+    rig.data(snapshot(1, 1, 1, {}, {}), 1, mdlive::heartbeatEpoch() + 1);  // another epoch
+    rig.data(snapshot(65, 1, 1, {}, {}));                                  // no market
+    hour();
+    CHECK_MSG(!renewed && 0 == rig.stats.streamRenewals.load(), "an empty exchange is taken for a silent stream");
+    CHECK(MdBookState::NOT_SERVED == rig.core.bookState(1, rig.now));
+    rig.now += 1000 * MS;
+    CHECK(rig.me.renewed(true));
+    // from the first book on, silence is a fault
+    rig.data(snapshot(1, 1, 1, {}, {}));
+    CHECK(!rig.me.renewed(false));
+    rig.now += 16'000 * MS;
+    CHECK(rig.me.renewed(false) && !rig.me.lost());
+}
+
+// A stream that is mute from the start although a market is expected: it is subscribed again, with a pause that grows
+// from 15 s to 2 min, on the same session. From the first book on the rule of a silent stream holds.
+TEST(md_stream_mute_from_the_start)
+{
+    Rig rig;
+    rig.up(1);
+    std::string at;
+    int renewals = 0;
+    bool lost = false;
+    for (int i = 1; i <= 3600; ++i)
+    {
+        rig.now += 1000 * MS;
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+        lost = lost || rig.me.lost();
+        if (rig.me.renewed(false) && ++renewals <= 6)
+        {
+            at += " " + std::to_string(i);
+        }
+    }
+    CHECK_MSG(" 15 45 105 225 345 465" == at && 32 == renewals, "a mute stream is subscribed again at" + at + ", " +
+        std::to_string(renewals) + " times in an hour");
+    CHECK(!lost && !failing(marketDataBookConditions(rig.status(), rig.now, { 10'000, 15'000 })).empty());
+    rig.data(snapshot(1, 1, 1, {}, {}));
+    for (int round = 0; round < 3; ++round)
+    {
+        rig.now += 14'000 * MS;
+        CHECK(!rig.me.renewed(false));
+        rig.now += 1000 * MS;
+        CHECK(rig.me.renewed(false));
+    }
+    // another genesis that is mute too starts with the short pause again
+    rig.down();
+    rig.up(1);
+    rig.egress(mdlive::heartbeatOf(mdlive::heartbeatEpoch() + 1));
+    rig.now += 15'000 * MS;
+    CHECK(rig.me.renewed(false));
+    rig.now += 29'000 * MS;
+    CHECK(!rig.me.renewed(false));
+    rig.now += 1000 * MS;
+    CHECK(rig.me.renewed(false));
+}
+
+// A frame nobody can read may have been any market's last change. Each kind of it shows in readiness until every market
+// has had a full book after it, a quiet market's too; the books are served on.
+TEST(md_unreadable_frame_shows_in_readiness)
+{
+    const MarketDataReadyBounds bounds{ 10'000, 15'000 };
+    const std::uint16_t next = cluster_tools::sbe_adapter::forwarder_codec::MATCH_VERSION + 1;
+    std::vector<std::uint8_t> change = delta(1, 100, 101, 1, { { 100'000'000, 0, 0, 0, 2 } }); // the bid goes
+    put<std::int64_t>(change, 8, 1); // the rig's term and epoch
+    put<std::int64_t>(change, 16, mdlive::heartbeatEpoch());
+    const auto with = [&](std::size_t at, std::uint16_t value) {
+        std::vector<std::uint8_t> f = change;
+        put<std::uint16_t>(f, at, value);
+        return f;
+    };
+    const auto cut = [&](std::size_t length) {
+        std::vector<std::uint8_t> f = change;
+        f.resize(length);
+        return f;
+    };
+    std::vector<std::uint8_t> broken = cut(change.size() - 3);
+    put<std::int32_t>(broken, 24, 0x7f7f);
+    const std::vector<std::pair<const char *, std::vector<std::uint8_t>>> kinds = {
+        { "a short header", cut(5) },
+        { "a short body", cut(20) },
+        { "a book frame that ends before its market", cut(26) },
+        { "a broken frame of an impossible market", broken },
+        { "another schema", with(4, 99) },
+        { "an unknown template", with(2, 99) },
+        { "another version", with(6, next) },
+    };
+    for (const auto &[kind, frame] : kinds)
+    {
+        Rig rig;
+        auto client = rig.client(1, 1);
+        rig.up(1);
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+        for (const int id : { 1, 2, 3 })
+        {
+            rig.data(snapshot(id, 100, 1, BID_A, {}));
+        }
+        const auto red = [&] {
+            const auto f = failing(marketDataBookConditions(rig.status(), rig.now, bounds));
+            return std::find(f.begin(), f.end(), std::string("book_fresh")) != f.end() &&
+                !failing(marketDataReadyConditions(rig.status(), rig.now, bounds)).empty();
+        };
+        const auto green = [&] { return failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty(); };
+        CHECK(green());
+        const std::size_t before = client->frames.size();
+        rig.raw(frame);
+        CHECK_MSG(red(), std::string("ready after ") + kind);
+        for (const Condition &c : marketDataBookConditions(rig.status(), rig.now, bounds))
+        {
+            CHECK(std::string("book_fresh") != c.name || std::string::npos != c.detail.find("market 1 "));
+        }
+        CHECK(before == client->frames.size());
+        for (const int id : { 1, 2, 3 })
+        {
+            CHECK_MSG(MdBookState::FRESH == rig.core.bookState(id, rig.now), std::string("a book went with ") + kind);
+        }
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+        rig.data(lastTrade(1));
+        rig.data(delta(2, 100, 101, 1, { { 150'000'000, 8, 2, 0, 1 } })); // a readable change proves nothing
+        CHECK(red());
+        rig.data(snapshot(1, 101, 1, {}, {}));
+        rig.data(snapshot(2, 101, 1, BID_A, {}));
+        CHECK_MSG(red(), std::string("ready before every market had a full book after ") + kind);
+        rig.data(snapshot(3, 100, 1, BID_A, {})); // the same book again is a full book
+        CHECK_MSG(green(), std::string("not ready after every full book, ") + kind);
+    }
+}
+
+// An unreadable frame that still names its market costs that market's book alone, until its next full book.
+TEST(md_unreadable_frame_of_a_known_market)
+{
+    const MarketDataReadyBounds bounds{ 10'000, 15'000 };
+    Rig rig;
+    auto one = rig.client(1, 1);
+    auto two = rig.client(2, 2);
+    rig.up(1);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    for (const int id : { 1, 2, 3 })
+    {
+        rig.data(snapshot(id, 100, 1, BID_A, {}));
+    }
+    const std::size_t before = two->frames.size();
+    std::vector<std::uint8_t> frame = delta(1, 100, 101, 1, { { 100'000'000, 0, 0, 0, 2 } });
+    frame.resize(frame.size() - 3);
+    rig.data(frame);
+    CHECK(MdBookState::BROKEN == rig.core.bookState(1, rig.now) && 1 == snapshotsWith({ one->frames.back() }, "\"stale\":true"));
+    CHECK(MdBookState::FRESH == rig.core.bookState(2, rig.now) && MdBookState::FRESH == rig.core.bookState(3, rig.now) &&
+        before == two->frames.size());
+    CHECK(!failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty());
+    rig.data(snapshot(1, 101, 1, {}, {}));
+    CHECK(failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty());
+}
+
+// One unreadable frame and a minute after it, with the full books coming every 10 s: no client is told that a book is
+// stale, and no ladder starts again.
+TEST(md_unreadable_frame_keeps_the_books)
+{
+    const MarketDataReadyBounds bounds{ 10'000, 15'000 };
+    Rig rig;
+    auto client = rig.client(1, 2);
+    rig.up(1);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    std::int64_t version = 100;
+    for (const int id : { 1, 2, 3 })
+    {
+        rig.data(snapshot(id, version, 1, BID_A, {}));
+    }
+    const std::size_t before = client->frames.size();
+    const std::uint64_t resets = rig.stats.termResets.load();
+    std::vector<std::uint8_t> frame = lastTrade(1);
+    frame.resize(20);
+    rig.raw(frame);
+    for (int i = 1; i <= 60; ++i)
+    {
+        rig.now += 1000 * MS;
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+        rig.data(delta(2, version, version + 1, 1, { { 100'000'000, 5 + i, 2, 0, 1 } }));
+        version++;
+        if (5 == i % 10)
+        {
+            for (const int id : { 1, 2, 3 })
+            {
+                rig.data(snapshot(id, 2 == id ? version : 100, 1, BID_A, {}));
+            }
+        }
+        rig.core.doWork(rig.now);
+        for (const int id : { 1, 2, 3 })
+        {
+            CHECK_MSG(MdBookState::FRESH == rig.core.bookState(id, rig.now),
+                "one unreadable frame emptied the books after " + std::to_string(i) + " s");
+        }
+        CHECK(failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty() == (i >= 5));
+    }
+    CHECK(0 == snapshotsWith(since(client, before), "\"stale\":true") && resets == rig.stats.termResets.load());
+}
+
+// The ME sends a market's last trade before its book. The clients get the same frames in either order.
+TEST(md_frames_match_sent)
+{
+    CHECK(std::string(MARKET_DATA_ORDER_SCHEMA_SHA256) == MATCH_FRAMES_ORDER_SCHEMA_SHA256);
+    // 100 to 200 in steps of 1; an untouched market, five orders, three changes, a trade
+    const std::vector<std::string> early = {
+        R"("bids":[],"asks":[])",
+        R"("bids":[{"price":"110","quantity":"2.5","orderCount":2},{"price":"109","quantity":"1","orderCount":1}],)"
+        R"("asks":[{"price":"120","quantity":"3","orderCount":1},{"price":"121","quantity":"4","orderCount":1}])",
+        R"("changes":[{"price":"111","quantity":"1.5","orderCount":1,"side":"BID","updateType":"NEW_LEVEL"},)"
+        R"({"price":"120","quantity":"4","orderCount":2,"side":"ASK","updateType":"UPDATE_LEVEL"},)"
+        R"({"price":"121","quantity":"0","orderCount":0,"side":"ASK","updateType":"DELETE_LEVEL"}])",
+        R"("changes":[{"price":"111","quantity":"1","orderCount":1,"side":"BID","updateType":"UPDATE_LEVEL"}])",
+    };
+    const std::vector<std::string> late = {
+        R"("bids":[{"price":"111","quantity":"1","orderCount":1},{"price":"110","quantity":"2.5","orderCount":2},)"
+        R"({"price":"109","quantity":"1","orderCount":1}],"asks":[{"price":"120","quantity":"4","orderCount":2}])",
+    };
+    const auto play = [](const std::vector<MatchFrame> &frames, Rig &rig) {
+        auto client = rig.client(1, 3);
+        rig.up(1);
+        rig.egress(mdlive::heartbeatOf(77)); // the epoch of the captured frames
+        client->frames.clear();
+        for (const MatchFrame &f : frames)
+        {
+            rig.raw(f.bytes); // as they are: nothing of them is written here
+        }
+        return client->frames;
+    };
+    for (const bool first : { true, false })
+    {
+        const std::vector<MatchFrame> &sent = first ? MATCH_EARLY : MATCH_LATE;
+        const std::vector<std::string> &levels = first ? early : late;
+        Rig rig;
+        const std::vector<Captured> got = play(sent, rig);
+        std::vector<MatchFrame> books;
+        for (const MatchFrame &f : sent)
+        {
+            if (30 != f.templateId)
+            {
+                books.push_back(f);
+            }
+        }
+        CHECK(1 == rig.stats.lastTrades.load() && sent.size() == books.size() + 1);
+        CHECK_MSG(got.size() == books.size() && levels.size() == books.size(), std::to_string(got.size()) + " frames");
+        for (std::size_t i = 0; i < got.size() && i < books.size() && i < levels.size(); ++i)
+        {
+            const std::string &t = got[i].text;
+            CHECK_MSG((22 == books[i].templateId ? FrameType::BOOK_SNAPSHOT : FrameType::BOOK_DELTA) == got[i].type, t);
+            CHECK_MSG(t.find(levels[i]) != std::string::npos, t);
+            CHECK_MSG(t.find("\"bookVersion\":" + std::to_string(books[i].bookVersion) + ",") != std::string::npos, t);
+            CHECK_MSG(t.find("\"timestamp\":" + std::to_string(books[i].sentAtUs)) != std::string::npos, t);
+        }
+        CHECK(MdBookState::FRESH == rig.core.bookState(3, rig.now) && 0 == rig.stats.breaks.load());
+
+        // the trade behind its book instead of before it: a client is sent the same
+        std::vector<MatchFrame> swapped = sent;
+        for (std::size_t i = 0; i + 1 < swapped.size(); ++i)
+        {
+            if (30 == swapped[i].templateId)
+            {
+                std::swap(swapped[i], swapped[i + 1]);
+                break;
+            }
+        }
+        CHECK(30 == swapped.back().templateId);
+        Rig other;
+        const std::vector<Captured> same = play(swapped, other);
+        CHECK(same.size() == got.size());
+        for (std::size_t i = 0; i < same.size() && i < got.size(); ++i)
+        {
+            CHECK(same[i].text == got[i].text);
+        }
+    }
+    // the root block as it was with 16 bytes more, under the same version number: refused, no field of it is shown
+    Rig rig;
+    std::vector<MatchFrame> old = { MATCH_EARLY[1] };
+    old[0].bytes[0] = static_cast<std::uint8_t>(old[0].bytes[0] + 16);
+    old[0].bytes.insert(old[0].bytes.begin() + 36, 16, std::uint8_t{ 0 });
+    const std::vector<Captured> shown = play(old, rig);
+    CHECK(MdBookState::FRESH != rig.core.bookState(3, rig.now));
+    for (const Captured &c : shown)
+    {
+        CHECK_MSG(c.text.find("\"price\"") == std::string::npos, c.text);
+    }
+}
+
+// The trade comes before the book it made; a client sees nothing of that order.
+TEST(md_last_trade_before_the_book)
+{
+    std::vector<std::string> out[2];
+    for (const bool first : { true, false })
+    {
+        Rig rig;
+        auto client = rig.client(1, 1);
+        rig.up(1);
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+        for (const std::int64_t term : { 1, 2 }) // the start, and a new leader
+        {
+            for (const int id : { 1, 2, 3 })
+            {
+                if (first)
+                {
+                    rig.data(lastTrade(id), term);
+                }
+                rig.data(snapshot(id, 100 * term, 1, BID_A, {}), term);
+                if (!first)
+                {
+                    rig.data(lastTrade(id), term);
+                }
+            }
+        }
+        CHECK(6 == rig.stats.lastTrades.load() && MdBookState::FRESH == rig.core.bookState(1, rig.now));
+        for (const Captured &c : client->frames)
+        {
+            out[first ? 0 : 1].push_back(c.text);
+        }
+    }
+    CHECK_MSG(out[0] == out[1], "the order of the last trade and the book shows");
 }
 
 TEST(md_subscribe_order_and_actions)
 {
     Rig rig;
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-    rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
+    rig.data(JAVA_BOOK_SNAPSHOT_20x20);
     auto o = rig.client(1, 3);
     CHECK(3 == o->frames.size());
     if (3 == o->frames.size())
@@ -888,7 +1742,7 @@ TEST(md_subscribe_order_and_actions)
     // subscribe replaces the market: frames of the old market stop
     rig.core.subscribe(1, 2, rig.now);
     const std::size_t before = o->frames.size();
-    rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
+    rig.data(JAVA_BOOK_SNAPSHOT_20x20);
     CHECK(o->frames.size() == before);
     rig.core.resync(1, rig.now);
     CHECK(1 == o->resyncs && FrameType::BOOK_SNAPSHOT == o->frames[before].type);
@@ -902,7 +1756,7 @@ TEST(md_readiness_expected_set)
 {
     Rig rig;
     MarketDataReadyBounds bounds{ 10'000, 15'000 };
-    rig.core.onSessionUp(rig.now);
+    rig.up(1);
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     // heartbeats only: me_session holds, book_fresh does not (no snapshot of any expected market)
     Status s = rig.status();
@@ -910,22 +1764,23 @@ TEST(md_readiness_expected_set)
     CHECK_MSG((failing(marketDataBookConditions(s, rig.now, bounds)) == std::vector<std::string>{ "book_fresh" }),
         "ready with no market snapshot");
     // market 3 only: 1 and 2 are still no_snapshot
-    rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
+    rig.data(JAVA_BOOK_SNAPSHOT_20x20);
     s = rig.status();
-    CHECK(MdBookState::NO_SNAPSHOT == mdBookState(s.mdMarkets[0], s.mdLastMeFrameNs, rig.now, bounds));
+    CHECK(MdBookState::NO_SNAPSHOT == mdBookState(s.mdMarkets[0], rig.now, bounds));
     CHECK(!failing(marketDataBookConditions(s, rig.now, bounds)).empty());
-    rig.egress(snapshot(1, 10, 1, { { 100'000'000, 1, 1 } }, {}));
-    rig.egress(snapshot(2, 0x77, 1, {}, {})); // a versioned empty book
+    rig.data(snapshot(1, 10, 1, { { 100'000'000, 1, 1 } }, {}));
+    rig.data(snapshot(2, 0x77, 1, {}, {})); // a versioned empty book
     s = rig.status();
     CHECK(failing(marketDataBookConditions(s, rig.now, bounds)).empty());
-    // later: books with levels and no frame turn stale; the empty one stays fresh while heartbeats arrive
+    // later: without a full book of its own every market turns stale, the empty one too, whatever else arrives
     rig.now += 16'000 * MS;
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    rig.data(lastTrade(1));
     rig.core.doWork(rig.now);
     s = rig.status();
-    CHECK(MdBookState::STALE == mdBookState(s.mdMarkets[0], s.mdLastMeFrameNs, rig.now, bounds));
-    CHECK(MdBookState::FRESH == mdBookState(s.mdMarkets[1], s.mdLastMeFrameNs, rig.now, bounds));
-    CHECK(2 == rig.stats.booksStale.load());
+    CHECK(MdBookState::STALE == mdBookState(s.mdMarkets[0], rig.now, bounds));
+    CHECK(MdBookState::STALE == mdBookState(s.mdMarkets[1], rig.now, bounds));
+    CHECK(3 == rig.stats.booksStale.load());
     // the full /ready names the trade path this build does not have
     const auto all = failing(marketDataReadyConditions(s, rig.now, bounds));
     CHECK((all == std::vector<std::string>{ "book_fresh", "journal_attached", "journal_fresh", "history_writable" }));
@@ -935,58 +1790,143 @@ TEST(md_readiness_expected_set)
     CHECK(!failing(marketDataSessionConditions(s, rig.now, bounds)).empty());
 }
 
-// An ME of another order schema version turns readiness red by name, its dropped templates included; nothing of its
-// frames is read, and the first frame of this build's version clears it.
+// An ME of another order schema version turns readiness red by name, on the session (its dropped templates included) and
+// on the stream; nothing of its frames is read, and the first frame of this build's version there clears it.
 TEST(md_readiness_unknown_match_version)
 {
     Rig rig;
     const MarketDataReadyBounds bounds{ 10'000, 15'000 };
-    rig.core.onSessionUp(rig.now);
+    const std::uint16_t next = cluster_tools::sbe_adapter::forwarder_codec::MATCH_VERSION + 1;
+    rig.up(1);
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     CHECK(failing(marketDataSessionConditions(rig.status(), rig.now, bounds)).empty());
-    for (const std::vector<std::uint8_t> &frame : { JAVA_CLUSTER_HEARTBEAT_V13, JAVA_ORDER_STATUS_BATCH, JAVA_BOOK_SNAPSHOT_20x20 })
-    {
-        auto v15 = frame;
-        put<std::uint16_t>(v15, 6, 15);
-        rig.egress(v15);
+    const auto red = [&] {
         const Status s = rig.status();
-        CHECK(15 == s.mdUnknownVersion && 0 == rig.stats.snapshots.load());
+        CHECK(next == s.mdUnknownVersion && 0 == rig.stats.snapshots.load());
         CHECK((failing(marketDataSessionConditions(s, rig.now, bounds)) == std::vector<std::string>{ "match_version" }));
         CHECK((failing(marketDataBookConditions(s, rig.now, bounds)) == std::vector<std::string>{ "match_version", "book_fresh" }));
+    };
+    for (std::vector<std::uint8_t> frame : { mdlive::heartbeatOf(mdlive::heartbeatEpoch()), opaque(29) })
+    {
+        put<std::uint16_t>(frame, 6, next);
+        rig.egress(frame);
+        red();
         rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
         CHECK(failing(marketDataSessionConditions(rig.status(), rig.now, bounds)).empty());
     }
+    auto book = JAVA_BOOK_SNAPSHOT_20x20;
+    put<std::uint16_t>(book, 6, next);
+    rig.data(book);
+    red();
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13); // the session does not speak for the stream
+    red();
+    rig.data(lastTrade(1));
+    CHECK(failing(marketDataSessionConditions(rig.status(), rig.now, bounds)).empty());
 }
 
-// Liveness under traffic: the ME sends a ClusterHeartbeat only after a second with no egress to any session, so while
-// the market trades the heartbeats stop and the book frames are the liveness. Thirty seconds of book frames and no
-// heartbeat (three times MD_EGRESS_STALE_MS) keep me_session, and an empty book stays fresh on them; then nothing at all
-// for the stale time clears me_session.
-TEST(md_readiness_book_frames_are_liveness)
+// The two livenesses are apart. Thirty seconds of market data and no session frame: me_session goes (three times
+// MD_EGRESS_STALE_MS) although the books are fresh; any frame of the session's term
+// brings it back, one of an ended term does not.
+TEST(md_readiness_session_and_stream_liveness)
 {
     Rig rig;
     MarketDataReadyBounds bounds{ 10'000, 15'000 };
-    rig.core.onSessionUp(rig.now);
+    rig.up(2);
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-    rig.egress(snapshot(2, 0x77, 1, {}, {})); // an empty book, quiet from here on
     for (int i = 0; i < 30; ++i)
     {
         rig.now += 1000 * MS;
-        rig.egress(snapshot(1, 100 + i, 1, { { 100'000'000, 1, 1 } }, {}));
-        rig.egress(snapshot(3, 200 + i, 1, { { 100'000'000, 1, 1 } }, {}));
+        rig.data(snapshot(1, 100 + i, 1, BID_A, {}));
+        rig.data(snapshot(2, 0x77, 1, {}, {}));
+        rig.data(snapshot(3, 200 + i, 1, BID_A, {}));
         rig.core.doWork(rig.now);
     }
-    Status s = rig.status();
-    CHECK(1 == rig.stats.heartbeats.load() && rig.now - s.mdLastHeartbeatNs > bounds.egressStaleMs * MS);
-    CHECK_MSG(failing(marketDataSessionConditions(s, rig.now, bounds)).empty(),
-        "me_session lost under traffic with no heartbeat");
-    CHECK_MSG(failing(marketDataBookConditions(s, rig.now, bounds)).empty(), "the empty book turned stale under traffic");
-    // a book frame of an ended term is no liveness
-    rig.now += 11'000 * MS;
-    rig.egress(snapshot(1, 500, 1, { { 100'000'000, 1, 1 } }, {}), 1, 2);
-    s = rig.status();
-    CHECK_MSG(!failing(marketDataSessionConditions(s, rig.now, bounds)).empty(),
-        "me_session held with no frame of the session for the stale time");
+    const auto book = [&] { return failing(marketDataBookConditions(rig.status(), rig.now, bounds)); };
+    CHECK_MSG((book() == std::vector<std::string>{ "me_session" }), "market data held me_session");
+    rig.egress(opaque(29), 1);
+    CHECK((book() == std::vector<std::string>{ "me_session" }));
+    rig.egress(opaque(29), 2);
+    CHECK_MSG(book().empty(), "me_session lost with a frame of the session");
+}
+
+// The ME repeats the full book of every listed market each 10 s, an empty one too: a silent empty book is stale like any
+// other, however much the other markets send, and its next full book makes it fresh.
+TEST(md_readiness_empty_book_goes_stale)
+{
+    for (const std::int64_t version : { 0x77, 0 }) // emptied by its orders, and never touched
+    {
+        Rig rig({ 1, 2 });
+        const MarketDataReadyBounds bounds{ 10'000, 15'000 };
+        const auto ready = [&] { return failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty(); };
+        auto client = rig.client(1, 2);
+        rig.up(1);
+        rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+        rig.data(snapshot(1, 100, 1, BID_A, {}));
+        rig.data(snapshot(2, version, 1, {}, {}));
+        CHECK(ready());
+        for (int i = 1; i <= 16; ++i)
+        {
+            rig.now += 1000 * MS;
+            rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+            rig.data(snapshot(1, 100 + i, 1, BID_A, {}));
+            rig.core.doWork(rig.now);
+            CHECK_MSG(ready() == (i < 15), "a silent empty book is taken for fresh");
+        }
+        CHECK(MdBookState::STALE == rig.core.bookState(2, rig.now) && MdBookState::FRESH == rig.core.bookState(1, rig.now));
+        CHECK(1 == rig.stats.booksStale.load() && 1 == snapshotsWith({ client->frames.back() }, "\"stale\":true"));
+        rig.data(snapshot(2, version, 1, {}, {}));
+        rig.core.doWork(rig.now);
+        CHECK(MdBookState::FRESH == rig.core.bookState(2, rig.now) && ready() && 0 == rig.stats.booksStale.load());
+        CHECK(0 == snapshotsWith({ client->frames.back() }, "\"stale\":true"));
+    }
+}
+
+// A listed market nobody has used: without a full book it is not ready; with one, version 0 and no level, it is an empty
+// book and not a missing one. Its first change comes as a full book.
+TEST(md_untouched_market_is_an_empty_book)
+{
+    Rig rig({ 1, 2 });
+    const MarketDataReadyBounds bounds{ 10'000, 15'000 };
+    const auto ready = [&] { return failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty(); };
+    auto client = rig.client(1, 2);
+    rig.up(1);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    rig.data(snapshot(1, 0, 1, {}, {}));
+    CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(2, rig.now) && !ready());
+    rig.data(snapshot(2, 0, 1, {}, {}));
+    CHECK_MSG(MdBookState::FRESH == rig.core.bookState(2, rig.now) && ready(), "an untouched market is not ready");
+    CHECK(1 == snapshotsWith({ client->frames.back() }, "\"bids\":[],\"asks\":[],\"bookVersion\":0") &&
+        0 == snapshotsWith({ client->frames.back() }, "stale"));
+    auto late = rig.client(3, 2); // a later subscription gets the same
+    CHECK(2 <= late->frames.size() && 0 == snapshotsWith(late->frames, "stale"));
+    // the first order
+    const std::size_t before = client->frames.size();
+    rig.data(snapshot(2, 50, 1, BID_A, {}));
+    rig.data(delta(2, 50, 51, 1, { { 100'000'000, 2, 2, 0, 1 } }));
+    CHECK(before + 2 == client->frames.size() && FrameType::BOOK_DELTA == client->frames.back().type && ready());
+}
+
+// A reader that came back on its old address can receive the backlog of its former stream after the first frames of the
+// new one, in the same term: nothing older than the book held is shown, and the good book does not break.
+TEST(md_stream_old_frames_of_the_same_term)
+{
+    Rig rig;
+    auto client = rig.client(1, 1);
+    rig.up(4);
+    rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
+    rig.data(snapshot(1, 200, 1, BID_B, {}));
+    const std::size_t before = client->frames.size();
+    rig.data(snapshot(1, 0, 1, {}, {}));
+    rig.data(snapshot(1, 150, 1, BID_A, {}));
+    rig.data(delta(1, 150, 151, 1, { { 100'000'000, 9, 9, 0, 1 } }));
+    CHECK_MSG(before == client->frames.size() && 3 == rig.stats.oldFrames.load() && 0 == rig.stats.breaks.load(),
+        "a book moved back");
+    rig.data(delta(1, 200, 201, 1, { { 150'000'000, 8, 2, 0, 1 } }));
+    CHECK(before + 1 == client->frames.size() && MdBookState::FRESH == rig.core.bookState(1, rig.now));
+    // old frames are no sign of life
+    rig.now += 16'000 * MS;
+    rig.data(snapshot(1, 150, 1, BID_A, {}));
+    CHECK(MdBookState::STALE == rig.core.bookState(1, rig.now));
 }
 
 // ME egress paused with the session kept open: no book frame and no heartbeat for the stale time clears book_fresh and
@@ -995,13 +1935,13 @@ TEST(md_readiness_egress_paused)
 {
     Rig rig;
     MarketDataReadyBounds bounds{ 10'000, 15'000 };
-    rig.core.onSessionUp(rig.now);
+    rig.up(1);
     for (int round = 0; round < 2; ++round)
     {
         rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-        rig.egress(snapshot(1, 10 + round, 1, { { 100'000'000, 1, 1 } }, {}));
-        rig.egress(snapshot(2, 20 + round, 1, { { 100'000'000, 1, 1 } }, {}));
-        rig.egress(snapshot(3, 30 + round, 1, { { 100'000'000, 1, 1 } }, {}));
+        rig.data(snapshot(1, 10 + round, 1, { { 100'000'000, 1, 1 } }, {}));
+        rig.data(snapshot(2, 20 + round, 1, { { 100'000'000, 1, 1 } }, {}));
+        rig.data(snapshot(3, 30 + round, 1, { { 100'000'000, 1, 1 } }, {}));
         Status s = rig.status();
         CHECK(failing(marketDataBookConditions(s, rig.now, bounds)).empty());
         rig.now += 16'000 * MS; // paused: nothing arrives
@@ -1020,13 +1960,13 @@ TEST(md_input_mark)
 {
     Rig rig;
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-    rig.egress(snapshot(1, 10, 1, { { 100'000'000, 1, 1 } }, {}));
+    rig.data(snapshot(1, 10, 1, { { 100'000'000, 1, 1 } }, {}));
     CHECK(-1 == rig.stats.inputMarkNs.load());
     auto o = rig.client(1, 3);
-    rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
+    rig.data(JAVA_BOOK_SNAPSHOT_20x20);
     CHECK(rig.now == rig.stats.inputMarkNs.load());
     rig.now += 5 * MS;
-    rig.egress(JAVA_BOOK_SNAPSHOT_20x20);
+    rig.data(JAVA_BOOK_SNAPSHOT_20x20);
     CHECK(rig.now - 5 * MS == rig.stats.inputMarkNs.load()); // the oldest input not yet followed by a write
     rig.core.gone(1);
     CHECK(-1 == rig.stats.inputMarkNs.load());
@@ -1106,7 +2046,8 @@ TEST(md_frame_shapes)
         {
             CHECK_MSG(isNum(o, "marketId"), "marketId is not a JSON number: " + c.text);
             CHECK_MSG(isNum(o, "bookVersion"), "book frame without bookVersion: " + c.text);
-            CHECK(isNum(o, "bidVersion") && isNum(o, "askVersion") && isNum(o, "fromVersion") && isNum(o, "timestamp"));
+            CHECK(isNum(o, "fromVersion") && isNum(o, "timestamp"));
+            CHECK_MSG(!o.contains("bidVersion") && !o.contains("askVersion"), "a side version in a book frame: " + c.text);
             // the simulator's change decoder (tools market-sim feed/ws.go wsChange): price, quantity, side, updateType
             bool decodable = o.contains("changes") && o.at("changes").is_array();
             for (const json::value &ch : o.at("changes").as_array())

@@ -80,6 +80,7 @@ st::StreamCoreSettings coreSettings(const StreamSettings &s)
     c.heartbeatMs = s.heartbeatMs;
     c.wsQueueMessages = s.wsQueueMessages;
     c.wsQueueBytes = s.wsQueueBytes;
+    c.wsQueueTotalBytes = s.wsQueueTotalBytes;
     c.userMaxConnections = s.userMaxConnections;
     c.anonQueueMessages = s.anonQueueMessages;
     c.anonQueueBytes = s.anonQueueBytes;
@@ -387,6 +388,10 @@ public:
             std::to_string(m_stats.queueHighWater.load()));
         line("counter", "ws_closed_at_bound_total", "Connections closed 4001 at their outbound queue bound.",
             std::to_string(m_stats.closedAtBound.load()));
+        line("counter", "ws_closed_at_total_bound_total", "Connections closed 4001 because all outbound queues together "
+            "reached STREAM_WS_QUEUE_TOTAL_BYTES.", std::to_string(m_stats.closedAtTotal.load()));
+        line("gauge", "ws_queued_bytes", "What all outbound queues hold now, as STREAM_WS_QUEUE_TOTAL_BYTES counts it.",
+            std::to_string(m_stats.queuedTotalBytes.load()));
         line("gauge", "users_cached", "Users with an order or balance cache.", std::to_string(m_stats.usersCached.load()));
         line("counter", "snapshot_queries_total", "RequestOrderSnapshot pages submitted.",
             std::to_string(m_stats.snapshotQueries.load()));

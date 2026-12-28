@@ -14,6 +14,8 @@
 // this process stands for is what it sent itself, so the head it reports is the highest journalSeq it offered; the
 // report goes out again every second until the core says that the part has passed, as the forwarder does it. It relays no
 // MeDispatch: nothing matches here. The part MONEY needs no answer: the members of these rows write no money journal.
+// The part OPERATOR is a person's: `pass` stands in for him. A third session, with an ADMIN key, sends StartCheckPass (84)
+// for the newest check once no other part is open, and lives only that long.
 // An offer is not an append: a frame offered to a leader that dies before the log holds it is lost, and the core takes
 // the next one as a gap (BRIDGE_HALT: the global gate suspended). So, as the ME's bridge resends from the core's cursor,
 // this one offers again, at each new session or leadership term, every frame it offered in the previous one, ahead of
@@ -21,13 +23,15 @@
 //
 // usage: gw_stream_it_bridge --mode embedded|external --dir <driver parent dir | AERON_DIR> --ingress <id=host:port,...>
 //            --host <response host> [--instance N]
-//        credentials: CORE_AUTH_CREDENTIAL (a BRIDGE key), GW_IT_FORWARDER_CREDENTIAL (a FORWARDER key)
+//        credentials: CORE_AUTH_CREDENTIAL (a BRIDGE key), GW_IT_FORWARDER_CREDENTIAL (a FORWARDER key),
+//                     GW_IT_OPERATOR_CREDENTIAL (an ADMIN key, read by `pass`)
 // stdin:  bind <genesisId>
 //         | trade <tradeId> <market> <takerOrderId> <takerUser> <makerOrderId> <makerUser> <price> <qty> <takerIsBuy 0|1>
-//         | status | quit
+//         | pass | status | quit
 // stdout: "REGISTERED" (both sessions), "SENT bind", "SENT <tradeId>", "RESENT bind|<tradeId>" (offered again after a
 //         session or term change), "HEAD <term> <journalSeq>" (a start check answered; once per check),
-//         "STATUS registered=<0|1>", "ERROR ..."
+//         "OPERATOR <term>" (only the operator's part of a start check is open; once per check), "PASSED <term>" (the check
+//         closed after `pass`), "STATUS registered=<0|1>", "ERROR ..."
 #include <poll.h>
 #include <unistd.h>
 
@@ -56,6 +60,7 @@
 #include "com_openexchange_core_infrastructure_generated/MeEngineConfig.h"
 #include "com_openexchange_core_infrastructure_generated/MeJournalTrade.h"
 #include "com_openexchange_core_infrastructure_generated/MessageHeader.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckPass.h"
 #include "com_openexchange_core_infrastructure_generated/StartCheckReport.h"
 #include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
 
@@ -92,7 +97,7 @@ std::string arg(const std::vector<std::string> &args, const std::string &name, c
     return fallback;
 }
 
-// The start check the core has open for the part MATCH, and the answer to it.
+// The start check the core has open: the answer to its part MATCH, and the operator's pass.
 class StartCheckAnswer
 {
 public:
@@ -108,18 +113,24 @@ public:
         money::StartCheckState state(buffer, money::MessageHeader::encodedLength(), m.length, header.blockLength(),
             header.version());
         const bool match = state.openParts().match();
+        const bool onlyOperator = state.openParts().operatorPass() && !match && !state.openParts().money();
         m_open = false;
+        m_operator = false;
+        m_checks = false;
         auto &checks = state.checks();
         while (checks.hasNext()) // the newest last
         {
             checks.next();
             m_open = match;
+            m_operator = onlyOperator;
+            m_checks = true;
             if (checks.term() != m_term || checks.checkTimeUs() != m_checkTimeUs)
             {
                 m_term = checks.term();
                 m_checkTimeUs = checks.checkTimeUs();
                 m_dueAt = {};
                 m_told = false;
+                m_operatorTold = false;
             }
         }
     }
@@ -148,15 +159,46 @@ public:
         return !std::exchange(m_told, true);
     }
 
+    // Sends the operator's pass of the newest check, again every second while only his part is open.
+    template<typename Client>
+    void pass(Client &client)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (!m_operator || now < m_passDueAt)
+        {
+            return;
+        }
+        std::vector<std::uint8_t> b(256, 0);
+        money::StartCheckPass p;
+        p.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
+            .correlationId(++m_correlationId)
+            .term(m_term)
+            .checkTimeUs(m_checkTimeUs)
+            .part(money::StartCheckPart::OPERATOR)
+            .neverReadHead(0);
+        if (cl::OfferStatus::OK ==
+            client.tryOffer(b.data(), money::MessageHeader::encodedLength() + p.encodedLength()).status)
+        {
+            m_passDueAt = now + std::chrono::seconds(1);
+        }
+    }
+
+    // True once per check, when only the operator's part is open.
+    bool operatorsTurn() { return m_operator && !std::exchange(m_operatorTold, true); }
+    bool checkOpen() const { return m_checks; }
     std::int64_t term() const { return m_term; }
 
 private:
     bool m_open = false;
+    bool m_operator = false;     // only the operator's part is open
+    bool m_operatorTold = false;
+    bool m_checks = false;       // any check is open
     bool m_told = false;
     std::int64_t m_term = 0;
     std::int64_t m_checkTimeUs = 0;
     std::int64_t m_correlationId = 0;
     std::chrono::steady_clock::time_point m_dueAt{};
+    std::chrono::steady_clock::time_point m_passDueAt{};
 };
 
 }
@@ -242,6 +284,8 @@ int main(int argc, char **argv)
         AeronClient forwarder(forwarderTransport, forwarderSettings);
         cl::CoreSessionRegistrar<AeronClient> forwarderRegistrar(forwarder, frs);
         StartCheckAnswer startCheck;
+        at::AeronTransport operatorTransport(aeron);
+        std::unique_ptr<AeronClient> operatorClient; // from `pass` until the check closed
         for (AeronClient *c : { &client, &forwarder })
         {
             if (!c->connect())
@@ -324,6 +368,30 @@ int main(int argc, char **argv)
             {
                 out("HEAD " + std::to_string(startCheck.term()) + " " + std::to_string(head));
             }
+            if (startCheck.operatorsTurn())
+            {
+                out("OPERATOR " + std::to_string(startCheck.term()));
+            }
+            if (operatorClient)
+            {
+                const cl::ClientState s = operatorClient->state();
+                if (cl::ClientState::CLOSED == s || cl::ClientState::FAILED == s)
+                {
+                    operatorClient->connect();
+                }
+                operatorClient->doWork();
+                operatorClient->poll([](const cl::EgressMessage &) {}, 32); // the FORWARDER session shows the outcome
+                if (startCheck.checkOpen())
+                {
+                    startCheck.pass(*operatorClient);
+                }
+                else
+                {
+                    operatorClient->close();
+                    operatorClient.reset();
+                    out("PASSED " + std::to_string(startCheck.term()));
+                }
+            }
             pollfd p{ 0, POLLIN, 0 };
             if (::poll(&p, 1, 0) > 0)
             {
@@ -350,6 +418,25 @@ int main(int argc, char **argv)
                     {
                         out(std::string("STATUS registered=") + (registered ? "1" : "0"));
                     }
+                    else if ("pass" == verb && !startCheck.checkOpen())
+                    {
+                        out("ERROR pass: no start check is open");
+                    }
+                    else if ("pass" == verb)
+                    {
+                        const cl::CredentialsResult key =
+                            cl::credentialsFromEnvironment(cl::SessionClass::ADMIN, "GW_IT_OPERATOR_CREDENTIAL");
+                        if (!key.ok())
+                        {
+                            out("ERROR pass: " + key.error);
+                            continue;
+                        }
+                        cl::ClientSettings operatorSettings = clientSettings;
+                        operatorSettings.credentials = key.credentials.encode();
+                        operatorSettings.clientName = "gw_stream_it_operator";
+                        operatorClient = std::make_unique<AeronClient>(operatorTransport, operatorSettings);
+                        operatorClient->connect();
+                    }
                     else if ("bind" == verb && (!(in >> meEpoch) || meEpoch <= 0))
                     {
                         meEpoch = 0;
@@ -357,7 +444,7 @@ int main(int argc, char **argv)
                     }
                     else if ("bind" == verb)
                     {
-                        // the ME's genesis record as the ME journals it: config 1, ME behaviour 2 and wire ceiling 14
+                        // the ME's genesis record as the ME journals it: config 1, ME behaviour 2 and wire ceiling 15
                         // (the release genesis of the matching engine; the core records it, it does not gate on it), a
                         // ledger capacity above any run's orders; FRESH at journalSeq 1 under meEpoch = genesisId
                         std::vector<std::uint8_t> b(256, 0);
@@ -369,7 +456,7 @@ int main(int argc, char **argv)
                             .configVersion(1)
                             .behaviorVersion(2)
                             .ledgerCapacity(1'000'000)
-                            .maxWireVersion(14)
+                            .maxWireVersion(15)
                             .decision(money::ConfigDecision::FRESH);
                         b.resize(money::MessageHeader::encodedLength() + c.encodedLength());
                         queue.push_back(Frame{ std::move(b), "bind", 1 });
@@ -384,7 +471,7 @@ int main(int argc, char **argv)
                         int market, buy;
                         in >> tradeId >> market >> takerOrder >> takerUser >> makerOrder >> makerUser >> price >> qty >> buy;
                         std::vector<std::uint8_t> b(256, 0);
-                        // the ME's own clock (epoch microseconds, money schema 14), as the matching engine stamps a
+                        // the ME's own clock (epoch microseconds, money schema 15), as the matching engine stamps a
                         // trade; never 0
                         const std::int64_t meNowUs = std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::system_clock::now().time_since_epoch()).count();

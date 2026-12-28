@@ -224,8 +224,7 @@ def run(args, cluster, pg, orders, procs):
     loop.close(only)
     time.sleep(0.5)
     # while disconnected: the core's event ring and the stream's window made small, fills and other events past both
-    rc, _ = fi.probe(args, "core-limits", version=1, ttl_ms=900000, cap=100000, ring=16)
-    check(rc == 0, "CoreLimitsSet: the event ring at 16")
+    check(fi.session_it.core_limits(args, version=2, ring=16), "CoreLimitsSet: the event ring at 16")
     for pair in range(1, 5):
         for _ in range(4):
             fill(pair, FP // 4)

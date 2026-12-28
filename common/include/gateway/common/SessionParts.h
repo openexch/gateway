@@ -154,8 +154,10 @@ struct CoreConfig
     // a recorded CoreConfig exists (configVersion 0 with empty groups = none yet)
     bool loaded() const noexcept { return reported && head.configVersion > 0; }
     bool gateOpen() const noexcept { return global.known() && wire::money::GateState::OPEN == global.state; }
-    // how long the core remembers an Idempotency-Key (the request TTL of the limits record)
-    std::int64_t idempotencyWindowMs() const noexcept { return head.requestTtlMs; }
+    // how long the core remembers an Idempotency-Key (the limits record): of an order request, and of a deposit or a
+    // withdrawal
+    std::int64_t idempotencyWindowMs() const noexcept { return head.orderRequestTtlMs; }
+    std::int64_t moneyIdempotencyWindowMs() const noexcept { return head.moneyRequestTtlMs; }
     const wire::MarketConfig *market(std::int32_t marketId) const noexcept;
     const GateView *marketGate(std::int32_t marketId) const noexcept;
 };

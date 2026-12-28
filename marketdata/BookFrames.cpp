@@ -104,8 +104,7 @@ std::string renderBookDelta(int marketId, const fwd::BookFrame &f, const BookSta
 #endif
             updateName(c.updateType) + "\"}";
     }
-    out += "],\"bidVersion\":" + std::to_string(stamps.bidVersion) + ",\"askVersion\":" +
-        std::to_string(stamps.askVersion) + bookVersionField(f.bookVersion) + ",\"fromVersion\":" +
+    out += "]" + bookVersionField(f.bookVersion) + ",\"fromVersion\":" +
         std::to_string(f.fromVersion) + ",\"timestamp\":" + std::to_string(stamps.sentAtUs) + "}";
     return out;
 }

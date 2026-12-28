@@ -60,8 +60,7 @@ std::int32_t intervalSeconds(std::string_view interval) noexcept
     return 0;
 }
 
-bool parseCandleQuery(std::string_view query, const std::vector<int> &expectedMarkets, std::int64_t limitMax,
-    CandleQuery &out, RestAnswer &bad)
+bool parseCandleQuery(std::string_view query, std::int64_t limitMax, CandleQuery &out, RestAnswer &bad)
 {
     std::map<std::string, std::string, std::less<>> values;
     while (!query.empty())
@@ -98,9 +97,10 @@ bool parseCandleQuery(std::string_view query, const std::vector<int> &expectedMa
         return false;
     }
     const std::optional<std::int64_t> id = digits(*market);
-    if (!id || expectedMarkets.end() == std::find(expectedMarkets.begin(), expectedMarkets.end(), *id))
+    if (!id || !ServedMarkets::valid(*id))
     {
-        bad = invalid("marketId", "marketId '" + *market + "' is not a market served here");
+        bad = invalid("marketId", "marketId '" + *market + "' is not a market id: 1.." +
+            std::to_string(MARKET_ID_MAX_SERVED));
         return false;
     }
     const std::optional<std::string> interval = field("interval");
@@ -227,7 +227,7 @@ void CandleRoute::handle(std::string_view method, std::string_view target, const
     CandleQuery query;
     RestAnswer bad;
     if (!parseCandleQuery(std::string_view::npos == q ? std::string_view() : target.substr(q + 1),
-            m_settings.expectedMarkets, m_settings.limitMax, query, bad))
+            m_settings.limitMax, query, bad))
     {
         finish("candles", origin, std::move(bad), done);
         return;

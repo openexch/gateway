@@ -17,8 +17,13 @@ Cases (one per run, each starts its own cluster):
                overlap compared from the chain start) through a slow writer: the compares count as delivery, BEHIND
                does not leave the source, applied_seq reaches the head
   regenesis    same-archive re-genesis: every member's cluster state wiped with its archive kept, a new genesis; an
-               empty database holds only the new genesis's records (the old recordings counted as foreign); a
-               projection of the old genesis halts EPOCH_MISMATCH, and after --rebuild holds only the new genesis
+               empty database holds only the new genesis's records (every archive still lists the old recording); a
+               projection of the old genesis halts EPOCH_MISMATCH, and after --rebuild holds only the new genesis.
+               The new recording starts at 1 like the old one, so its name alone keeps a reader off the old one. The
+               epoch check is what keeps it out where the new genesis's recording starts higher: a member comes back
+               from a snapshot without its earlier recording of the new genesis, and an empty projection reads that
+               member alone. It meets the old recording, counts it as foreign and takes nothing from it. The control
+               oe-projector-nc-epoch-from-first-record builds its projection from it
   successor    one source only: its member killed and restarted while the projector holds a live replay of its recording
                (which then reads ACTIVE with no stop position), twice: the projector finds the successor recording and
                reaches the head again. It passes without the timed re-list (the successor is also found on reconnect;
@@ -474,12 +479,13 @@ def genesis(args, genesis_id=GENESIS):
         rc1 = rc1 or rc
     rc2, _ = probe(args, "risk", version=1, market=1, min_qty=1, max_qty=10**6 * FP, collar_bps=5000, per_sec=1000,
                    max_open=5000, slippage_bps=100)
+    limits = session_it.core_limits(args)
     args.matching = session_it.Matching(args, args.driver_dir, args.ingress, args.work)
     STARTED.append(args.matching.p)
     bound = args.matching.bind(genesis_id)
     rc3, _ = probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
     rc4, _ = probe(args, "deposit", user=1001, asset=0, amount=10**7 * FP, rh=9, rl=1)
-    return bound and rc1 == rc2 == rc3 == rc4 == 0
+    return bound and limits and rc1 == rc2 == rc3 == rc4 == 0
 
 
 def trade(args, trade_id, taker, taker_user, maker, maker_user, qty, taker_is_buy):
@@ -604,14 +610,18 @@ def case_follow(args, cluster, pg, orders):
     cluster.start(leader)
     check(wait_for(lambda: cluster.role(leader) == "FOLLOWER", 90, 0.5), f"member {leader} rejoined")
     # the whole core restarted: the new leader started from its own disk, so it takes orders only after the matching
-    # side has answered its start check
-    answered = args.matching.count("HEAD ")
+    # side has answered its start check and an operator has passed it
+    answered, waits = args.matching.count("HEAD "), args.matching.count("OPERATOR ")
     print("kill -9 every member", flush=True)
     for m in range(3):
         cluster.kill(m)
     cluster.start()
     check(wait_for(lambda: cluster.leader() is not None, 120, 0.5), "whole core restarted: a leader")
     check(wait_for(lambda: args.matching.count("HEAD ") > answered, 60), "whole core restarted: the start check answered")
+    check(wait_for(lambda: args.matching.count("OPERATOR ") > waits, 60),
+          "whole core restarted: only the operator's part of the start check is open")
+    check(orders.create(1) == 0, "whole core restarted: no order is taken before the operator")
+    check(args.matching.operator_passes(), "whole core restarted: the operator passes the start check")
     check(wait_for(lambda: orders.create(1) == 1, 60, 1), "whole core restarted: an order is taken again")
     acked, want = created(pj, orders, 10)
     ok, took, f = caught_up(pj, CATCHUP_BOUND_S + 30, at_least=want)
@@ -831,6 +841,21 @@ def payload_epochs(pg, db):
     return out
 
 
+def aeron_tool(args, tool, directory, *command):
+    r = subprocess.run(["java"] + JAVA_OPTS + ["-cp", args.core_jar, tool, directory, *command], capture_output=True,
+                       text=True, timeout=60)
+    if r.returncode != 0:
+        raise RuntimeError(f"{tool} {' '.join(command)}: exit {r.returncode} {(r.stdout + r.stderr)[-600:]}")
+    return r.stdout
+
+
+def order_recordings(args, i):
+    """[(recordingId, name)] of the order journal in member i's archive, oldest first (valid recordings only)."""
+    out = aeron_tool(args, "io.aeron.archive.ArchiveTool", os.path.join(args.work, f"core{i}", "archive"), "describe")
+    return [(int(m[1]), m[2]) for m in
+            re.finditer(r"recordingId=(\d+)\|.*?\|streamId=4102\|.*?alias=(coj\.v1\.s\d+\.g\d+)", out)]
+
+
 def case_regenesis(args, cluster, pg, orders):
     old, new = GENESIS, GENESIS + 1
     url_old = pg.fresh("pj_regen_old")
@@ -862,10 +887,11 @@ def case_regenesis(args, cluster, pg, orders):
         if set(epochs) - {new}:
             check(False, f"projection built from a previous genesis (payload epochs {epochs}, state {state})",
                   json.dumps(f))
-        check(ok and epochs == {new: 5} and state == f"{new} 5" and
-              f.get("counts", {}).get("foreignEpochRecordings", 0) >= 1,
-              f"an empty database holds only genesis {new} (payload epochs {epochs}, state {state}, foreign recordings "
-              f"{f.get('counts', {}).get('foreignEpochRecordings')})", json.dumps(f))
+        held = {i: order_recordings(args, i) for i in range(3)}
+        check(all([name for _, name in r] == ["coj.v1.s1.g0", "coj.v1.s1.g0"] for r in held.values()),
+              f"every archive lists the recording of genesis {old} before the one of genesis {new} ({held})")
+        check(ok and epochs == {new: 5} and state == f"{new} 5",
+              f"an empty database holds only genesis {new} (payload epochs {epochs}, state {state})", json.dumps(f))
         pj.stop()
         # the projection of the old genesis: EPOCH_MISMATCH; --rebuild is its exit
         pj = Projector(args, cluster, url_old, 15, "o2").start()
@@ -884,9 +910,56 @@ def case_regenesis(args, cluster, pg, orders):
                   json.dumps(f))
         check(ok and epochs == {new: 5}, f"after --rebuild: only genesis {new} ({epochs})", json.dumps(f))
         pj.stop()
+        met_old_recording(args, cluster, pg, o2, old, new)
     finally:
         o2.quit()
 
+
+
+def met_old_recording(args, cluster, pg, orders, old, new):
+    """One member back from a snapshot at journalSeq 5 of the new genesis, its earlier recording of that genesis gone:
+    its archive holds the old genesis's recording, then one of the new genesis that starts at 6. An empty projection
+    that reads this member alone meets the old recording for 1..5."""
+    leader = cluster.leader()
+    m = next(i for i in range(3) if i != leader)
+    out = aeron_tool(args, "io.aeron.cluster.ClusterTool", os.path.join(args.work, f"core{leader}", "cluster"),
+                     "snapshot")
+    check("SNAPSHOT" in out, "a snapshot taken", out[-300:])
+    check(wait_for(lambda: cluster.role(m) == "FOLLOWER", 30, 0.5), f"member {m} still follows")
+    cluster.kill(m)
+    before = order_recordings(args, m)
+    aeron_tool(args, "io.aeron.archive.ArchiveTool", os.path.join(args.work, f"core{m}", "archive"), "mark-invalid",
+               str(before[-1][0]))
+    cluster.start(m)
+    check(wait_for(lambda: cluster.role(m) == "FOLLOWER", 90, 0.5), f"member {m} is back from the snapshot")
+    check(orders.create(3) == 3, f"genesis {new}: 3 more orders acked")
+    names = []
+
+    def restarted():
+        names[:] = [name for _, name in order_recordings(args, m)]
+        return len(names) == 2
+    wait_for(restarted, 20, 0.5)
+    check(names == ["coj.v1.s1.g0", f"coj.v1.s6.g{new}"],
+          f"member {m}: the recording of genesis {old}, then one of genesis {new} from 6 ({names})")
+    url = pg.fresh("pj_regen_met")
+    pj = Projector(args, cluster, url, 17, "met", archives=[m]).start()
+
+    def rows():
+        try:
+            return payload_epochs(pg, "pj_regen_met")
+        except RuntimeError:
+            return {}  # the schema is not there yet
+    met = wait_for(lambda: rows() or pj.follow().get("counts", {}).get("foreignEpochRecordings", 0) >= 1, 30)
+    time.sleep(3)  # a reader that takes the old recording has it whole by then
+    epochs, f = rows(), pj.follow()
+    state = pg.sql("pj_regen_met", "SELECT coalesce(epoch::text, 'null') || ' ' || applied_seq FROM oe_projection_state")
+    if set(epochs) - {new}:
+        check(False, f"projection built from a previous genesis (payload epochs {epochs}, state {state})", json.dumps(f))
+    foreign = f.get("counts", {}).get("foreignEpochRecordings", 0)
+    check(bool(met) and epochs == {} and state.endswith(" 0") and foreign >= 1,
+          f"the recording of genesis {old} met and nothing taken from it (payload epochs {epochs}, state {state}, "
+          f"foreign recordings {foreign})", json.dumps(f))
+    pj.stop()
 
 
 def case_epoch(args, cluster, pg, orders):

@@ -268,7 +268,8 @@ TEST(session_504_and_the_late_reply)
     settings.requestTimeoutMs = 400;
     Rig rig(settings);
     rig.connect();
-    CHECK(900'000 == rig.session.config().idempotencyWindowMs()); // what the 504 body names, from CoreConfigReport
+    CHECK(60'000 == rig.session.config().idempotencyWindowMs()); // what the 504 body names, from CoreConfigReport
+    CHECK(900'000 == rig.session.config().moneyIdempotencyWindowMs()); // and for a deposit or a withdrawal
 
     rig.muted = true; // the egress is muted: the core applies, the answer does not come back in time
     const std::uint64_t first = submitCreate(rig, 400);
@@ -725,7 +726,11 @@ TEST(session_config_cache)
     rig.cycle(3);
     CHECK(money::GateState::SUSPENDED == rig.session.config().marketGate(1)->state);
 
-    // ConfigApplied newer than the report: read again (twice in one run); not newer: no read
+    // ConfigApplied newer than the report: read again (twice in one run); not newer: no read. /health names the version
+    // served, and the session stays the one it was: no reconnect, no new registration
+    gw::Status before;
+    rig.session.fillStatus(before);
+    CHECK(before.configLoaded && 3 == before.configVersion && before.configLogPosition >= 0);
     for (int round = 0; round < 2; ++round)
     {
         rig.configVersion = 4 + static_cast<std::uint32_t>(round);
@@ -735,6 +740,11 @@ TEST(session_config_cache)
         rig.cycle(5);
         CHECK(static_cast<std::size_t>(2 + round) == rig.frames(56).size());
         CHECK(rig.session.config().head.configVersion == rig.configVersion);
+        gw::Status s;
+        rig.session.fillStatus(s);
+        CHECK(s.configVersion == rig.configVersion && s.configLogPosition == rig.logPosition);
+        CHECK(s.connected && s.registered && before.sessionEpoch == s.sessionEpoch &&
+            before.registrations == s.registrations);
     }
     rig.push(rig.configApplied(100));
     rig.cycle(5);
@@ -919,7 +929,7 @@ TEST(session_adminack_of_another_version_never_registers)
 }
 
 // A core of another schema version turns readiness red by name; the first frame of this build's version clears it.
-TEST(session_core_of_version_15_is_not_ready)
+TEST(session_core_of_version_16_is_not_ready)
 {
     Rig rig;
     rig.connect();
@@ -928,13 +938,13 @@ TEST(session_core_of_version_15_is_not_ready)
     CHECK(rig.session.registrar().isRegistered() && !contains(notReady(rig, rig.fake.now, { 3000, streak }), "core_version"));
     for (int round = 0; round < 2; ++round)
     {
-        std::vector<std::uint8_t> v15 = rig.admission(0, money::GateState::SUSPENDED, rig.logPosition + 1000);
-        v15[6] = 15;
-        rig.push(v15);
+        std::vector<std::uint8_t> v16 = rig.admission(0, money::GateState::SUSPENDED, rig.logPosition + 1000);
+        v16[6] = 16;
+        rig.push(v16);
         rig.cycle(3);
         const gw::Status s = statusOf(rig);
-        CHECK(15 == s.coreUnknownVersion && 15 == rig.session.coreUnknownVersion());
-        CHECK_MSG(s.registered && s.gateOpen, "a field of a version 15 frame was read");
+        CHECK(16 == s.coreUnknownVersion && 16 == rig.session.coreUnknownVersion());
+        CHECK_MSG(s.registered && s.gateOpen, "a field of a version 16 frame was read");
         CHECK(gw::failing(gw::gatewaySessionConditions(s)) == std::vector<std::string>{ "core_version" });
         CHECK(notReady(rig, rig.fake.now) == std::vector<std::string>{ "core_version" });
         CHECK(contains(gw::failing(gw::streamReadyConditions(s, rig.fake.now, {})), "core_version"));
@@ -969,6 +979,12 @@ TEST(session_short_start_check_keeps_readiness)
         CHECK(static_cast<std::uint64_t>(round) == rig.session.counters().startCheckWarnings);
         rig.cycle(200);
         CHECK(notReady(rig, rig.fake.now) == std::vector<std::string>{ "gate_open" });
+        const gw::Status s = statusOf(rig);
+        for (const gw::Condition &c : gw::gatewayReadyConditions(s, rig.fake.now, {}))
+        {
+            CHECK_MSG(c.ok || c.detail == "the core has been checking itself after a restart or a leader change, or waiting "
+                    "for an operator to open it, for " + std::to_string(s.startCheckMs) + " ms", c.detail);
+        }
         rig.cycle(2000);
         CHECK(static_cast<std::uint64_t>(round + 1) == rig.session.counters().startCheckWarnings);
         rig.push(rig.admission(0, money::GateState::OPEN, at + 10));
@@ -1005,34 +1021,34 @@ TEST(session_sender_version_follows_the_received_one)
 TEST(session_stamps_the_version_the_core_speaks)
 {
     const auto version = [](const Offered &o) { return openexchange::gateway::wire::versionOf(o.bytes.data()); };
-    CHECK(14 == Rig().session.wireVersion());
+    CHECK(15 == Rig().session.wireVersion());
     gs::SessionSettings settings = sessionSettings();
-    settings.lowestWireVersion = 13;
+    settings.lowestWireVersion = 14;
     Rig rig(settings);
     submitCreate(rig, 700); // encoded before the connect
-    CHECK(13 == rig.session.wireVersion());
+    CHECK(14 == rig.session.wireVersion());
     rig.answerRegistrations = false;
     rig.connect();
-    CHECK(1 == rig.frames(80).size() && 14 == version(rig.frames(80)[0]));
-    CHECK_MSG(13 == rig.session.wireVersion(), "the version moved without a frame of the core");
+    CHECK(1 == rig.frames(80).size() && 15 == version(rig.frames(80)[0]));
+    CHECK_MSG(14 == rig.session.wireVersion(), "the version moved without a frame of the core");
     rig.answerRegistrations = true;
     rig.cycle(400); // the registration is sent again and answered
-    CHECK(14 == rig.session.wireVersion());
-    CHECK(1 == rig.frames(50).size() && 14 == version(rig.frames(50)[0]));
+    CHECK(15 == rig.session.wireVersion());
+    CHECK(1 == rig.frames(50).size() && 15 == version(rig.frames(50)[0]));
 
     // a frame of a version this build does not read is refused and does not move it
     std::vector<std::uint8_t> newer = rig.admission(0, money::GateState::OPEN, rig.logPosition + 10);
-    newer[6] = 15;
+    newer[6] = 16;
     rig.push(newer);
     rig.cycle(3);
-    CHECK(15 == rig.session.coreUnknownVersion() && 14 == rig.session.wireVersion());
+    CHECK(16 == rig.session.coreUnknownVersion() && 15 == rig.session.wireVersion());
 
     rig.answerRegistrations = false;
     rig.sessionClosedByCluster();
-    CHECK_MSG(13 == rig.session.wireVersion(), "a new connection kept the version of the old one");
+    CHECK_MSG(14 == rig.session.wireVersion(), "a new connection kept the version of the old one");
     for (const Offered &o : rig.frames())
     {
-        CHECK_MSG(14 == version(o), "template " + std::to_string(o.templateId) + " left with version " + std::to_string(version(o)));
+        CHECK_MSG(15 == version(o), "template " + std::to_string(o.templateId) + " left with version " + std::to_string(version(o)));
     }
 }
 
@@ -1062,6 +1078,30 @@ TEST(session_halted_by_comes_from_admissions_and_reports)
     rig.cycle(20);
     CHECK(rig.session.registrar().isRegistered());
     CHECK_MSG(halted(rig) && H::AUTOMATIC == haltedBy(rig), "the report after a leader change does not say who halted");
+}
+
+// The core closes the gate for a reason this build does not know (bit 31): the session keeps the state, readiness fails
+// gate_open, nothing is counted as refused, and an ordinary OPEN ends it.
+TEST(session_a_gate_reason_without_a_name_closes_the_gate)
+{
+    Rig rig;
+    rig.connect();
+    rig.push(rig.admission(0, money::GateState::OPEN, 5000));
+    rig.cycle(3);
+    CHECK(rig.session.config().gateOpen());
+    std::vector<std::uint8_t> frame = rig.admission(0, money::GateState::OPEN, 5100);
+    const std::uint32_t reasons = 1u << 31;
+    std::memcpy(frame.data() + 8 + money::AdmissionState::gateReasonsEncodingOffset(), &reasons, sizeof(reasons));
+    rig.push(frame);
+    rig.cycle(3);
+    CHECK_MSG(!rig.session.config().gateOpen() && reasons == rig.session.config().global.reasons,
+        "a gate closed for an unknown reason reads as open");
+    gw::Status status;
+    rig.session.fillStatus(status);
+    CHECK(!status.gateOpen && 0 == status.decodeRefused);
+    rig.push(rig.admission(0, money::GateState::OPEN, 5200));
+    rig.cycle(3);
+    CHECK(rig.session.config().gateOpen());
 }
 
 // ---- egress the session does not read: OrderFault is ignored and counted, a refused frame is logged rate limited

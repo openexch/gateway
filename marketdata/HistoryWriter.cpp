@@ -81,7 +81,7 @@ bool HistoryWriter::open()
         // the live path's start, on the connection that holds the writer lock: nothing committed since md_state
         MarketSeed seed;
         const std::int64_t nowUs = arrivalClockUs ? arrivalClockUs() : 0;
-        if (!readSeed(m_conn, m_settings.pg.statementTimeoutMs, m_settings.markets, m_settings.recentTrades,
+        if (!readSeed(m_conn, m_settings.pg.statementTimeoutMs, m_served.ids(), m_settings.recentTrades,
                 m_settings.candleHistory, nowUs, seed, error))
         {
             m_conn.close();
@@ -90,6 +90,10 @@ bool HistoryWriter::open()
         }
         stderrLine(Priority::INFO, "oe-marketdata: market history: %s; writer lock held; md_state: %s\n", detail.c_str(),
             stateText(state).c_str());
+        for (const MarketSeed::Market &m : seed.markets)
+        {
+            m_served.add(m.marketId);
+        }
         m_ledger.publishState(state, std::move(seed));
         m_statePublished = true;
     }
@@ -248,6 +252,15 @@ void HistoryWriter::run()
                 fatal(exit_code::TEMPFAIL, error.rfind(ANOTHER_WRITER_TEXT, 0) == 0 ? error
                                                                                     : std::string(ANOTHER_WRITER_TEXT) +
                         " (" + error + ")");
+                break;
+            case Commit::CONFLICT:
+                // the trade path halts by name and stays up; nothing is committed after it, the lock is kept
+                m_ledger.setError(error);
+                m_ledger.setConflict(error);
+                while (!m_stop.load(std::memory_order_acquire))
+                {
+                    m_ledger.waitForWork(SIZE_MAX, m_settings.retryMs);
+                }
                 break;
             case Commit::FAILED:
                 failed("commit of journalSeq " + std::to_string(batch.fromSeq + 1) + ".." + std::to_string(batch.toSeq) +
