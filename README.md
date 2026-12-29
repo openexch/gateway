@@ -5,17 +5,15 @@ Four C++20 processes in front of the Open Exchange core and its matching engine.
 
 | process | what it does | PostgreSQL |
 |---|---|---|
-| `oe-gateway` | REST | writes the users and their tokens (`demo` auth), reads the history |
-| `oe-stream` | WebSocket user streams | none |
+| `oe-gateway` | REST | writes the users and their tokens (`demo` auth), reads the order history and the balance movements |
+| `oe-stream` | WebSocket user streams and the engine status feed | reads the users and their tokens (`demo` auth), writes nothing |
 | `oe-projector` | brings the core's order journal into the history that `oe-gateway` reads | writes the order history |
-| `oe-marketdata` | public market data: the matching engine's books on a WebSocket | writes the market history |
+| `oe-marketdata` | public market data: books, trades, tickers and candles on a WebSocket, candles over HTTP | writes and reads the market history |
 
-`oe-gateway` and `oe-stream` are stateless: each has its own cluster session and no shared state, so run N copies of
-each.
+`oe-gateway` and `oe-stream` are stateless: each copy has its own cluster session, caches and rate limits, so run N
+copies of each. With `demo` auth they share the users database.
 
-This version has the process shell (settings, both media driver modes, the supervisor, the admin
-endpoints), the wire codec, both core sessions, auth, the REST routes, the user streams and the engine status
-feed.
+`fix/` holds a FIX 4.4 codec library. No process serves FIX.
 
 ## Build
 
@@ -24,13 +22,16 @@ inside cluster-tools), `uuid-dev`, `python3`, `curl`.
 
 ```
 scripts/build-cluster-tools.sh .deps/cache .deps/prefix
-cmake -S . -B build -DCMAKE_PREFIX_PATH=$PWD/.deps/prefix
+scripts/build-deps.sh .deps/cache .deps/libs
+scripts/fetch-cluster-tools.sh .deps/cache --verify-only    # prints -DCLUSTER_TOOLS_SOURCE_DIR=<dir>
+cmake -S . -B build -DCMAKE_PREFIX_PATH=$PWD/.deps/prefix -DGW_DEPS_PREFIX=$PWD/.deps/libs \
+  -DGW_CLUSTER_TOOLS_SOURCE_DIR=<dir>
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
 `dependencies.lock` pins cluster-tools by commit sha and source tarball sha256, and pins the money schema by
-core commit, id, version and sha256. `scripts/fetch-cluster-tools.sh` refuses any mismatch, and the CMake
+its git blob in core, id, version and sha256. `scripts/fetch-cluster-tools.sh` refuses any mismatch, and the CMake
 configure refuses a package built from another commit or carrying another schema. To re-pin:
 `scripts/repin-cluster-tools.sh <40-hex commit>`, review the diff, commit the lock.
 
@@ -38,8 +39,8 @@ SBE schema ids are unique across the repos: `sbe-schema-ids.txt` lists every id 
 match, cluster-tools, gateway and tools). The `sbe_schema_ids` test holds the lock's money schema id and every
 hand-written `*_SCHEMA_ID` constant to it; a new constant has to be mapped to its schema in `tests/CMakeLists.txt`.
 
-The lock also pins Boost, OpenSSL and libpq by source tarball and sha256. Build them with
-`scripts/build-deps.sh <cache> <prefix>` and pass `-DGW_DEPS_PREFIX=<prefix>`; configure checks the build stamp
+The lock also pins Boost, OpenSSL and libpq by source tarball and sha256. `scripts/build-deps.sh` builds them and
+`-DGW_DEPS_PREFIX` names them; configure checks the build stamp
 and the version headers against the lock. `-DGW_PG_TESTS=ON` runs the PostgreSQL tests in docker. A security
 fix in one of them is a re-pin of the lock.
 
@@ -74,8 +75,8 @@ written from these lines: `provides` and `settings` from the binaries, `requires
 publish job refuses when it differs from a range a binary describes. The package provides `market-catalog` only when
 every architecture describes it and each binary reports the package commit.
 Other arguments exit 64 before a setting is read.
-`/health` lists every setting in force with its source, secrets redacted. Required settings for both
-binaries (`<P>` is `GATEWAY` or `STREAM`):
+`/health` lists every setting in force with its source, secrets redacted. Required settings for `oe-gateway` and
+`oe-stream` (`<P>` is `GATEWAY` or `STREAM`):
 
 - `<P>_DRIVER_MODE`: `embedded` (dev and demo) or `external` (production, the host `aeronmd`).
 - The driver directory for the chosen mode: `AERON_DIR` for external, `<P>_DRIVER_DIR` for embedded.
@@ -110,7 +111,8 @@ is refused on both; its book frames are dropped, and a trade of one halts the ta
 `books` with its freshness (`state`, `lastFrameAgeMs`), whether it is in the list (`expected`) and whether readiness is
 judged on it (`required`).
 
-`oe-marketdata` holds a GATEWAY-class ME session with `ME_AUTH_CREDENTIAL` (`keyId:GATEWAY:secretHex`) and presents
+`oe-marketdata` reads the books from the matching engine's market data stream, which arrives on its egress address and
+port (`MD_ME_EGRESS_ENDPOINT`). The trades, tickers and candles come from the ME settlement journal. It holds a GATEWAY-class ME session with `ME_AUTH_CREDENTIAL` (`keyId:GATEWAY:secretHex`) and presents
 the same credential at connect to every archive of `MD_ME_JOURNAL_ARCHIVES`: the ME settlement journal archive admits
 only a reader whose GATEWAY key the member lists in `SETTLEMENT_JOURNAL_READER_KEY_IDS`, so add that key id there on
 every ME member. A credentialed reader sends no `stopReplay` (the archive refuses it from a reader); closing the
@@ -133,15 +135,15 @@ sleep 1 ms), `busy_spin` never yields or sleeps (the driver's agents spin). An e
 own (cluster-tools `driver-idle-<mode>.properties`). `/health` (`duty.idleMode`) and `/metrics` (`<p>idle_mode`)
 show the mode in force.
 
-In external mode a missing `AERON_DIR` means the driver is not up yet: the process exits 70 after the
+In external mode a directory named by `AERON_DIR` that does not exist means the driver is not up yet (`AERON_DIR` itself is required, exit 78): the process exits 70 after the
 driver timeout so the service manager retries it. Order the unit after `aeronmd` anyway.
 
 Admin endpoints are served on the admin bind only, from the moment the process binds: `/health`, `/ready`
-(503 lists the failing conditions by name, `driver_connected` first), `/ready/session` (oe-gateway) and
-`/metrics` (Prometheus). Exact paths, `GET` only, no query string (405, 404, 400). `oe-stream` also takes `PUT` and
+(503 lists the failing conditions by name, `driver_connected` first), `/ready/session` (oe-gateway and
+oe-marketdata), `/ready/book` (oe-marketdata) and `/metrics` (Prometheus). Exact paths, `GET` only, no query string (405, 404, 400). `oe-stream` also takes `PUT` and
 `DELETE` on `/maintenance/core` and `/maintenance/matchingEngine`, from loopback only (see Engine status).
 
-`/ready` conditions, each failing one listed by name: `driver_connected`, `storage_space`,
+`oe-gateway` `/ready` conditions, each failing one listed by name: `driver_connected`, `storage_space`,
 `session_connected`, `session_registered`, `core_version`, `config_loaded`, `gate_open`, `keepalive_fresh`, `timeout_streak`,
 `public_listener`. `/ready/session` checks only the driver, the session and `core_version`. `config_loaded` needs a core
 that has applied a configuration (config version above 0). `core_version` fails while the core sends another money schema
@@ -174,8 +176,8 @@ exits 70, so the service manager restarts it.
 
 ## Wire
 
-Both binaries speak exactly the money schema `dependencies.lock` pins (id 2, version 15), through the
-cluster-tools codecs. Every egress frame is checked before any field is read. A wrong schema, any other
+`oe-gateway`, `oe-stream` and `oe-projector` speak exactly the money schema `dependencies.lock` pins (id 2, version
+15), through the cluster-tools codecs. `oe-marketdata` reads the matching engine's order schema (id 1, version 15). Every egress frame is checked before any field is read. A wrong schema, any other
 version, an unknown template, wrong lengths, trailing bytes and unnamed enum values are refused. The one exception is a
 reason: a gate reason or a reject reason this build does not know keeps its frame. The gate then reads as closed and a
 refusal is answered as one (reason `OTHER`), so a newer core never leaves the gateway showing an open gate or a client
@@ -207,7 +209,8 @@ stop bound hit); 75 temporary; 78 configuration (set `RestartPreventExitStatus=7
   `oe-stream` only verifies it and picks it up without a restart. One migration has `GATEWAY_PG_SCHEMA_TIMEOUT_MS`
   (600000, at least `GATEWAY_PG_STATEMENT_TIMEOUT_MS`); a failure is tried again every `GATEWAY_PG_RETRY_MS`, with a
   WARN when its cause changes. Until then
-  requests that need the users database answer 503 AUTH_UNAVAILABLE; trading and `/ready` do not depend on it.
+  requests that need the users database, those with a `demo` token included, answer 503 AUTH_UNAVAILABLE; `/ready` and
+  the other credentials do not depend on it.
   `/health` `auth.usersStore`: `schema not applied yet`, `schema not applied, retrying: <last error>`, `ready`, or
   `schema mismatch: ...` (this build and the database disagree: not tried again before a restart).
 - `dev`: only with `GATEWAY_ALLOW_DEV_AUTH=1`.
@@ -265,7 +268,7 @@ role a member (`GRANT oe_history_reader TO <gateway role>`). The schema creates 
 has CREATEROLE; otherwise create it first (`CREATE ROLE oe_history_reader NOLOGIN`), or the projector refuses to start
 and names the role. They are read when `GATEWAY_PG_URL` is set, on `GATEWAY_PG_HISTORY_POOL` read-only connections of
 their own with their own queue (sized by `GATEWAY_PG_QUEUE`), so a history storm never takes a connection from login.
-No order-path request touches PostgreSQL.
+Placing, amending and cancelling an order never read the history.
 
 History retention. Nothing in this repo deletes history on its own: kept forever by default. When the operator runs
 an age-based retention job, history older than the retention window is removed: `gateway_history_prune_v2(before_us,
@@ -423,7 +426,7 @@ New settings with defaults: `STREAM_REQUEST_TIMEOUT_MS` 5000, `STREAM_WS_MAX_MES
 `STREAM_WS_SEND_BUFFER_BYTES` (default: the OS buffer), `STREAM_ENGINE_POLL_MS` 1000,
 `STREAM_ENGINE_POLL_TIMEOUT_MS` 500, `STREAM_ENGINE_FRAME_MIN_MS` 1000, `STREAM_ENGINE_MAX_BODY_BYTES` 1048576.
 
-PRs and pushes to main run three jobs of at most about five minutes: `make test` (also `make fast`) checks packaging, schema IDs, dependency locks and C++ latency histograms; `sanitizers` builds and runs the unit tests under ASan and UBSan; `t1-build` builds the programs and runs two short T1 cases, `it.rest.embedded` and `it.fills_gap.external`. The full build with its integration tests and all T1 cases run daily, manually and on PRs labelled `full-ci` before the next push. A release or an Edge package needs a green daily or manual run of its commit. A red daily run opens an issue, and the next green one closes it. Locally, `make full BUILD_DIR=build` builds and runs the tests enabled in that CMake configuration.
+PRs and pushes to main run three test jobs: `make test` (also `make fast`) checks packaging, schema IDs, dependency locks and C++ latency histograms; `sanitizers` builds and runs the unit tests under ASan and UBSan; `t1-build` builds the programs and runs two short T1 cases, `it.rest.embedded` and `it.fills_gap.external`. The full build with its integration tests and all T1 cases run daily, manually and on PRs labelled `full-ci` before the next push. A release or an Edge package needs a green daily or manual run of its commit. A red daily run opens an issue, and the next green one closes it. Locally, `make full BUILD_DIR=build` builds and runs the tests enabled in that CMake configuration.
 
 Run T1 with `ctest -L t1` after configuring `-DGW_IT_CORE_JAR` and `-DGW_IT_PROBE_JAR`. In full CI (jobs
 `t1-build` and `t1`): the core jar is built at the commit of `tests/it/t1-inputs.lock` (a core main commit whose
@@ -460,7 +463,7 @@ A source that lacks records (a hole, or recordings starting above 1 after a wipe
 
 **Settings.** All settings use the `HISTORY_PROJECTOR_` prefix and are listed with their defaults in `projector/ProjectorSettings.h`. Both driver modes are supported. `/health`, `/ready` (with `"role"`) and `/metrics` (`projector_`) are served on `HISTORY_PROJECTOR_ADMIN_BIND`. Threads: `pj-duty`, `pj-pg`, `pj-admin`.
 
-**Tests.** `projector` (T0) and `projector.*` (T1, a PostgreSQL container, with `GW_PG_TESTS=ON` and `GW_TEST_BUILDS=ON`).
+**Tests.** `projector` and `projector.*` (no database), `pg.projector.*` (a PostgreSQL container, `GW_PG_TESTS=ON`) and `it.projector.*` (T1, with a core).
 
 ## Footprint
 

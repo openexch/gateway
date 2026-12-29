@@ -17,7 +17,8 @@ The external media driver unit, `aeronmd@.service`, ships with cluster-tools (`d
 ## Install
 
 1. Create the `openexchange` system user (the processes and their drivers share it).
-2. Put the published binaries at `/opt/openexchange/gateway/` and `bin/worker-launch` at
+2. Put the published binaries of the host's architecture at `/opt/openexchange/gateway/`, without the
+   `-linux-<arch>` suffix (`oe-gateway`) and executable, and `bin/worker-launch` at
    `/opt/openexchange/gateway/bin/worker-launch` (0755). For the external driver, install the cluster-tools set and
    its `aeronmd@.service`.
 3. Settings in `/etc/openexchange/gateway/<process>.env`: `GATEWAY_*`, `STREAM_*`, `MD_*`, `HISTORY_PROJECTOR_*`;
@@ -47,10 +48,10 @@ names, so they must reach those too.
 
 | Process | Connects to |
 |---|---|
-| `oe-gateway` | core ingress |
-| `oe-stream` | core ingress; core and ME node HTTP endpoints, when engine status is configured |
-| `oe-marketdata` | ME ingress, ME journal archive |
-| `oe-projector` | core ingress, core member archives, core node HTTP endpoints |
+| `oe-gateway` | core ingress; PostgreSQL, for `demo` auth, order history and balance movements |
+| `oe-stream` | core ingress; core and ME node HTTP endpoints, when engine status is configured; PostgreSQL, for `demo` auth |
+| `oe-marketdata` | ME ingress, ME journal archive; PostgreSQL, for the market history |
+| `oe-projector` | core ingress, core member archives, core node HTTP endpoints; PostgreSQL, for the order history |
 
 ## Restarts
 
@@ -59,6 +60,8 @@ not by a restart). External: the unit `BindsTo=` and is ordered `After=` `aeronm
 `WantedBy=` it, so a driver that systemd restarts brings it back. cgroup limits go in a per-host drop-in.
 
 ## Image
+
+No gateway image is published: build it from the published binaries, renamed as in step 2 of Install.
 
 ```sh
 docker build -f deploy/oci/Dockerfile --build-context deploy=deploy -t openexchange/gateway <published binaries dir>

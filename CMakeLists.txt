@@ -1,12 +1,14 @@
 # openexch/gateway - oe-gateway (REST) and oe-stream (WebSocket user streams), two stateless C++20 processes in front
 # of the core, oe-projector (the history projector: the core's order journal into the history relations the
-# gateway reads), and oe-marketdata (the public market data: the ME's books on a public WebSocket, and the market
-# history it writes), sharing one static library, gw_common. oe-gateway writes the users, oe-stream no database.
+# gateway reads), and oe-marketdata (the public market data: the ME's books and trades on a public WebSocket, and
+# the market history it writes), sharing one static library, gw_common. oe-gateway writes the users, oe-stream only
+# reads them.
 #
 # Build:
 #   scripts/build-cluster-tools.sh <cache-dir> <prefix>     (fetches, verifies and installs the pinned cluster-tools)
 #   scripts/build-deps.sh <cache-dir> <deps-prefix>          (Boost headers, OpenSSL, libpq from the pinned tarballs)
-#   cmake -S . -B build -DCMAKE_PREFIX_PATH=<prefix> -DGW_DEPS_PREFIX=<deps-prefix> && cmake --build build && ctest --test-dir build
+#   cmake -S . -B build -DCMAKE_PREFIX_PATH=<prefix> -DGW_DEPS_PREFIX=<deps-prefix> \
+#     -DGW_CLUSTER_TOOLS_SOURCE_DIR=<dir> && cmake --build build && ctest --test-dir build
 # Options:
 #   GW_DEPS_PREFIX   the Boost, OpenSSL and libpq prefix scripts/build-deps.sh built from the lock (required)
 #   GW_CLUSTER_TOOLS_SOURCE_DIR  the verified cluster-tools source tree (scripts/fetch-cluster-tools.sh prints it as
@@ -147,7 +149,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GW_MARKET_HIST
 
 set(GW_WARNINGS -Wall -Wextra -Wpedantic -Werror)
 
-# gw_common: the one library both binaries link. Never links the embedded driver (a library must not: only a final
+# gw_common: the one library every process links. Never links the embedded driver (a library must not: only a final
 # executable lists cluster_tools::runtime_embedded_driver, first).
 add_library(gw_common STATIC
     common/src/Admin.cpp
@@ -225,7 +227,7 @@ target_compile_options(oe_projector_app PRIVATE ${GW_WARNINGS})
 target_compile_definitions(oe_projector_app PRIVATE GW_NO_ORDER_ENTRY ${GW_PROJECTOR_CONTROL_DEFINITIONS})
 
 # oe-marketdata: built like the stream (GW_NO_ORDER_ENTRY, no gw_order_entry): it holds a GATEWAY-class ME session that
-# sends no ingress but its keepalive. The book ladder and the ME book egress decode are the cluster-tools package's
+# sends no ingress but its keepalive. The book ladder and the decode of the ME's market data stream are the cluster-tools package's
 # (forwarder_domain, forwarder_codec); the ME journal follower and its trade decode (journal_codec, archive_aeron) are
 # the trade path's.
 set(GW_MARKETDATA_SOURCES marketdata/MarketDataApp.cpp marketdata/MarketDataSettings.cpp marketdata/BookCore.cpp
@@ -240,7 +242,7 @@ target_compile_options(oe_marketdata_app PRIVATE ${GW_WARNINGS})
 target_compile_definitions(oe_marketdata_app PRIVATE GW_NO_ORDER_ENTRY)
 
 # oe_fix_codec: the FIX tag=value codec of the FIX order-entry binary to come (fix/): the version tables (FIX 4.4), the
-# strict framer and decoder, the encoder and the value forms. No binary links it yet. The decimal rule and its one
+# strict framer and decoder, the encoder and the value forms. No process links it yet. The decimal rule and its one
 # formatter are the REST surface's (gw_common).
 set(GW_FIX_CODEC_SOURCES fix/FixTable.cpp fix/Fix44Table.cpp fix/FixValues.cpp fix/FixDecoder.cpp fix/FixEncoder.cpp)
 add_library(oe_fix_codec STATIC ${GW_FIX_CODEC_SOURCES})
