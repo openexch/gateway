@@ -212,6 +212,9 @@ public:
     // The next batch, at most `max` entries; empty `trades` and `entries` 0 when nothing is pending. Needs the state.
     bool nextBatch(std::size_t max, CommitBatch &out) const;
     void committed(const CommitBatch &batch);
+    // A transaction of the writer committed with md_state at `seq`; `onDisk`: it is on the server's disk, and with it
+    // every record up to `seq`. One that is not says nothing about earlier ones.
+    void durable(bool onDisk, std::int64_t seq);
     // Waits until nextBatch has something, wake is called or `timeoutMs` passed.
     void waitForWork(std::int64_t timeoutMs);
     // Waits `ms` whatever is pending (the retry after a failure); wake ends it.
@@ -222,6 +225,10 @@ public:
     std::size_t pending() const;
     std::int64_t oldestReadAtNs() const;   // -1 when nothing is pending
     std::int64_t committedSeq() const noexcept { return m_committed.load(std::memory_order_acquire); }
+    // the newest answer of durable(): -1 not known yet, 0 no, 1 yes
+    int commitsDurable() const noexcept { return m_commitsDurable.load(std::memory_order_acquire); }
+    // every record up to it is on the server's disk (at or below committedSeq); -1: not known
+    std::int64_t durableSeq() const noexcept { return m_durableSeq.load(std::memory_order_acquire); }
     bool stateKnown() const noexcept { return m_stateKnown.load(std::memory_order_acquire); }
     std::size_t capacity() const noexcept { return m_capacity; }
 
@@ -258,6 +265,8 @@ private:
     std::int64_t m_reportCommitted = -1;
     std::optional<PendingEntry> m_reportProof;
     std::atomic<std::int64_t> m_committed{ 0 };
+    std::atomic<int> m_commitsDurable{ -1 };
+    std::atomic<std::int64_t> m_durableSeq{ -1 };
     std::atomic<bool> m_stateKnown{ false };
     bool m_woken = false;
     std::string m_lastError;

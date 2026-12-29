@@ -22,6 +22,7 @@
 
 #include "EngineStatus.h"
 #include "EnginePoller.h"
+#include "JournalHeads.h"
 
 namespace openexchange { namespace gateway { namespace projector {
 
@@ -246,16 +247,7 @@ public:
         follow.keyByArchiveId = false; // the core's archives take a new id at every start (the memo would never survive)
         for (std::size_t i = 0; i < s.archive.archives.size(); ++i)
         {
-            aa::ArchiveSourceConfig config;
-            config.identity.endpoint = s.archive.archives[i].text();
-            config.identity.controlStreamId = s.archive.controlStreamId;
-            config.identity.journalStreamId = s.archive.journalStreamId;
-            config.identity.channel = s.archive.journalChannel;
-            config.localHost = s.archive.localHost;
-            config.replayStreamId = s.archive.replayStreamId;
-            config.messageTimeoutNs = static_cast<std::uint64_t>(s.archiveTimeoutMs) * 1'000'000ULL;
-            config.keyByArchiveId = false;
-            config.credentials = s.clusterCredentials.encode();
+            const aa::ArchiveSourceConfig config = archiveSourceConfig(s, i);
             m_followers.push_back(std::make_unique<aa::ChainFollower>(i, config, follow, m_memo, context.aeron,
                 monitor(), &m_metrics, this, aa::ArchiveSourceSeams{}, exitAction()));
             SourceState st;

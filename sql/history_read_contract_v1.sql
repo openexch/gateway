@@ -45,6 +45,9 @@
 -- projection's hosts), asOf.eventSeq = applied_event_seq (read before the rows), and asOf.stale above its
 -- GATEWAY_HISTORY_STALE_MS. No row means the projection has never reported: every history read answers 503
 -- HISTORY_UNAVAILABLE; so does an epoch other than the genesisId of the gateway's last CoreConfigReport.
+-- first_event_seq and first_at_us: both NULL when the history begins with the first event of the genesis. Otherwise the
+-- first event it holds and that event's time: nothing before it is in the relations, and every answer carries it as
+-- asOf.completeFrom.
 -- GET /api/v2/orders/{orderId} of an id above applied_order_id that has no row answers 503 HISTORY_UNAVAILABLE with a
 -- short Retry-After (the order may exist and not be projected yet), never 404.
 --
@@ -116,7 +119,9 @@ CREATE TABLE gateway_history_heartbeat_v1 (
     beat_at             TIMESTAMPTZ NOT NULL,
     applied_order_id    BIGINT      NOT NULL CHECK (applied_order_id >= 0), -- 0: no order applied yet
     applied_event_seq   BIGINT      NOT NULL CHECK (applied_event_seq >= 0), -- every event up to it is in the rows
-    epoch               BIGINT      NOT NULL CHECK (epoch <> 0)             -- the core genesisId projected
+    epoch               BIGINT      NOT NULL CHECK (epoch <> 0),            -- the core genesisId projected
+    first_event_seq     BIGINT      CHECK (first_event_seq > 1),            -- NULL: complete from the first event;
+    first_at_us         BIGINT                                              -- else the first one held, and its time
 );
 
 -- One row per journal record of an order, oldest first by event_seq.

@@ -8,7 +8,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
-#include <cstring>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -137,7 +136,13 @@ public:
         // "starting" until the first takeover attempt answered (a copy that has not asked is not known to be a standby)
         out += "\"role\":" + q(leaseHeldNow(now) ? "writer" : v.decided ? "standby" : "starting");
         out += ",\"pg\":{\"connected\":" + std::string(v.pgConnected ? "true" : "false") + ",\"failures\":" +
-            std::to_string(v.pgFailures) + ",\"lastError\":" + q(v.lastPgError) + "}";
+            std::to_string(v.pgFailures) + ",\"lastError\":" + q(v.lastPgError);
+        // absent until a transaction of this copy read them: not known is never shown as false or 0
+        if (v.commitsDurable)
+        {
+            out += std::string(",\"commitsDurable\":") + (*v.commitsDurable ? "true" : "false");
+        }
+        out += ",\"durableSeq\":" + (v.durableSeq ? std::to_string(*v.durableSeq) : std::string("null")) + "}";
         out += ",\"schema\":{\"version\":" + std::to_string(projector::PROJECTION_SCHEMA_VERSION) + ",\"sha256\":" +
             q(projector::projectionSchemaSha256()) + ",\"state\":" + q(v.schema) + "}";
         out += ",\"lease\":{\"held\":" + std::string(leaseHeldNow(now) ? "true" : "false") + ",\"leaseMs\":" +
@@ -148,6 +153,9 @@ public:
         out += ",\"cursor\":{\"epoch\":" + (st.epoch ? std::to_string(*st.epoch) : std::string("null")) +
             ",\"appliedSeq\":" + std::to_string(st.appliedSeq) + ",\"appliedLogPosition\":" +
             std::to_string(st.appliedLogPosition) + ",\"appliedOrderId\":" + std::to_string(st.appliedOrderId) + "}";
+        out += ",\"historyStart\":" + (st.start ? "{\"firstSeq\":" + std::to_string(st.start->firstSeq) +
+            ",\"firstAtUs\":" + std::to_string(st.start->firstAtUs) + ",\"reason\":" + q(st.start->reason) +
+            ",\"setAtUs\":" + std::to_string(st.start->setAtUs) + "}" : std::string("null"));
         const projector::FollowView f = m_parts.view->get();
         out += ",\"halt\":{\"reason\":" + (projector::Halt::NONE != f.halt.halt ? q(projector::nameOf(f.halt.halt))
                 : st.haltReason ? q(*st.haltReason) : std::string("null")) + ",\"detail\":" +
@@ -233,6 +241,22 @@ public:
         line("counter", "batches_total", "Fenced write transactions committed.", std::to_string(v.batches));
         line("gauge", "applied_seq", "The cursor: every journalSeq up to it is applied (as last read or committed).",
             std::to_string(v.state.appliedSeq));
+        if (v.commitsDurable)
+        {
+            line("gauge", "pg_commits_durable", "1 when the last transaction was on the database's disk once it answered "
+                "(fsync, full_page_writes and synchronous_commit, read inside it).", *v.commitsDurable ? "1" : "0");
+        }
+        if (v.durableSeq)
+        {
+            line("gauge", "durable_seq", "The highest journalSeq known to be on the database's disk, with every one before "
+                "it (absent: not known).", std::to_string(*v.durableSeq));
+        }
+        if (v.stateRead)
+        {
+            line("gauge", "history_first_seq", "The first journalSeq of the history (1: complete from the first order; above "
+                "1: the journals no longer held the ones before it when it was started).",
+                std::to_string(v.state.start ? v.state.start->firstSeq : 1));
+        }
         line("gauge", "replays_open", "Replays this copy holds.", std::to_string(m_shared.replaysOpen.load()));
         line("gauge", "session_open", "1 while this copy holds the cluster session.", m_shared.sessionOpen.load() ? "1" : "0");
         const projector::FollowView f = m_parts.view->get();
@@ -286,7 +310,21 @@ private:
         std::uint64_t leaseLost = 0;
         std::uint64_t batches = 0;
         ProjectionState state;
+        bool stateRead = false;                 // `state` is what the database held, not the default
+        std::optional<bool> commitsDurable;     // of the last transaction that read it
+        std::optional<std::int64_t> durableSeq; // the cursor of the last transaction that was durable
     };
+
+    // A takeover or renewal committed and read `state`: when it is on disk, so is everything up to its cursor. A state read
+    // from the database may be another one than before (a rebuild), so an older durable cursor never outlives it.
+    static void stateRead(View &v, const ProjectionState &state)
+    {
+        v.state = state;
+        v.stateRead = true;
+        v.commitsDurable = state.commitsDurable;
+        v.durableSeq = state.commitsDurable ? std::optional<std::int64_t>(state.appliedSeq)
+            : v.durableSeq && *v.durableSeq <= state.appliedSeq ? v.durableSeq : std::nullopt;
+    }
 
     // the lease counts as held while its last confirmation is younger than the lease less one renewal interval (the
     // database counts the lease from the fence, which is later than the confirmation recorded here); pj-pg drops it
@@ -347,7 +385,8 @@ private:
             v.lastConfirmNs = now;
             v.tokenPrefix = m_lease.token().substr(0, 8);
             v.takeovers++;
-            v.state = state;
+            v.durableSeq.reset(); // of an earlier term as the writer: another copy may have rebuilt the history since
+            stateRead(v, state);
         });
         confirmed(now);
         m_shared.lastBeatNs.store(-1, std::memory_order_release); // a takeover beats anew before it reads ready
@@ -371,6 +410,7 @@ private:
         update([&](View &v) {
             v.leaseHeld = false;
             v.leaseLost++;
+            v.durableSeq.reset();
         });
         if (steppedDown)
         {
@@ -506,13 +546,14 @@ private:
             const char *step = "renew";
             StateAdvance advance;
             bool committed = false;
+            bool durable = false;
             if (reassert)
             {
                 h = m_lease.renew(m_conn, t, state, error);
                 if (Hold::HELD == h)
                 {
                     reassert = false;
-                    update([&](View &v) { v.state = state; });
+                    update([&](View &v) { stateRead(v, state); });
                     if (m_work)
                     {
                         m_work->onWriter(state);
@@ -525,7 +566,7 @@ private:
                 bool beat = false;
                 h = m_lease.commitFenced(m_conn, t,
                     [&](PgConn &c, std::string &e) { return m_work->write(c, m_lease.token(), advance, e); }, advance,
-                    error, m_hooks.beforeFence, m_hooks.beforeCommit, &beat);
+                    error, m_hooks.beforeFence, m_hooks.beforeCommit, &beat, &durable);
                 committed = Hold::HELD == h;
                 if (committed && beat && advance.beat)
                 {
@@ -538,7 +579,7 @@ private:
                 h = m_lease.renew(m_conn, t, state, error);
                 if (Hold::HELD == h)
                 {
-                    update([&](View &v) { v.state = state; });
+                    update([&](View &v) { stateRead(v, state); });
                 }
             }
             else
@@ -565,6 +606,8 @@ private:
                             if (advance.appliedSeq) { v.state.appliedSeq = *advance.appliedSeq; }
                             if (advance.appliedLogPosition) { v.state.appliedLogPosition = *advance.appliedLogPosition; }
                             if (advance.appliedOrderId) { v.state.appliedOrderId = *advance.appliedOrderId; }
+                            v.commitsDurable = durable;
+                            if (durable) { v.durableSeq = v.state.appliedSeq; }
                         }
                     });
                     if (committed && m_work)
@@ -649,93 +692,288 @@ bool interrupted(std::int64_t ms)
     return SIGTERM == sig || SIGINT == sig;
 }
 
-int runRebuild(const ProjectorSettings &s)
+projector::JournalHeads readHeads(const ProjectorSettings &s, const ProjectorHooks &hooks)
 {
-    const char *me = "oe-projector --rebuild";
-    const projector::PgOptions options = pgOptions(s);
-    const std::int64_t t = s.pgStatementTimeoutMs;
-    PgConn conn;
-    WriterLease lease(s.leaseMs);
-    bool schemaReady = false;
-    bool waitingLogged = false;
-    bool unreachableLogged = false;
-    stderrLine(Priority::INFO, "%s: waiting for the writer lease (lease %lld ms, polled every %lld ms)\n", me,
-        static_cast<long long>(s.leaseMs), static_cast<long long>(s.leasePollMs));
-    for (;;)
+    return hooks.readHeads ? hooks.readHeads(s) : projector::readJournalHeads(s);
+}
+
+// The database side of a command: the connection, the schema and the writer lease, each waited for until it is there or a
+// signal arrives.
+class CommandDatabase
+{
+public:
+    CommandDatabase(const ProjectorSettings &s, const char *me) : m_settings(s), m_me(me), m_lease(s.leaseMs) {}
+
+    // Connects, checks the schema and reads the state row, without the lease. 0, or the exit code.
+    int read(ProjectionState &state)
     {
-        std::string error;
-        if (!conn.ok() && !projector::connectProjection(conn, options, error))
+        for (;;)
         {
-            if (!unreachableLogged)
+            if (const int code = connected(); 0 != code)
             {
-                stderrLine(Priority::WARNING, "%s: PostgreSQL unreachable: %s (retried every %lld ms)\n", me, error.c_str(),
-                    static_cast<long long>(s.pgRetryMs));
-                unreachableLogged = true;
+                return code;
             }
-            if (interrupted(s.pgRetryMs))
+            std::string error;
+            if (projector::readProjection(m_conn, m_settings.pgStatementTimeoutMs, state, error))
             {
-                stderrLine(Priority::ERROR, "%s: stopped by a signal before the rebuild: nothing changed (exit 75)\n", me);
-                return exit_code::TEMPFAIL;
+                return 0;
             }
-            continue;
-        }
-        if (!schemaReady)
-        {
-            const SchemaVerdict verdict = projector::migrate(conn, t, s.pgSchemaTimeoutMs, error);
-            if (SchemaVerdict::FOREIGN == verdict)
+            m_conn.close();
+            if (interrupted(m_settings.pgRetryMs))
             {
-                stderrLine(Priority::ERROR, "%s: the projection database holds something else: %s (exit 78)\n", me,
-                    error.c_str());
-                return exit_code::CONFIG;
+                return stopped();
             }
-            if (SchemaVerdict::FAILED == verdict)
-            {
-                conn.close();
-                if (interrupted(s.pgRetryMs))
-                {
-                    return exit_code::TEMPFAIL;
-                }
-                continue;
-            }
-            schemaReady = true;
-        }
-        ProjectionState state;
-        const WriterLease::Take take = lease.takeover(conn, t, state, error);
-        if (WriterLease::Take::WRITER == take)
-        {
-            stderrLine(Priority::INFO, "%s: lease taken at applied_seq %lld, epoch %s\n", me,
-                static_cast<long long>(state.appliedSeq),
-                state.epoch ? std::to_string(*state.epoch).c_str() : "none");
-            break;
-        }
-        if (WriterLease::Take::FAILED == take)
-        {
-            conn.close();
-        }
-        else if (!waitingLogged)
-        {
-            stderrLine(Priority::INFO, "%s: another copy holds the writer lease: waiting until it is released or expires "
-                "(stop the running writer to rebuild now)\n", me);
-            waitingLogged = true;
-        }
-        if (interrupted(WriterLease::Take::FAILED == take ? s.pgRetryMs : s.leasePollMs))
-        {
-            stderrLine(Priority::ERROR, "%s: stopped by a signal before the rebuild: nothing changed (exit 75)\n", me);
-            return exit_code::TEMPFAIL;
         }
     }
+
+    // Waits for the writer lease. 0 with `state` as the takeover read it, or the exit code.
+    int take(ProjectionState &state)
+    {
+        stderrLine(Priority::INFO, "%s: waiting for the writer lease (lease %lld ms, polled every %lld ms)\n", m_me,
+            static_cast<long long>(m_settings.leaseMs), static_cast<long long>(m_settings.leasePollMs));
+        bool waitingLogged = false;
+        for (;;)
+        {
+            if (const int code = connected(); 0 != code)
+            {
+                return code;
+            }
+            std::string error;
+            const WriterLease::Take t = m_lease.takeover(m_conn, m_settings.pgStatementTimeoutMs, state, error);
+            if (WriterLease::Take::WRITER == t)
+            {
+                stderrLine(Priority::INFO, "%s: lease taken at applied_seq %lld, epoch %s\n", m_me,
+                    static_cast<long long>(state.appliedSeq),
+                    state.epoch ? std::to_string(*state.epoch).c_str() : "none");
+                return 0;
+            }
+            if (WriterLease::Take::FAILED == t)
+            {
+                m_conn.close();
+            }
+            else if (!waitingLogged)
+            {
+                stderrLine(Priority::INFO, "%s: another copy holds the writer lease: waiting until it is released or expires "
+                    "(stop the running writer to go on now)\n", m_me);
+                waitingLogged = true;
+            }
+            if (interrupted(WriterLease::Take::FAILED == t ? m_settings.pgRetryMs : m_settings.leasePollMs))
+            {
+                return stopped();
+            }
+        }
+    }
+
+    void release() { m_lease.release(m_conn, m_settings.pgStatementTimeoutMs); }
+    PgConn &conn() { return m_conn; }
+    WriterLease &lease() { return m_lease; }
+
+private:
+    int stopped() const
+    {
+        stderrLine(Priority::ERROR, "%s: stopped by a signal: nothing changed (exit 75)\n", m_me);
+        return exit_code::TEMPFAIL;
+    }
+
+    int connected()
+    {
+        const projector::PgOptions options = pgOptions(m_settings);
+        for (;;)
+        {
+            std::string error;
+            if (!m_conn.ok() && !projector::connectProjection(m_conn, options, error))
+            {
+                if (!m_unreachableLogged)
+                {
+                    stderrLine(Priority::WARNING, "%s: PostgreSQL unreachable: %s (retried every %lld ms)\n", m_me,
+                        error.c_str(), static_cast<long long>(m_settings.pgRetryMs));
+                    m_unreachableLogged = true;
+                }
+            }
+            else if (m_schemaReady)
+            {
+                return 0;
+            }
+            else
+            {
+                const SchemaVerdict verdict = projector::migrate(m_conn, m_settings.pgStatementTimeoutMs,
+                    m_settings.pgSchemaTimeoutMs, error);
+                if (SchemaVerdict::FOREIGN == verdict)
+                {
+                    stderrLine(Priority::ERROR, "%s: the projection database holds something else: %s (exit 78)\n", m_me,
+                        error.c_str());
+                    return exit_code::CONFIG;
+                }
+                if (SchemaVerdict::FAILED != verdict)
+                {
+                    m_schemaReady = true;
+                    return 0;
+                }
+                m_conn.close();
+            }
+            if (interrupted(m_settings.pgRetryMs))
+            {
+                return stopped();
+            }
+        }
+    }
+
+    const ProjectorSettings &m_settings;
+    const char *m_me;
+    PgConn m_conn;
+    WriterLease m_lease;
+    bool m_schemaReady = false;
+    bool m_unreachableLogged = false;
+};
+
+// The journals as a command needs them: every source answered and holds a record. 0, or the exit code.
+int journalsOf(const char *me, const projector::JournalHeads &heads, projector::Beginning &beginning)
+{
+    if (!heads.error.empty())
+    {
+        stderrLine(Priority::ERROR, "%s: the journals could not be read: %s: nothing changed (exit 75)\n", me,
+            heads.error.c_str());
+        return exit_code::TEMPFAIL;
+    }
+    const std::optional<projector::Beginning> b = projector::beginningOf(heads.sources);
+    if (!b)
+    {
+        stderrLine(Priority::ERROR, "%s: the journals hold no record yet: nothing changed (exit 75)\n", me);
+        return exit_code::TEMPFAIL;
+    }
+    beginning = *b;
+    return 0;
+}
+
+int runRebuild(const ProjectorSettings &s, const ProjectorHooks &hooks)
+{
+    const char *me = "oe-projector --rebuild";
+    CommandDatabase db(s, me);
+    ProjectionState state;
+    if (const int code = db.read(state); 0 != code)
+    {
+        return code;
+    }
+    // what the journals no longer hold cannot be projected again: a history that has it is not emptied. The journals are
+    // read before the lease is taken (it can take longer than the lease lasts)
+    projector::JournalHeads heads;
+    projector::Beginning beginning;
+    const bool guarded = 0 != state.appliedSeq;
+    if (guarded)
+    {
+        heads = readHeads(s, hooks);
+        if (const int code = journalsOf(me, heads, beginning); 0 != code)
+        {
+            return code;
+        }
+    }
+    const auto refused = [&](const ProjectionState &now) {
+        const std::string why = guarded ? rebuildRefusal(now, beginning, heads.genesisId) : std::string();
+        if (!why.empty())
+        {
+            stderrLine(Priority::ERROR, "%s: refused: %s: nothing changed (exit 65)\n", me, why.c_str());
+        }
+        return !why.empty();
+    };
+    if (refused(state))
+    {
+        return EXIT_REFUSED;
+    }
+    if (const int code = db.take(state); 0 != code)
+    {
+        return code;
+    }
+    if (!guarded && 0 != state.appliedSeq)
+    {
+        db.release();
+        stderrLine(Priority::ERROR, "%s: the history was empty and is not any more: nothing changed (exit 75; run it "
+            "again)\n", me);
+        return exit_code::TEMPFAIL;
+    }
+    if (refused(state)) // as the lease found it
+    {
+        db.release();
+        return EXIT_REFUSED;
+    }
     std::string error;
-    const Hold h = lease.rebuild(conn, t, s.rebuildLockTimeoutMs, error);
+    const Hold h = db.lease().rebuild(db.conn(), s.pgStatementTimeoutMs, s.rebuildLockTimeoutMs, error);
+    db.release(); // also after a failure (best effort): the service copies need not wait out the lease
     if (Hold::HELD != h)
     {
-        lease.release(conn, t); // best effort: the service copies need not wait out the lease
         stderrLine(Priority::ERROR, "%s: the rebuild did not commit (%s): %s (exit 75; it is safe to run again)\n", me,
             projector::nameOf(h), error.c_str());
         return exit_code::TEMPFAIL;
     }
-    lease.release(conn, t);
     stderrLine(Priority::INFO, "%s: every base table truncated, the state row reset (epoch, applied_seq, beat_at, halt); "
         "history answers 503 until the projection beats again; lease released (exit 0)\n", me);
+    if (guarded && beginning.firstSeq > 1)
+    {
+        stderrLine(Priority::INFO, "%s: the journals begin at journalSeq %lld: start the history there again (--begin-at "
+            "%lld --reason ...)\n", me, static_cast<long long>(beginning.firstSeq),
+            static_cast<long long>(beginning.firstSeq));
+    }
+    return exit_code::CLEAN;
+}
+
+int runJournalHeads(const ProjectorSettings &s, const ProjectorHooks &hooks)
+{
+    const projector::JournalHeads heads = readHeads(s, hooks);
+    if (!heads.error.empty())
+    {
+        stderrLine(Priority::ERROR, "oe-projector --journal-heads: %s (exit 75)\n", heads.error.c_str());
+        return exit_code::TEMPFAIL;
+    }
+    std::printf("%s\n", projector::headsJson(heads).c_str());
+    return 0 == std::fflush(stdout) ? exit_code::CLEAN : exit_code::TEMPFAIL;
+}
+
+int runBegin(const ProjectorSettings &s, const ProjectorHooks &hooks, const ProjectorCommand &command)
+{
+    const char *me = "oe-projector --begin-at";
+    const projector::JournalHeads heads = readHeads(s, hooks);
+    projector::Beginning beginning;
+    if (const int code = journalsOf(me, heads, beginning); 0 != code)
+    {
+        return code;
+    }
+    if (1 == beginning.firstSeq || command.beginAt != beginning.firstSeq)
+    {
+        stderrLine(Priority::ERROR, "%s: refused: %s: nothing changed (exit 65)\n", me,
+            (1 == beginning.firstSeq ? std::string("the journals still hold record 1, the projection begins there by itself")
+                                     : "the journals begin at journalSeq " + std::to_string(beginning.firstSeq) + ", not at " +
+                        std::to_string(command.beginAt)).c_str());
+        return EXIT_REFUSED;
+    }
+    CommandDatabase db(s, me);
+    ProjectionState state;
+    if (const int code = db.take(state); 0 != code)
+    {
+        return code;
+    }
+    projector::HistoryStart start;
+    start.epoch = heads.genesisId;
+    start.firstSeq = beginning.firstSeq;
+    start.firstAtUs = beginning.firstAtUs;
+    start.reason = command.reason;
+    bool refused = false;
+    std::string error;
+    const Hold h = db.lease().begin(db.conn(), s.pgStatementTimeoutMs, start, refused, error);
+    db.release();
+    if (refused)
+    {
+        stderrLine(Priority::ERROR, "%s: refused: %s: nothing changed (exit 65)\n", me, error.c_str());
+        return EXIT_REFUSED;
+    }
+    if (Hold::HELD != h)
+    {
+        stderrLine(Priority::ERROR, "%s: the start did not commit (%s): %s (exit 75; it is safe to run again)\n", me,
+            projector::nameOf(h), error.c_str());
+        return exit_code::TEMPFAIL;
+    }
+    stderrLine(Priority::INFO, "%s: the history begins at journalSeq %lld of genesis %lld (record time %lld us); what "
+        "happened before is not in it, and every answer says so; lease released (exit 0)\n", me,
+        static_cast<long long>(start.firstSeq), static_cast<long long>(start.epoch),
+        static_cast<long long>(start.firstAtUs));
     return exit_code::CLEAN;
 }
 
@@ -753,19 +991,78 @@ std::int64_t writerHoldNs(std::int64_t leaseMs)
     return leaseNs - std::max<std::int64_t>(1, leaseNs / 3);
 }
 
+bool parseCommand(const std::vector<std::string> &args, ProjectorCommand &out, std::string &error)
+{
+    out = ProjectorCommand{};
+    if (args.empty())
+    {
+        return true;
+    }
+    if (1 == args.size() && "--rebuild" == args[0])
+    {
+        out.kind = ProjectorCommand::Kind::REBUILD;
+        return true;
+    }
+    if (1 == args.size() && "--journal-heads" == args[0])
+    {
+        out.kind = ProjectorCommand::Kind::JOURNAL_HEADS;
+        return true;
+    }
+    if ("--begin-at" != args[0])
+    {
+        error = "unknown argument '" + args["--rebuild" == args[0] || "--journal-heads" == args[0] ? 1 : 0] + "'";
+        return false;
+    }
+    if (4 != args.size() || "--reason" != args[2])
+    {
+        error = "--begin-at takes the first record and a reason, and nothing else";
+        return false;
+    }
+    const std::string &n = args[1];
+    if (n.empty() || n.size() > 18 || '0' == n[0] || std::string::npos != n.find_first_not_of("0123456789"))
+    {
+        error = "--begin-at takes a journalSeq, got '" + n + "'";
+        return false;
+    }
+    const std::string &reason = args[3];
+    if (std::string::npos == reason.find_first_not_of(' ') || reason.size() > 500 ||
+        std::any_of(reason.begin(), reason.end(), [](unsigned char c) { return c < 0x20 || 0x7f == c; }))
+    {
+        error = "--reason takes one line of text, at most 500 bytes";
+        return false;
+    }
+    out.kind = ProjectorCommand::Kind::BEGIN;
+    out.beginAt = std::stoll(n);
+    out.reason = reason;
+    return true;
+}
+
+std::string rebuildRefusal(const ProjectionState &state, const projector::Beginning &beginning, std::int64_t genesisId)
+{
+    if (0 == state.appliedSeq)
+    {
+        return "";
+    }
+    // of another genesis nothing in the journals continues this history: they have to begin with record 1
+    const std::int64_t from = state.epoch && *state.epoch == genesisId && state.start ? state.start->firstSeq : 1;
+    if (beginning.firstSeq <= from)
+    {
+        return "";
+    }
+    return "the history begins at journalSeq " + std::to_string(from) + " and the journals only at " +
+        std::to_string(beginning.firstSeq) + ": what lies between would be lost for good";
+}
+
 int projectorMain(int argc, char **argv, const ProjectorHooks &hooks)
 {
-    bool rebuild = false;
-    for (int i = 1; i < argc; ++i)
+    ProjectorCommand command;
     {
-        if (0 == std::strcmp("--rebuild", argv[i]))
+        std::string error;
+        if (!parseCommand(std::vector<std::string>(argv + 1, argv + argc), command, error))
         {
-            rebuild = true;
-        }
-        else
-        {
-            stderrLine(Priority::ERROR, "oe-projector: unknown argument '%s'\nusage: oe-projector [--rebuild | --version | "
-                "--describe] (settings from the environment, HISTORY_PROJECTOR_*)\n", argv[i]);
+            stderrLine(Priority::ERROR, "oe-projector: %s\nusage: oe-projector [--rebuild | --journal-heads | --begin-at N "
+                "--reason TEXT | --version | --describe] (settings from the environment, HISTORY_PROJECTOR_*)\n",
+                error.c_str());
             return EXIT_USAGE;
         }
     }
@@ -780,9 +1077,12 @@ int projectorMain(int argc, char **argv, const ProjectorHooks &hooks)
     {
         stderrLine(Priority::WARNING, "oe-projector: %sconfig: %s\n", journalStream(STDERR_FILENO) ? "" : "WARN ", w.c_str());
     }
-    if (rebuild)
+    switch (command.kind)
     {
-        return runRebuild(s);
+        case ProjectorCommand::Kind::REBUILD: return runRebuild(s, hooks);
+        case ProjectorCommand::Kind::JOURNAL_HEADS: return runJournalHeads(s, hooks);
+        case ProjectorCommand::Kind::BEGIN: return runBegin(s, hooks, command);
+        case ProjectorCommand::Kind::SERVE: break;
     }
     ProcessIdentity identity;
     identity.role = Role::PROJECTOR;

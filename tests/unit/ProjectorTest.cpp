@@ -1,6 +1,7 @@
 // oe-projector T0: its settings (required keys in one pass, defaults recorded and shown, the archive reader's rules
 // under HISTORY_PROJECTOR_, the key file, the pairs, misspelt names refused), its readiness conditions and its admin
-// rendering (a standby reads not ready and says so).
+// rendering (a standby reads not ready and says so). The commands: the command line, where a history can begin, the last
+// record of a recording, and when a rebuild is refused.
 #include <unistd.h>
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 
 #include "Check.h"
 #include "gateway/common/Admin.h"
+#include "JournalHeads.h"
 #include "JournalRecord.h"
 #include "ProjectionStore.h"
 #include "ProjectorApp.h"
@@ -434,4 +436,103 @@ TEST(projector_admin_standby_says_so)
     r = adminRoute(request, v);
     CHECK(200 == r.status && std::string::npos == r.body.find("\"treasuryLane\"") &&
         std::string::npos == r.body.find("\"events\""));
+}
+
+TEST(projector_command_line)
+{
+    using Args = std::vector<std::string>;
+    ProjectorCommand c;
+    std::string error;
+    CHECK(parseCommand({}, c, error) && ProjectorCommand::Kind::SERVE == c.kind);
+    CHECK(parseCommand({ "--rebuild" }, c, error) && ProjectorCommand::Kind::REBUILD == c.kind);
+    CHECK(parseCommand({ "--journal-heads" }, c, error) && ProjectorCommand::Kind::JOURNAL_HEADS == c.kind);
+    CHECK(parseCommand({ "--begin-at", "501", "--reason", "disk lost" }, c, error) &&
+        ProjectorCommand::Kind::BEGIN == c.kind && 501 == c.beginAt && "disk lost" == c.reason);
+    for (const Args &bad : { Args{ "" }, Args{ "--version=1" }, Args{ "--rebuild", "now" }, Args{ "--journal-heads", "x" },
+             Args{ "--begin-at" }, Args{ "--begin-at", "501" }, Args{ "--begin-at", "501", "--reason" },
+             Args{ "--begin-at", "501", "--because", "x" }, Args{ "--begin-at", "501", "--reason", "x", "y" },
+             Args{ "--begin-at", "0", "--reason", "x" }, Args{ "--begin-at", "-5", "--reason", "x" },
+             Args{ "--begin-at", "05", "--reason", "x" }, Args{ "--begin-at", "5a", "--reason", "x" },
+             Args{ "--begin-at", "", "--reason", "x" }, Args{ "--begin-at", "9999999999999999999", "--reason", "x" },
+             Args{ "--begin-at", "501", "--reason", "" }, Args{ "--begin-at", "501", "--reason", "  " },
+             Args{ "--begin-at", "501", "--reason", "a\nb" }, Args{ "--begin-at", "501", "--reason", std::string(501, 'x') } })
+    {
+        error.clear();
+        CHECK_MSG(!parseCommand(bad, c, error) && !error.empty(), bad[0] + " " + (bad.size() > 1 ? bad[1] : ""));
+    }
+}
+
+TEST(projector_history_beginning)
+{
+    using projector::Beginning;
+    using projector::JournalRun;
+    using projector::SourceRuns;
+    const auto first = [](const std::vector<SourceRuns> &s) {
+        const std::optional<Beginning> b = projector::beginningOf(s);
+        return b ? b->firstSeq : -1;
+    };
+    CHECK(-1 == first({}));
+    CHECK(-1 == first({ { "a", {} }, { "b", {} } }));
+    CHECK(1 == first({ { "a", { { 1, 90, 5 } } } }));
+    // the earliest over the sources, with that record's time
+    const std::optional<Beginning> b =
+        projector::beginningOf({ { "a", { { 40, 90, 4000 } } }, { "b", { { 21, 88, 2100 } } }, { "c", { { 60, 90, 6000 } } } });
+    CHECK(b && 21 == b->firstSeq && 2100 == b->firstAtUs);
+    // what one source lacks another one has: joined, whatever the order they are named in
+    CHECK(1 == first({ { "a", { { 1, 30, 5 }, { 61, 90, 6 } } }, { "b", { { 31, 60, 7 } } } }));
+    CHECK(1 == first({ { "b", { { 31, 60, 7 } } }, { "a", { { 1, 30, 5 }, { 61, 90, 6 } } } }));
+    // a hole no source fills: the history can only begin above it
+    CHECK(62 == first({ { "a", { { 1, 30, 5 }, { 62, 90, 6 } } }, { "b", { { 25, 60, 7 } } } }));
+    // a recording without a record yet joins where its next record goes; one far above every record has nothing before it
+    CHECK(1 == first({ { "a", { { 1, 30, 5 }, { 31, 30, 0 } } } }));
+    CHECK(-1 == first({ { "a", { { 1, 30, 5 }, { 41, 40, 0 } } } }));
+    CHECK(-1 == first({ { "a", { { 31, 30, 0 } } }, { "b", { { 31, 30, 0 } } } }));
+
+    projector::JournalHeads heads;
+    heads.genesisId = 77;
+    heads.sources = { { "10.0.0.1:8010", { { 40, 90, 4000 } } }, { "10.0.0.2:8010", { { 21, 88, 2100 } } },
+        { "10.0.0.3:8010", {} } };
+    CHECK_MSG(projector::headsJson(heads) == R"({"genesisId":77,"firstSeq":21,"firstTimeUs":2100,"heads":[)"
+        R"({"endpoint":"10.0.0.1:8010","firstSeq":40,"firstTimeUs":4000},)"
+        R"({"endpoint":"10.0.0.2:8010","firstSeq":21,"firstTimeUs":2100},)"
+        R"({"endpoint":"10.0.0.3:8010","firstSeq":null,"firstTimeUs":null}]})", projector::headsJson(heads));
+}
+
+TEST(projector_last_record_position)
+{
+    constexpr std::int32_t TERM = 65536;
+    constexpr std::int64_t F = projector::RECORD_FRAME;
+    const std::int64_t full = TERM / F * F; // where a full term's padding begins
+    CHECK(0 == projector::lastRecordPosition(0, F, TERM));
+    CHECK(4 * F == projector::lastRecordPosition(0, 5 * F, TERM));
+    // the end at a term's end: the last record lies before the padding
+    CHECK(full - F == projector::lastRecordPosition(0, TERM, TERM));
+    CHECK(TERM + full - F == projector::lastRecordPosition(TERM, 2 * TERM, TERM));
+    // just past a term's start, and a recording cut at a segment
+    CHECK(TERM == projector::lastRecordPosition(0, TERM + F, TERM));
+    CHECK(4 * TERM + 2 * F == projector::lastRecordPosition(4 * TERM, 4 * TERM + 3 * F, TERM));
+    // nothing there, or not made of these frames
+    CHECK(!projector::lastRecordPosition(0, 0, TERM));
+    CHECK(!projector::lastRecordPosition(2 * F, F, TERM));
+    CHECK(!projector::lastRecordPosition(0, F + 32, TERM));
+    CHECK(!projector::lastRecordPosition(32, F + 32, TERM));
+    CHECK(!projector::lastRecordPosition(0, F, 0));
+}
+
+TEST(projector_rebuild_refusal)
+{
+    projector::ProjectionState s;
+    // empty: nothing to lose
+    CHECK(rebuildRefusal(s, { 501, 1 }, 77).empty());
+    s.epoch = 77;
+    s.appliedSeq = 900;
+    CHECK(rebuildRefusal(s, { 1, 1 }, 77).empty());
+    CHECK_MSG(std::string::npos != rebuildRefusal(s, { 501, 1 }, 77).find("begins at journalSeq 1 and the journals only at "
+        "501"), rebuildRefusal(s, { 501, 1 }, 77));
+    // a history that itself began later may be rebuilt from there on
+    s.start = projector::HistoryStart{ 77, 501, 1, "disk lost", 1 };
+    CHECK(rebuildRefusal(s, { 501, 1 }, 77).empty() && rebuildRefusal(s, { 400, 1 }, 77).empty());
+    CHECK(!rebuildRefusal(s, { 502, 1 }, 77).empty());
+    // another genesis: its journals have to begin with record 1
+    CHECK(rebuildRefusal(s, { 1, 1 }, 78).empty() && !rebuildRefusal(s, { 501, 1 }, 78).empty());
 }

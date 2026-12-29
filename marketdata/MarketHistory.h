@@ -73,10 +73,13 @@ enum class StartVerdict : std::uint8_t
 const char *nameOf(StartVerdict v) noexcept;
 
 // Steps 1 to 4 on a connected `conn`.
-StartVerdict startHistory(PgConn &conn, std::int64_t timeoutMs, MdState &state, std::string &detail);
+// `durable` (optional): the transaction that read `state` is on the server's disk (pg::COMMIT_IS_DURABLE), and with it
+// everything up to its cursor, whoever committed it.
+StartVerdict startHistory(PgConn &conn, std::int64_t timeoutMs, MdState &state, std::string &detail,
+    bool *durable = nullptr);
 
 // md_state as it is now (no row: an empty history; the row is written again).
-bool readHistoryState(PgConn &conn, std::int64_t timeoutMs, MdState &state, std::string &error);
+bool readHistoryState(PgConn &conn, std::int64_t timeoutMs, MdState &state, std::string &error, bool *durable = nullptr);
 
 enum class Commit : std::uint8_t
 {
@@ -88,9 +91,10 @@ enum class Commit : std::uint8_t
 };
 const char *nameOf(Commit c) noexcept;
 
-// `beforeCommit` (test builds) runs after every statement of the batch and before COMMIT.
+// `beforeCommit` (test builds) runs after every statement of the batch and before COMMIT. `durable` (optional): a
+// COMMITTED batch is on the server's disk.
 Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &batch, std::int64_t arrivalUs,
-    std::string &error, const std::function<void()> &beforeCommit = {});
+    std::string &error, const std::function<void()> &beforeCommit = {}, bool *durable = nullptr);
 
 // ---- reads (the start of the live state, and the market data routes)
 bool readRecentTrades(PgConn &conn, std::int64_t timeoutMs, std::int32_t marketId, std::int64_t limit,

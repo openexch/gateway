@@ -206,10 +206,17 @@ bool prunedSequences(PgConn &conn, std::int64_t timeoutMs, const std::vector<Uns
     const char *timeBound = " AND s.at_us < p.max_before_us";
 #endif
     Result r;
+#ifdef PROJ_NC_NO_START_SKIP
+    const char *belowStart = "false"; // test build only: a record below the history's start is a conflict
+#else
+    // below the start of the history nothing was ever applied, whether or not the order has a row from later records
+    const char *belowStart = "s.seq < (SELECT first_seq FROM oe_projection_start)";
+#endif
     if (Exec::OK != conn.exec(std::string("SELECT s.seq FROM unnest($1::bigint[], $2::bigint[], $3::bigint[]) AS s(seq, "
-            "order_id, at_us), oe_projection_pruned p WHERE s.seq <= p.up_to_seq") + timeBound + " AND NOT EXISTS "
-            "(SELECT 1 FROM oe_order_events e WHERE e.journal_seq = s.seq) AND NOT EXISTS (SELECT 1 FROM oe_orders o "
-            "WHERE o.order_id = s.order_id)", { seqList, orderList, atList }, timeoutMs, r, error, false))
+            "order_id, at_us) LEFT JOIN oe_projection_pruned p ON true WHERE ") + belowStart + " OR (s.seq <= p.up_to_seq" +
+            timeBound + " AND NOT EXISTS (SELECT 1 FROM oe_order_events e WHERE e.journal_seq = s.seq) AND NOT EXISTS "
+            "(SELECT 1 FROM oe_orders o WHERE o.order_id = s.order_id))", { seqList, orderList, atList }, timeoutMs, r, error,
+            false))
     {
         error = "pruned sequences: " + error;
         return false;

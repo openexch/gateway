@@ -529,8 +529,14 @@ INSERT INTO oe_projection_replay (source, archive_id, replay_session_id) VALUES 
 BASE_TABLES = ["oe_order_events", "oe_orders", "oe_fills", "oe_projection_source_memo", "oe_projection_replay"]
 
 
-def rebuild_proc(ctx, url, log_name):
-    return ctx.start([ctx.binary(), "--rebuild"], ctx.env(url, "embedded", 9), log_name)
+def command(ctx, url, log_name, args, heads, instance=9):
+    """A command of the projector whose journals are the ones given (tests/support/ProjectorHeadsMain.cpp)."""
+    return ctx.start([ctx.binary("oe-projector-tc-heads")] + args,
+                     ctx.env(url, "embedded", instance, extra={"PROJ_TC_HEADS": heads}), log_name)
+
+
+def rebuild_proc(ctx, url, log_name, heads="5 1 2 1000"):
+    return command(ctx, url, log_name, ["--rebuild"], heads)
 
 
 def hold_read(ctx, db, seconds):
@@ -601,6 +607,93 @@ def case_rebuild(ctx):
     code = wait_exit(r, 20)
     check(code == 0, f"--rebuild after the writer stopped: exit {code}:\n{text_of(r)}")
     check(ctx.pg.sql("rebuild1", "SELECT count(*) FROM oe_order_events") == "0", "not truncated after the wait")
+    # an empty history has nothing to lose: the journals are not asked
+    r = rebuild_proc(ctx, url, "rebuild-empty.log", "error no source answers")
+    code = wait_exit(r, 20)
+    check(code == 0, f"--rebuild of an empty history: exit {code}:\n{text_of(r)}")
+    # a history the journals no longer hold whole is not emptied, and nothing is assumed when they cannot be read
+    ctx.pg.script("rebuild1", SEED)
+    for heads, want, text in (("5 2 9 1000", 65, "the journals only at 2"), ("6 2 9 1000", 65, "the journals only at 2"),
+                              ("5 1 0 0", 75, "hold no record yet"), ("error source x: silent", 75, "source x: silent")):
+        r = rebuild_proc(ctx, url, "rebuild-refused.log", heads)
+        code = wait_exit(r, 20)
+        check(code == want and text in text_of(r) and "nothing changed" in text_of(r),
+              f"--rebuild with journals {heads!r}: exit {code}:\n{text_of(r)}")
+    # the shipped binary asks the archives itself: none answers here
+    r = ctx.start([ctx.binary(), "--rebuild"],
+                  ctx.env(url, "embedded", 9, extra={"HISTORY_PROJECTOR_ARCHIVE_TIMEOUT_MS": "1000"}), "rebuild-real.log")
+    code = wait_exit(r, 40)
+    check(code == 75 and "source 127.0.0.1:8010: its archive" in text_of(r),
+          f"--rebuild with unreachable archives: exit {code}:\n{text_of(r)}")
+    check(ctx.pg.sql("rebuild1", "SELECT count(*) || '|' || (SELECT lease_until IS NULL FROM oe_projection_state) FROM "
+                                 "oe_order_events") == "2|true", "a refused rebuild changed rows or kept the lease")
+
+
+def case_history_start(ctx):
+    """--journal-heads and --begin-at, and what the service says about the start and about its commits."""
+    url = ctx.pg.fresh("start1")
+    purged = "5 41 90 1700000000000041; 60 95 1700000000000060"
+    begin = ["--begin-at", "41", "--reason", "the first records' disk was lost"]
+    r = command(ctx, url, "heads.log", ["--journal-heads"], purged)
+    code = wait_exit(r, 20)
+    answer = [json.loads(x) for x in text_of(r).splitlines() if x.startswith("{")]
+    check(code == 0 and answer == [{"genesisId": 5, "firstSeq": 41, "firstTimeUs": 1700000000000041, "heads": [
+        {"endpoint": "source0", "firstSeq": 41, "firstTimeUs": 1700000000000041},
+        {"endpoint": "source1", "firstSeq": 60, "firstTimeUs": 1700000000000060}]}],
+          f"--journal-heads: exit {code}:\n{text_of(r)}")
+    r = command(ctx, url, "heads.log", ["--journal-heads"], "error source x: silent")
+    check(wait_exit(r, 20) == 75 and "source x: silent" in text_of(r), f"--journal-heads, no answer:\n{text_of(r)}")
+    r = command(ctx, url, "begin.log", ["--begin-at", "41"], purged)
+    check(wait_exit(r, 20) == 64, f"--begin-at without a reason:\n{text_of(r)}")
+    for heads, args, want, text in (
+            ("5 1 90 1000", begin, 65, "still hold record 1"), ("5 40 90 1000", begin, 65, "begin at journalSeq 40, not at 41"),
+            ("5 42 90 1000", begin, 65, "begin at journalSeq 42, not at 41"), ("5 41 40 0", begin, 75, "hold no record yet"),
+            ("error source x: silent", begin, 75, "source x: silent")):
+        r = command(ctx, url, "begin.log", args, heads)
+        code = wait_exit(r, 20)
+        check(code == want and text in text_of(r) and "nothing changed" in text_of(r),
+              f"--begin-at with journals {heads!r}: exit {code}:\n{text_of(r)}")
+    r = command(ctx, url, "begin.log", begin, purged)
+    code = wait_exit(r, 20)
+    check(code == 0 and "the history begins at journalSeq 41 of genesis 5" in text_of(r),
+          f"--begin-at: exit {code}:\n{text_of(r)}")
+    r = command(ctx, url, "begin.log", begin, purged)
+    check(wait_exit(r, 20) == 65 and "has a start already, at journalSeq 41" in text_of(r),
+          f"a second --begin-at:\n{text_of(r)}")
+    # the service: where the history begins, and that its cursor is on the database's disk
+    p = ctx.projector(url, "embedded", 1, "start-service.log")
+    check(wait_for(lambda: role(p) == "writer", 20), f"no writer:\n{text_of(p)}")
+    h = health(p)["projector"]
+    start = h["historyStart"] or {}
+    check(start.get("firstSeq") == 41 and start.get("firstAtUs") == 1700000000000041 and start.get("setAtUs", 0) > 0 and
+          start.get("reason") == "the first records' disk was lost" and h["cursor"]["appliedSeq"] == 40, f"health: {h}")
+    check(h["pg"].get("commitsDurable") is True and h["pg"].get("durableSeq") == 40, f"health pg: {h['pg']}")
+    lines = http(admin(p), "/metrics")[1].splitlines()
+    for want in ("projector_pg_commits_durable 1", "projector_durable_seq 40", "projector_history_first_seq 41"):
+        check(want in lines, f"/metrics lacks {want}")
+    # a standby has read nothing: it says so instead of a value
+    b = ctx.projector(url, "embedded", 2, "start-standby.log")
+    check(wait_for(lambda: role(b) == "standby", 20), f"no standby:\n{text_of(b)}")
+    check("commitsDurable" not in health(b)["projector"]["pg"] and health(b)["projector"]["pg"]["durableSeq"] is None and
+          "projector_durable_seq" not in http(admin(b), "/metrics")[1], f"standby: {health(b)['projector']['pg']}")
+    stop_clean(b, "standby")
+    # a server that does not flush: reported at the next renewal, the proven cursor stays
+    try:
+        ctx.pg.sql("start1", "ALTER SYSTEM SET fsync = off")
+        ctx.pg.sql("start1", "SELECT pg_reload_conf()")
+        check(wait_for(lambda: health(p)["projector"]["pg"].get("commitsDurable") is False, 15, 0.1),
+              f"fsync off is not reported: {health(p)['projector']['pg']}")
+        check("projector_pg_commits_durable 0" in http(admin(p), "/metrics")[1].splitlines(), "/metrics with fsync off")
+        check(health(p)["projector"]["pg"]["durableSeq"] == 40, "the proven cursor went away")
+    finally:
+        ctx.pg.sql("start1", "ALTER SYSTEM RESET fsync")
+        ctx.pg.sql("start1", "SELECT pg_reload_conf()")
+    stop_clean(p, "service")
+    # the rebuild of a history that began at 41 from journals that begin there
+    r = command(ctx, url, "begin.log", ["--rebuild"], purged)
+    code = wait_exit(r, 20)
+    check(code == 0 and "--begin-at 41" in text_of(r) and
+          ctx.pg.sql("start1", "SELECT count(*) FROM oe_projection_start") == "0", f"--rebuild: exit {code}:\n{text_of(r)}")
 
 
 def case_lease_takeover(ctx):
@@ -837,6 +930,7 @@ CASES = {
     "postgres_tls": case_postgres_tls,
     "schema": case_schema,
     "rebuild": case_rebuild,
+    "history_start": case_history_start,
     "lease_takeover": case_lease_takeover,
     "lease_race": case_lease_race,
     "slow_commit": case_slow_commit,

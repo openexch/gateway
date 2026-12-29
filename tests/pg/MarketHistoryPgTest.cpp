@@ -844,3 +844,72 @@ TEST(md_trades_prune)
         gwtest::sql(older_db, "SELECT to_regprocedure('market_trades_prune_v2(bigint,integer)')::text"));
     checkTrades(older_db, set);
 }
+
+// The cursor the writer calls durable is one a COMMIT put on the server's disk: with the defaults, with
+// synchronous_commit switched off for the database (the session raises it), and not with fsync off.
+TEST(md_commits_durable)
+{
+    const std::string url = gwtest::freshDatabase("md_durable");
+    gwtest::sql(url, "ALTER DATABASE md_durable SET synchronous_commit = off");
+    commitAll(url, journal(5, 40), 16, 0);
+    PgConn c;
+    MdState st;
+    std::string detail;
+    std::string error;
+    CHECK_MSG(connectHistory(c, options(url), error), error);
+    bool durable = false;
+    CHECK_MSG(StartVerdict::READY == startHistory(c, T, st, detail, &durable), detail);
+    CHECK(durable && 41 == st.lastSeq); // the cursor of another process, proven by the read
+    CommitBatch b;
+    b.fromSeq = 41;
+    b.toSeq = 45;
+    b.firstSeq = 1;
+    b.epoch = EPOCH;
+    CHECK_MSG(Commit::COMMITTED == commitBatch(c, T, b, 0, error, {}, &durable), error);
+    CHECK(durable);
+    const std::string admin = gwtest::env("GW_TEST_PG_ADMIN_URL");
+    const auto fsync = [&](const std::string &how, const std::string &want) {
+        gwtest::sql(admin, "ALTER SYSTEM " + how);
+        gwtest::sql(admin, "SELECT pg_reload_conf()");
+        for (int i = 0; i < 100 && want != gwtest::sql(url, "SHOW fsync"); ++i)
+        {
+            sleepMs(50);
+        }
+        sleepMs(200);
+    };
+    fsync("SET fsync = off", "off");
+    b.fromSeq = 45;
+    b.toSeq = 46;
+    CHECK_MSG(Commit::COMMITTED == commitBatch(c, T, b, 0, error, {}, &durable), error);
+    CHECK_MSG(!durable, "fsync off was reported as durable");
+    fsync("RESET fsync", "on");
+    c.close();
+
+    // the ledger keeps the last proven cursor and says that the newest commit is not
+    TradeLedger ledger(16);
+    CHECK(-1 == ledger.commitsDurable() && -1 == ledger.durableSeq());
+    ledger.durable(true, 45);
+    CHECK(1 == ledger.commitsDurable() && 45 == ledger.durableSeq());
+    ledger.durable(false, 46);
+    CHECK(0 == ledger.commitsDurable() && 45 == ledger.durableSeq());
+
+    // the writer itself, from its start on
+    sleepMs(200);
+    TradeLedger live(4096);
+    HistoryWriterSettings s;
+    s.pg = options(url);
+    ServedMarkets served({ 1, 2, 3 });
+    HistoryWriter w(s, live, served);
+    CHECK(0 == w.startCheck());
+    CHECK(1 == live.commitsDurable() && 46 == live.durableSeq() && 46 == live.committedSeq());
+    w.start();
+    PendingEntry e;
+    e.seq = 47;
+    CHECK(live.push(e));
+    for (int i = 0; i < 100 && 47 != live.durableSeq(); ++i)
+    {
+        sleepMs(20);
+    }
+    CHECK(47 == live.durableSeq() && 47 == live.committedSeq());
+    w.stop(3000);
+}

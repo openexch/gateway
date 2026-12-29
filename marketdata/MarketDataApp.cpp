@@ -428,7 +428,9 @@ public:
             ",\"belowRange\":" + n(v.belowRange) + ",\"refusals\":" + n(v.refusals) + ",\"reReads\":" + n(v.reReads) +
             ",\"rescans\":" + n(v.rescans) + ",\"pausedFull\":" + n(v.pausedFull) + "}" +
             ",\"history\":{\"connected\":" + (l.connected.load() ? "true" : "false") + ",\"writable\":" +
-            (l.writable.load() ? "true" : "false") + ",\"commits\":" + n(l.commits.load()) + ",\"failures\":" +
+            (l.writable.load() ? "true" : "false") + ",\"commitsDurable\":" +
+            (l.commitsDurable() < 0 ? "null" : 1 == l.commitsDurable() ? "true" : "false") + ",\"durableSeq\":" +
+            (l.durableSeq() < 0 ? std::string("null") : std::to_string(l.durableSeq())) + ",\"commits\":" + n(l.commits.load()) + ",\"failures\":" +
             n(l.failures.load()) + ",\"recoveries\":" + n(l.recoveries.load()) + ",\"lastError\":" + q(l.lastError()) +
             "}}";
     }
@@ -515,6 +517,17 @@ public:
             const TradeLedger &l = m_trades.ledger;
             line("gauge", "journal_seq", "md_state.last_journal_seq: every ME journal record up to it is stored.",
                 std::to_string(l.committedSeq()));
+            if (l.commitsDurable() >= 0)
+            {
+                line("gauge", "pg_commits_durable", "1 when the last transaction was on the database's disk once it "
+                    "answered (fsync, full_page_writes and synchronous_commit, read inside it).",
+                    1 == l.commitsDurable() ? "1" : "0");
+            }
+            if (l.durableSeq() >= 0)
+            {
+                line("gauge", "durable_journal_seq", "The highest ME journal record known to be on the database's disk, with "
+                    "every one before it (absent: not known).", std::to_string(l.durableSeq()));
+            }
             line("counter", "trades_committed_total", "Trades committed to the market history.",
                 std::to_string(l.tradesCommitted.load()));
             line("gauge", "pending_trades", "Journal records read and not yet committed.", std::to_string(l.pending()));

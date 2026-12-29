@@ -162,13 +162,13 @@ bool connectHistory(PgConn &conn, const HistoryOptions &o, std::string &error)
     return conn.connect(o.url, o.statementTimeoutMs, error,
         { "SET idle_in_transaction_session_timeout = " + std::to_string(std::max<std::int64_t>(o.statementTimeoutMs * 3,
               1000)),
-            "SET application_name = 'oe-marketdata'", "SET client_min_messages = warning" },
+            "SET application_name = 'oe-marketdata'", "SET client_min_messages = warning", pg::RAISE_SYNCHRONOUS_COMMIT },
         0,
         { { "user", o.user }, { "password", password }, { "keepalives", "1" }, { "keepalives_idle", "5" },
             { "keepalives_interval", "2" }, { "keepalives_count", "3" } });
 }
 
-bool readHistoryState(PgConn &conn, std::int64_t timeoutMs, MdState &state, std::string &error)
+bool readHistoryState(PgConn &conn, std::int64_t timeoutMs, MdState &state, std::string &error, bool *durable)
 {
     Result r;
     // no row: a reset truncated it; the row is written again (an empty history)
@@ -177,8 +177,11 @@ bool readHistoryState(PgConn &conn, std::int64_t timeoutMs, MdState &state, std:
     {
         return false;
     }
-    if (Exec::OK != conn.exec("SELECT me_epoch, last_journal_seq, first_journal_seq, schema_version FROM md_state",
-            {}, timeoutMs, r, error, false))
+    // read by an UPDATE that changes nothing: its COMMIT writes to the log, so a cursor another process left behind (or
+    // this one, with a COMMIT whose answer was lost) is on disk too once it answers. A SELECT alone would prove nothing
+    if (Exec::OK != conn.exec(std::string("UPDATE md_state SET last_journal_seq = last_journal_seq RETURNING me_epoch, "
+            "last_journal_seq, first_journal_seq, schema_version, ") + pg::COMMIT_IS_DURABLE, {}, timeoutMs, r, error,
+            false))
     {
         return false;
     }
@@ -192,10 +195,14 @@ bool readHistoryState(PgConn &conn, std::int64_t timeoutMs, MdState &state, std:
     state.lastSeq = std::stoll(PQgetvalue(raw, 0, 1));
     state.firstSeq = PQgetisnull(raw, 0, 2) ? std::nullopt
                                             : std::optional<std::int64_t>(std::stoll(PQgetvalue(raw, 0, 2)));
+    if (nullptr != durable)
+    {
+        *durable = 't' == PQgetvalue(raw, 0, 4)[0];
+    }
     return true;
 }
 
-StartVerdict startHistory(PgConn &conn, std::int64_t timeoutMs, MdState &state, std::string &detail)
+StartVerdict startHistory(PgConn &conn, std::int64_t timeoutMs, MdState &state, std::string &detail, bool *durable)
 {
     Result r;
     std::string error;
@@ -304,7 +311,7 @@ StartVerdict startHistory(PgConn &conn, std::int64_t timeoutMs, MdState &state, 
         return foreign ? StartVerdict::FOREIGN : StartVerdict::FAILED;
     }
     // 4. md_state
-    if (!readHistoryState(conn, timeoutMs, state, error))
+    if (!readHistoryState(conn, timeoutMs, state, error, durable))
     {
         return failed("md_state");
     }
@@ -382,9 +389,14 @@ bool firstConflict(PgConn &conn, std::int64_t timeoutMs, const std::vector<Trade
 }
 
 Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &b, std::int64_t arrivalUs,
-    std::string &error, const std::function<void()> &beforeCommit)
+    std::string &error, const std::function<void()> &beforeCommit, bool *durable)
 {
     Result r;
+    bool onDisk = false;
+    if (nullptr != durable)
+    {
+        *durable = false;
+    }
     auto abort = [&](Commit verdict) {
         rollback(conn, timeoutMs);
         return verdict;
@@ -398,9 +410,9 @@ Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &b, s
         }
         return abort(Commit::FAILED);
     };
-    const std::string cursorSql = "UPDATE md_state SET last_journal_seq = $1, me_epoch = COALESCE(me_epoch, $2), "
-        "first_journal_seq = COALESCE(first_journal_seq, $3) WHERE singleton AND last_journal_seq = $4 AND "
-        "(me_epoch IS NULL OR me_epoch = $2)";
+    const std::string cursorSql = std::string("UPDATE md_state SET last_journal_seq = $1, me_epoch = COALESCE(me_epoch, "
+        "$2), first_journal_seq = COALESCE(first_journal_seq, $3) WHERE singleton AND last_journal_seq = $4 AND "
+        "(me_epoch IS NULL OR me_epoch = $2) RETURNING ") + pg::COMMIT_IS_DURABLE;
     const std::vector<std::string> cursorParams = { n64(b.toSeq), n64(b.epoch), n64(b.firstSeq), n64(b.fromSeq) };
     Exec e = Exec::OK;
 #ifdef MD_NC_COMMIT_SPLIT
@@ -507,6 +519,7 @@ Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &b, s
             " or md_state.me_epoch is not " + n64(b.epoch) + ")";
         return abort(Commit::ANOTHER_WRITER);
     }
+    onDisk = 't' == PQgetvalue(r.get(), 0, 0)[0];
     if (beforeCommit)
     {
         beforeCommit();
@@ -522,6 +535,10 @@ Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &b, s
         }
         error = "COMMIT: " + error;
         return abort(Commit::FAILED);
+    }
+    if (nullptr != durable)
+    {
+        *durable = onDisk;
     }
     return Commit::COMMITTED;
 }

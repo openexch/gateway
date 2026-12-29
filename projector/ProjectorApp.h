@@ -6,10 +6,12 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "gateway/common/PgConn.h"
 #include "gateway/common/ProcessShell.h"
 
+#include "JournalHeads.h"
 #include "ProjectionStore.h"
 
 // oe-projector - the history projector: one process per copy, N copies on N hosts, one writer among them by a lease in
@@ -29,8 +31,17 @@
 //   oe-projector --rebuild  waits for the writer lease, then in one transaction resets the state row and truncates every
 //                           base table (ProjectionStore.h), releases the lease and exits 0; the service copies then
 //                           project again from the first record. 75 when stopped or when the commit failed (run it
-//                           again: it is idempotent), 78 on a configuration or schema problem.
-// Exit codes: ExitCodes.h; 64 for an unknown argument.
+//                           again: it is idempotent), 78 on a configuration or schema problem. A history that is not
+//                           empty is rebuilt only while the journals still hold all of it: 65 when they begin above what
+//                           the history has (nothing changed), 75 when a source did not answer.
+//   oe-projector --journal-heads
+//                           prints what the sources' journals still hold as one line of JSON (JournalHeads.h headsJson)
+//                           and exits 0; needs no database; 75 when a source did not answer or cannot be read.
+//   oe-projector --begin-at N --reason TEXT
+//                           starts an empty history at record N because the journals no longer hold the records before
+//                           it (ProjectionStore.h). N is the firstSeq --journal-heads prints, checked again here. Waits
+//                           for the writer lease; 0 done, 65 refused (nothing changed), 75 as above.
+// Exit codes: ExitCodes.h; 64 for an unknown or incomplete argument; 65 for a command the journals or the history refuse.
 
 namespace openexchange { namespace gateway {
 
@@ -81,9 +92,33 @@ struct ProjectorHooks
     std::function<std::unique_ptr<FencedWork>()> makeWork; // empty: the shipped batches (HistoryWork.h)
     std::function<void()> beforeFence;                     // runs inside each batch, between its writes and the fence
     std::function<void()> beforeCommit;                    // runs inside each batch, between the fence and the COMMIT
+    std::function<projector::JournalHeads(const ProjectorSettings &)> readHeads; // empty: readJournalHeads
 };
 
 inline constexpr int EXIT_USAGE = 64;
+inline constexpr int EXIT_REFUSED = 65;
+
+// The command line.
+struct ProjectorCommand
+{
+    enum class Kind : std::uint8_t
+    {
+        SERVE,
+        REBUILD,
+        JOURNAL_HEADS,
+        BEGIN
+    };
+    Kind kind = Kind::SERVE;
+    std::int64_t beginAt = 0;
+    std::string reason;
+};
+// False with `error` (exit 64).
+bool parseCommand(const std::vector<std::string> &args, ProjectorCommand &out, std::string &error);
+
+// Why a history in `state` may not be emptied and projected again from journals that begin at `beginning`; "" when it may.
+// `genesisId` is the journals'.
+std::string rebuildRefusal(const projector::ProjectionState &state, const projector::Beginning &beginning,
+    std::int64_t genesisId);
 
 int projectorMain(int argc, char **argv, const ProjectorHooks &hooks);
 

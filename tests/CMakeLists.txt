@@ -611,6 +611,7 @@ set(GW_PROJECTOR_PG_CONTROLS
     "PROJ_NC_NO_PRUNED_SKIP|HistoryWork.cpp|prune_then_project|conflict at journalSeq 1 [(]stored none stored[)]"
     "PROJ_NC_PRUNED_ANY_MISSING|HistoryWork.cpp|prune_then_project|a missing row of a kept order was not a conflict"
     "PROJ_NC_PRUNED_NO_TIME_BOUND|HistoryWork.cpp|prune_then_project|a lost recent order was taken for a deleted one"
+    "PROJ_NC_NO_START_SKIP|HistoryWork.cpp|history_start|a record below the history's start was a conflict"
     "PROJ_NC_WALLCLOCK_COLUMN|ProjectionStore.cpp|projection_byte_equal|projection dump differs: oe_orders .*without the column projected_at the dumps are equal"
     "GW_NC_VIEW_REMAINING_FROM_QUANTITY||read_contract_compat|projected history differs from the read contract"
     "GW_NC_VIEW_COLUMN_RENAMED||read_contract_compat|the gateway's absent"
@@ -637,7 +638,8 @@ endforeach()
 if(GW_PG_TESTS)
     foreach(case apply_story fk_order_first_records crash_points write_on_arrival overlap_compare dense_apply one_mapping_from_postgres
             read_contract_compat reference_equivalence beat_rule rebuild_reads reader_role_prepared projection_dense
-            projection_byte_equal prune_story schema_record prune_then_project prune_concurrent_writer)
+            projection_byte_equal prune_story schema_record prune_then_project prune_concurrent_writer commits_durable
+            history_start)
         add_test(NAME pg.projector.${case} COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/pg/pg_it.py"
             --binary "$<TARGET_FILE:gw_projector_pg_tests>" --image "${GW_PG_TEST_IMAGE}" ${case})
         set_tests_properties(pg.projector.${case} PROPERTIES TIMEOUT 300 LABELS "pg;projector" RUN_SERIAL TRUE)
@@ -815,7 +817,7 @@ foreach(entry IN LISTS GW_MD_PG_CONTROLS)
 endforeach()
 if(GW_PG_TESTS)
     foreach(case md_history_start md_history_exactly_once md_history_another_writer md_candles_batch_splits
-            md_writer_commits_on_arrival md_writer_outage md_live_start_and_candles_route md_trades_prune)
+            md_writer_commits_on_arrival md_writer_outage md_live_start_and_candles_route md_trades_prune md_commits_durable)
         add_test(NAME pg.marketdata.${case} COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/pg/pg_it.py"
             --binary "$<TARGET_FILE:gw_md_pg_tests>" --image "${GW_PG_TEST_IMAGE}" ${case})
         set_tests_properties(pg.marketdata.${case} PROPERTIES TIMEOUT 300 LABELS "pg;marketdata" RUN_SERIAL TRUE)
@@ -912,7 +914,7 @@ if(GW_TEST_BUILDS)
     # +201..205 and its node ports base+90..92. The defaults keep every block below this host's ephemeral range (Linux:
     # 32768 and up), where an outgoing connection or a socket of any process could hold a member's port; a block that
     # reaches it is named by a configure warning (both are settings: a host with other listeners moves them).
-    set(GW_IT_PORT_BASE "9200" CACHE STRING "first port of the T1 port blocks")
+    set(GW_IT_PORT_BASE "8600" CACHE STRING "first port of the T1 port blocks")
     set(GW_IT_PORT_SPAN "300" CACHE STRING "ports per T1 case (a three-member core needs 206)")
     foreach(_setting GW_IT_PORT_BASE GW_IT_PORT_SPAN)
         if(NOT "${${_setting}}" MATCHES "^[0-9]+$")
@@ -1060,6 +1062,9 @@ if(GW_TEST_BUILDS)
         target_compile_definitions(${target} PRIVATE ${define})
         target_link_libraries(${target} PRIVATE cluster_tools::runtime_embedded_driver oe_projector_app)
     endforeach()
+    # the commands with the journals given in the environment (no core cluster)
+    add_executable(oe-projector-tc-heads support/ProjectorHeadsMain.cpp)
+    target_link_libraries(oe-projector-tc-heads PRIVATE cluster_tools::runtime_embedded_driver oe_projector_app)
     add_executable(oe-projector-nc-ignore-driver-loss support/ProjectorNoDriverLossMain.cpp)
     target_link_libraries(oe-projector-nc-ignore-driver-loss PRIVATE cluster_tools::runtime_embedded_driver
         oe_projector_app)
@@ -1074,6 +1079,7 @@ if(GW_TEST_BUILDS)
             "postgres_tls|oe-projector|"
             "schema|oe-projector|"
             "rebuild|oe-projector|"
+            "history_start|oe-projector|"
             "driver_embedded|oe-projector|"
             "driver_external_killed|oe-projector|"
             "lease_takeover|oe-projector-tc-fence|"
@@ -1181,7 +1187,7 @@ if(GW_TEST_BUILDS)
         foreach(entry "follow|oe-projector||embedded" "follow|oe-projector||external" "successor|oe-projector||embedded"
                 "replays|oe-projector||embedded" "epoch|oe-projector||embedded" "mtu|oe-projector||embedded"
                 "replay_cap|oe-projector||embedded"
-                "long_overlap|oe-projector||embedded" "regenesis|oe-projector||embedded"
+                "long_overlap|oe-projector||embedded" "regenesis|oe-projector||embedded" "history_start|oe-projector||embedded"
                 "holes|oe-projector-tc-faults||embedded" "above_one|oe-projector-tc-faults||embedded"
                 "slow|oe-projector-tc-faults||embedded" "writer_reset|oe-projector-tc-faults||embedded"
                 "holes|oe-projector-tc-faults-nc-hole-marks-all|halted on a hole another source could fill|embedded"

@@ -276,6 +276,15 @@ void TradeLedger::committed(const CommitBatch &batch)
     tradesCommitted.fetch_add(batch.trades.size(), std::memory_order_relaxed);
 }
 
+void TradeLedger::durable(bool onDisk, std::int64_t seq)
+{
+    m_commitsDurable.store(onDisk ? 1 : 0, std::memory_order_release);
+    if (onDisk)
+    {
+        m_durableSeq.store(seq, std::memory_order_release);
+    }
+}
+
 bool TradeLedger::committable() const
 {
     return m_state && !m_entries.empty() && (m_state->epoch ? *m_state->epoch : m_bindEpoch) > 0 &&

@@ -25,8 +25,13 @@ constexpr const char *PROJECTION_SCHEMA_FILE = "sql/history_projection.sql";
 // pg_advisory_xact_lock key of the schema step: the eight bytes "oeprojsc" as a big-endian int64.
 constexpr const char *SCHEMA_LOCK_KEY = "8026945547655607139";
 
-// The state row's columns a takeover and a renewal read back.
-constexpr const char *STATE_RETURNING = " RETURNING epoch, applied_seq, applied_log_position, applied_order_id, halt_reason, halt_detail";
+// The state row's columns a takeover and a renewal read back, the mark of the history's start and whether this very
+// transaction is on disk once it committed.
+const std::string STATE_COLUMNS = std::string("epoch, applied_seq, applied_log_position, applied_order_id, halt_reason, "
+    "halt_detail, ") + pg::COMMIT_IS_DURABLE + ", (SELECT epoch FROM oe_projection_start), (SELECT first_seq FROM "
+    "oe_projection_start), (SELECT first_at_us FROM oe_projection_start), (SELECT reason FROM oe_projection_start), "
+    "(SELECT (extract(epoch FROM set_at) * 1000000)::bigint FROM oe_projection_start)";
+const std::string STATE_RETURNING = " RETURNING " + STATE_COLUMNS;
 
 void readState(const Result &r, ProjectionState &state)
 {
@@ -37,6 +42,13 @@ void readState(const Result &r, ProjectionState &state)
     state.appliedOrderId = std::stoll(PQgetvalue(raw, 0, 3));
     state.haltReason = PQgetisnull(raw, 0, 4) ? std::nullopt : std::optional<std::string>(PQgetvalue(raw, 0, 4));
     state.haltDetail = PQgetisnull(raw, 0, 5) ? std::nullopt : std::optional<std::string>(PQgetvalue(raw, 0, 5));
+    state.commitsDurable = 't' == PQgetvalue(raw, 0, 6)[0];
+    state.start.reset();
+    if (!PQgetisnull(raw, 0, 8))
+    {
+        state.start = HistoryStart{ std::stoll(PQgetvalue(raw, 0, 7)), std::stoll(PQgetvalue(raw, 0, 8)),
+            std::stoll(PQgetvalue(raw, 0, 9)), PQgetvalue(raw, 0, 10), std::stoll(PQgetvalue(raw, 0, 11)) };
+    }
 }
 
 std::int64_t rowsOf(const Result &r)
@@ -109,7 +121,7 @@ bool connectProjection(PgConn &conn, const PgOptions &o, std::string &error)
 {
     return conn.connect(o.url, o.statementTimeoutMs, error,
         { "SET idle_in_transaction_session_timeout = " + std::to_string(o.idleInTxTimeoutMs),
-            "SET application_name = 'oe-projector'", "SET client_min_messages = warning" },
+            "SET application_name = 'oe-projector'", "SET client_min_messages = warning", pg::RAISE_SYNCHRONOUS_COMMIT },
         0,
         { { "keepalives", "1" }, { "keepalives_idle", std::to_string(o.keepaliveIdleS) },
             { "keepalives_interval", std::to_string(o.keepaliveIntervalS) },
@@ -200,6 +212,22 @@ SchemaVerdict migrate(PgConn &conn, std::int64_t timeoutMs, std::int64_t schemaT
     }
     detail = "schema applied";
     return SchemaVerdict::APPLIED;
+}
+
+bool readProjection(PgConn &conn, std::int64_t timeoutMs, ProjectionState &state, std::string &error)
+{
+    Result r;
+    if (Exec::OK != conn.exec("SELECT " + STATE_COLUMNS + " FROM oe_projection_state", {}, timeoutMs, r, error, false))
+    {
+        return false;
+    }
+    if (1 != PQntuples(r.get()))
+    {
+        error = "oe_projection_state holds " + std::to_string(PQntuples(r.get())) + " rows";
+        return false;
+    }
+    readState(r, state);
+    return true;
 }
 
 WriterLease::Take WriterLease::takeover(PgConn &conn, std::int64_t timeoutMs, ProjectionState &state,
@@ -323,12 +351,17 @@ bool writeBeat(PgConn &conn, std::int64_t timeoutMs, const std::string &token, c
 
 Hold WriterLease::commitFenced(PgConn &conn, std::int64_t timeoutMs,
     const std::function<bool(PgConn &, std::string &)> &writes, const StateAdvance &advance, std::string &error,
-    const std::function<void()> &beforeFence, const std::function<void()> &beforeCommit, bool *beatWritten)
+    const std::function<void()> &beforeFence, const std::function<void()> &beforeCommit, bool *beatWritten, bool *durable)
 {
     if (nullptr != beatWritten)
     {
         *beatWritten = false;
     }
+    if (nullptr != durable)
+    {
+        *durable = false;
+    }
+    ProjectionState fenced;
     Result r;
     if (Exec::OK != conn.exec("BEGIN", {}, timeoutMs, r, error, false))
     {
@@ -372,7 +405,7 @@ Hold WriterLease::commitFenced(PgConn &conn, std::int64_t timeoutMs,
     column("applied_seq", advance.appliedSeq);
     column("applied_log_position", advance.appliedLogPosition);
     column("applied_order_id", advance.appliedOrderId);
-    const Hold h = fenceInTransaction(conn, timeoutMs, set, params, nullptr, error);
+    const Hold h = fenceInTransaction(conn, timeoutMs, set, params, &fenced, error);
     if (Hold::HELD != h)
     {
         rollback(conn, timeoutMs);
@@ -402,6 +435,80 @@ Hold WriterLease::commitFenced(PgConn &conn, std::int64_t timeoutMs,
     if (nullptr != beatWritten)
     {
         *beatWritten = beat;
+    }
+    if (nullptr != durable)
+    {
+        *durable = fenced.commitsDurable;
+    }
+    return Hold::HELD;
+}
+
+Hold WriterLease::begin(PgConn &conn, std::int64_t timeoutMs, const HistoryStart &start, bool &refused, std::string &error)
+{
+    refused = false;
+    error.clear();
+    Result r;
+    if (Exec::OK != conn.exec("BEGIN", {}, timeoutMs, r, error, false))
+    {
+        return Hold::FAILED;
+    }
+    // the fence first: from here on the row is locked, so what is read below cannot change before the COMMIT
+    ProjectionState now;
+    const Hold h = fenceInTransaction(conn, timeoutMs, "", {}, &now, error);
+    if (Hold::HELD != h)
+    {
+        rollback(conn, timeoutMs);
+        if (Hold::LOST == h)
+        {
+            m_held = false;
+        }
+        return h;
+    }
+    if (Exec::OK != conn.exec("SELECT EXISTS (SELECT 1 FROM oe_order_events) OR EXISTS (SELECT 1 FROM oe_orders) OR "
+            "EXISTS (SELECT 1 FROM oe_fills)", {}, timeoutMs, r, error, false))
+    {
+        rollback(conn, timeoutMs);
+        return Hold::FAILED;
+    }
+    if (now.start)
+    {
+        error = "the history has a start already, at journalSeq " + std::to_string(now.start->firstSeq);
+    }
+    else if (0 != now.appliedSeq || 't' == PQgetvalue(r.get(), 0, 0)[0])
+    {
+        error = "the history is not empty (applied up to journalSeq " + std::to_string(now.appliedSeq) + ")";
+    }
+    else if (now.epoch && *now.epoch != start.epoch)
+    {
+        error = "the history belongs to genesis " + std::to_string(*now.epoch) + ", the journals to " +
+            std::to_string(start.epoch);
+    }
+    else if (start.firstSeq <= 1 || start.reason.empty())
+    {
+        error = "a start is a record above 1 and has a reason";
+    }
+    if (!error.empty())
+    {
+        refused = true;
+        rollback(conn, timeoutMs);
+        return Hold::HELD;
+    }
+    if (Exec::OK != conn.exec("INSERT INTO oe_projection_start (epoch, first_seq, first_at_us, reason) VALUES ($1, $2, $3, "
+            "$4)", { std::to_string(start.epoch), std::to_string(start.firstSeq), std::to_string(start.firstAtUs),
+                start.reason }, timeoutMs, r, error, false) ||
+        Exec::OK != conn.exec("UPDATE oe_projection_state SET epoch = $1, applied_seq = $2, applied_log_position = 0, "
+            "applied_order_id = 0, head_seq = NULL, beat_at = NULL, halt_reason = NULL, halt_detail = NULL WHERE "
+            "writer_token = $3", { std::to_string(start.epoch), std::to_string(start.firstSeq - 1), m_token }, timeoutMs, r,
+            error, false))
+    {
+        rollback(conn, timeoutMs);
+        return Hold::FAILED;
+    }
+    if (Exec::OK != conn.exec("COMMIT", {}, timeoutMs, r, error, false))
+    {
+        error = "COMMIT: " + error;
+        conn.close();
+        return Hold::FAILED;
     }
     return Hold::HELD;
 }

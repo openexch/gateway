@@ -46,6 +46,17 @@
 // EPOCH_MISMATCH halt); PROJ_NC_WALLCLOCK_COLUMN applies the schema with a wall-clock column on oe_orders
 // (projected_at DEFAULT now()), pinned by the sha256 of that text (CMakeLists.txt), so two projections differ.
 //
+// Durability: every takeover, renewal and write transaction reads, in the transaction itself, whether its COMMIT is on the
+// server's disk when it answers (pg::COMMIT_IS_DURABLE). One that is proves the cursor it leaves behind, and every
+// commit before it (the write-ahead log is flushed in order), so the takeover proves the cursor it inherits.
+//
+// The start of a history (oe-projector --begin-at): when no source holds the first records any more, an operator starts
+// an empty history at the first record they still hold. begin() writes the mark (oe_projection_start: the sequence, the
+// record's time, the reason) and moves the cursor to the record before it, in one fenced transaction, only while the
+// history is empty and has no mark. Nothing changes the mark afterwards; only the truncate of a rebuild removes it,
+// together with every row. A record below the mark is a counted skip, as one of a deleted order is; a hole above it is a
+// GAP as ever.
+//
 // Rebuild (oe-projector --rebuild): with the lease held, one transaction resets the state row under the fence (epoch,
 // cursor, head, beat_at and the halt cleared) and runs a single TRUNCATE naming every base table; from that commit the
 // heartbeat view has no row, so the gateway answers 503 until the new projection beats. The truncate of oe_order_events
@@ -82,6 +93,16 @@ const char *projectionSchemaSha256() noexcept;
 // `timeoutMs` bounds the bookkeeping statements, `schemaTimeoutMs` the schema's statements.
 SchemaVerdict migrate(PgConn &conn, std::int64_t timeoutMs, std::int64_t schemaTimeoutMs, std::string &detail);
 
+// The mark of a history that does not begin with record 1 (oe_projection_start).
+struct HistoryStart
+{
+    std::int64_t epoch = 0;
+    std::int64_t firstSeq = 0;  // the first record the history holds; nothing below it was ever applied
+    std::int64_t firstAtUs = 0; // that record's own time
+    std::string reason;         // the operator's
+    std::int64_t setAtUs = 0;   // the database's clock
+};
+
 // The state row as a takeover or a renewal read it.
 struct ProjectionState
 {
@@ -91,7 +112,12 @@ struct ProjectionState
     std::int64_t appliedOrderId = 0;
     std::optional<std::string> haltReason;
     std::optional<std::string> haltDetail;
+    std::optional<HistoryStart> start; // nullopt: the history begins with record 1
+    bool commitsDurable = false;       // the transaction that read this row is on disk once it answered
 };
+
+// The state row without taking anything (the commands, before they wait for the lease). False with `error`.
+bool readProjection(PgConn &conn, std::int64_t timeoutMs, ProjectionState &state, std::string &error);
 
 // An answered head probe (see the beat above).
 struct BeatCandidate
@@ -138,14 +164,18 @@ public:
     Hold renew(PgConn &conn, std::int64_t timeoutMs, ProjectionState &state, std::string &error);
     // One write transaction: BEGIN, `writes`, the fence with `advance`, COMMIT. `beforeFence` and `beforeCommit` (test
     // builds only) run between the writes and the fence, and between the fence and the COMMIT.
-    // `beatWritten` (optional) is set true when the advance's beat moved beat_at in the committed transaction.
+    // `beatWritten` (optional) is set true when the advance's beat moved beat_at in the committed transaction,
+    // `durable` (optional) when the committed transaction is on disk.
     Hold commitFenced(PgConn &conn, std::int64_t timeoutMs,
         const std::function<bool(PgConn &, std::string &error)> &writes, const StateAdvance &advance,
         std::string &error, const std::function<void()> &beforeFence = {},
-        const std::function<void()> &beforeCommit = {}, bool *beatWritten = nullptr);
+        const std::function<void()> &beforeCommit = {}, bool *beatWritten = nullptr, bool *durable = nullptr);
     // The rebuild transaction (see above). The TRUNCATE waits at most `lockTimeoutMs` for open reads of the base tables
     // (SET LOCAL lock_timeout); past it nothing changes and the call is FAILED.
     Hold rebuild(PgConn &conn, std::int64_t timeoutMs, std::int64_t lockTimeoutMs, std::string &error);
+    // Starts an empty history at `start.firstSeq` (above 1; see above). `refused` says that the history is not empty, has
+    // a mark already or belongs to another genesis: nothing changed, `error` names it (the lease is still held).
+    Hold begin(PgConn &conn, std::int64_t timeoutMs, const HistoryStart &start, bool &refused, std::string &error);
     // A clean stop: the lease is given up at once. Best effort (a failure leaves the lease to expire).
     void release(PgConn &conn, std::int64_t timeoutMs);
 

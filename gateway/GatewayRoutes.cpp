@@ -27,7 +27,7 @@
 //                                          oldest first by eventSeq: 200 {orderId, items, nextCursor, asOf}; unknown
 //                                          and another user's order one 404 NOT_FOUND; above applied_order_id with no
 //                                          row the 503 of GET /orders/{orderId} (not projected yet)
-//          200 {items, nextCursor, asOf:{ageMs, stale, eventSeq}}; keyset pages (History.h), limit
+//          200 {items, nextCursor, asOf:{ageMs, stale, eventSeq, completeFrom}}; keyset pages (History.h), limit
 //          GATEWAY_HISTORY_LIMIT_DEFAULT, above GATEWAY_HISTORY_LIMIT_MAX 400; a cursor of another route, order or
 //          filter, or a malformed one, 400 VALIDATION
 //
@@ -1403,8 +1403,10 @@ HistoryExpect GatewayApi::historyExpect() const
 
 // asOf of a history answer: ageMs (the database's clock minus the projection's last beat), stale (ageMs above
 // GATEWAY_HISTORY_STALE_MS), eventSeq (the projection's applied_event_seq, read before the rows: every row of an event
-// at or below it is in the answer)
-std::string GatewayApi::asOfJson(std::int64_t ageMs, std::int64_t eventSeq) const
+// at or below it is in the answer), completeFrom (epoch microseconds: the history holds nothing that happened before;
+// null: it is complete from the first order)
+std::string GatewayApi::asOfJson(std::int64_t ageMs, std::int64_t eventSeq,
+    std::optional<std::int64_t> completeFromUs) const
 {
     std::string out = "{\"ageMs\":" + std::to_string(ageMs);
 #ifndef GW_NC_NO_STALE_LABEL
@@ -1415,6 +1417,7 @@ std::string GatewayApi::asOfJson(std::int64_t ageMs, std::int64_t eventSeq) cons
 #else
     (void)eventSeq;
 #endif
+    out += ",\"completeFrom\":" + (completeFromUs ? std::to_string(*completeFromUs) : std::string("null"));
     return out + "}";
 }
 
@@ -1575,7 +1578,7 @@ void GatewayApi::historyPage(const Ex &ex, history::Kind kind, std::int64_t orde
                 out += (0 == i ? "" : ",") + page.items[i];
             }
             out += "],\"nextCursor\":" + (page.nextCursor ? api::quote(*page.nextCursor) : std::string("null")) +
-                ",\"asOf\":" + asOfJson(page.ageMs, page.eventSeq) + "}";
+                ",\"asOf\":" + asOfJson(page.ageMs, page.eventSeq, page.completeFromUs) + "}";
             finish(ex, route, api::jsonBody(200, std::move(out)));
         });
     });
@@ -1720,7 +1723,7 @@ void GatewayApi::orderFromHistory(const Ex &ex, std::int64_t userId, std::int64_
 #endif
                 json.pop_back();
                 json += std::string('{' == json.back() ? "" : ",") + "\"asOf\":" +
-                    asOfJson(asOf.ageMs, asOf.eventSeq) + "}";
+                    asOfJson(asOf.ageMs, asOf.eventSeq, asOf.completeFromUs) + "}";
                 finish(ex, route, api::jsonBody(200, std::move(json)));
                 return;
             case HistoryStatus::NOT_FOUND:
