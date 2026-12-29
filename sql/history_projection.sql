@@ -42,6 +42,18 @@ CREATE TABLE oe_projection_state (
 );
 INSERT INTO oe_projection_state (singleton) VALUES (TRUE);
 
+-- The start of a history that does not begin with record 1: written once by oe-projector --begin-at, on an empty history,
+-- when no source holds the first records any more. No row: the history is complete from the first order. Nothing updates
+-- it; the truncate of a rebuild removes it with every row (the trigger below).
+CREATE TABLE oe_projection_start (
+    singleton             BOOLEAN     NOT NULL PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+    epoch                 BIGINT      NOT NULL CHECK (epoch <> 0),
+    first_seq             BIGINT      NOT NULL CHECK (first_seq > 1), -- the first record of the history
+    first_at_us           BIGINT      NOT NULL CHECK (first_at_us > 0), -- that record's own time
+    reason                TEXT        NOT NULL CHECK (reason <> ''),
+    set_at                TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
 -- One resume memo per source (an archive control endpoint as configured): where the last committed record of that
 -- source ended. A hint, never authority, never used on another source.
 CREATE TABLE oe_projection_source_memo (
@@ -146,7 +158,7 @@ CREATE TABLE oe_fills (
 );
 CREATE INDEX oe_fills_user_key ON oe_fills (user_id, executed_at_us DESC, trade_id DESC, order_id DESC);
 CREATE INDEX oe_fills_user_market_key ON oe_fills (user_id, market_id, executed_at_us DESC, trade_id DESC, order_id DESC);
-CREATE INDEX oe_fills_user_order_key ON oe_fills (user_id, order_id, executed_at_us DESC, trade_id DESC);
+-- (one order's fills are read through oe_fills_order_key below: an order has one owner)
 
 -- The read relations of sql/history_read_contract_v1.sql, as views.
 
@@ -171,9 +183,10 @@ CREATE VIEW gateway_order_trail_v1 AS
 -- No row until this projection's first beat: the gateway answers 503 HISTORY_UNAVAILABLE while there is none (also
 -- for the whole of a rebuild, which clears beat_at in the same transaction as the truncate).
 CREATE VIEW gateway_history_heartbeat_v1 AS
-    SELECT singleton, beat_at, applied_order_id, applied_seq AS applied_event_seq, epoch
-      FROM oe_projection_state
-     WHERE beat_at IS NOT NULL;
+    SELECT s.singleton, s.beat_at, s.applied_order_id, s.applied_seq AS applied_event_seq, s.epoch,
+           b.first_seq AS first_event_seq, b.first_at_us
+      FROM oe_projection_state s LEFT JOIN oe_projection_start b ON true
+     WHERE s.beat_at IS NOT NULL;
 
 -- The reader role: SELECT on the four read relations, nothing else. Roles belong to the server, not the database, so
 -- two projections on one server share it; a concurrent create by the other one is not an error.
@@ -226,6 +239,7 @@ GRANT SELECT ON gateway_order_history_v1, gateway_fills_v1, gateway_history_hear
 --     at or below the order's updated_at_us (the time of its last record), and a deleted order's updated_at_us is below
 --     the cutoff it was deleted with;
 --   - the order it names has no row.
+-- A record below the start of the history (oe_projection_start.first_seq) is a skip too: it was never applied.
 -- Any other missing row is a payload conflict, as before (a lost recent order among old deleted ones included). A
 -- trigger keeps up_to_seq: it runs as the owner after every statement that deletes event rows, whoever runs it, and
 -- resets the row when oe_order_events is truncated (a rebuild); it writes the row by upsert, so a deleted row comes
@@ -248,6 +262,7 @@ BEGIN
     IF TG_OP = 'TRUNCATE' THEN
         INSERT INTO oe_projection_pruned (singleton, up_to_seq, max_before_us, updated_at) VALUES (TRUE, 0, 0, NULL)
             ON CONFLICT (singleton) DO UPDATE SET up_to_seq = 0, max_before_us = 0, updated_at = NULL;
+        DELETE FROM oe_projection_start; -- the mark goes with the rows it speaks for
     ELSE
         INSERT INTO oe_projection_pruned (singleton, up_to_seq, updated_at)
             VALUES (TRUE, (SELECT coalesce(max(journal_seq), 0) FROM gone), clock_timestamp())

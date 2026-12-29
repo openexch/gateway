@@ -20,14 +20,16 @@
 //                             oldest first. Ordered by event_seq and by nothing else: a log position is not unique (the
 //                             FILL records of one trade batch share one)
 //   gateway_history_heartbeat_v1 (beat_at timestamptz, applied_order_id bigint, applied_event_seq bigint, epoch
-//                             bigint): beat_at is the instant as of which the projection holds every event of its
+//                             bigint, first_event_seq bigint, first_at_us bigint): beat_at is the instant as of which the projection holds every event of its
 //                             genesis (it beats only when it has applied the core's head as a cluster probe read it);
 //                             applied_order_id the highest order id it has applied, applied_event_seq its cursor (every
 //                             event up to it is applied, committed with the rows), epoch the core genesisId it
 //                             projects. ageMs = the database clock minus the newest beat_at, in whole milliseconds,
 //                             never below 0 (one clock, the database's: no skew between hosts). The projection writes
 //                             every order from its creation on, so an order id above applied_order_id without a row may
-//                             exist and not be projected yet: GET /orders/{orderId} answers 503 (LAGGING), never 404
+//                             exist and not be projected yet: GET /orders/{orderId} answers 503 (LAGGING), never 404.
+//                             first_event_seq and first_at_us are NULL when the history begins with the first event;
+//                             else nothing before that event is in the relations, and asOf.completeFrom says so
 //
 // Balance movements (GET /api/v2/balances/movements) are read from another database, the core money database, through
 // one relation of its own (the core projector's migration V002; sql/money_read_contract_v2.sql is the gateway's
@@ -42,7 +44,8 @@
 // reachable and answering (cause pg); a heartbeat row (cause heartbeat); its epoch equal to the genesisId of the
 // gateway's last CoreConfigReport (cause epoch; a gateway that never read a report cannot know, the same 503); its age
 // at most GATEWAY_HISTORY_MAX_AGE_MS when that is set (cause stale); the LAGGING rule of GET /orders/{orderId}; then
-// the rows, with asOf {ageMs, stale (ageMs above GATEWAY_HISTORY_STALE_MS), eventSeq (applied_event_seq)}.
+// the rows, with asOf {ageMs, stale (ageMs above GATEWAY_HISTORY_STALE_MS), eventSeq (applied_event_seq), completeFrom
+// (first_at_us)}.
 // Amounts are BIGINT integer units at the wire's scale 10^8, rendered as the REST decimal strings; enum columns hold
 // the core's names; times are BIGINT epoch microseconds (core cluster time), rendered as they are (the API's unit).
 //
@@ -213,6 +216,7 @@ struct HistoryAsOf
     std::int64_t eventSeq = 0;      // applied_event_seq: every event up to it is in the rows read after it
     std::int64_t appliedOrderId = 0;
     std::int64_t epoch = 0;
+    std::optional<std::int64_t> completeFromUs; // first_at_us; nullopt: complete from the first order
 };
 
 struct HistoryAnswer
@@ -227,6 +231,7 @@ struct HistoryPage
     std::optional<std::string> nextCursor;
     std::int64_t ageMs = 0;
     std::int64_t eventSeq = 0;      // the heartbeat's applied_event_seq, read before the rows
+    std::optional<std::int64_t> completeFromUs; // the heartbeat's first_at_us
 };
 
 // Every call is synchronous and runs on a history worker (WorkPool gw-pg-hist, the index is `worker`): never an I/O

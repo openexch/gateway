@@ -1304,6 +1304,103 @@ def case_writer_reset(args, cluster, pg, orders):
     pj.stop()
 
 
+def case_history_start(args, cluster, pg, orders):
+    """No member holds the first records any more (every member back from a snapshot, its earlier recording gone): the
+    projection does not begin by itself; --journal-heads reads where the journals begin, --begin-at starts there, and
+    a history that has the lost records is not emptied by --rebuild."""
+    check(orders.create(10) == 10, "10 orders acked")
+    url_old, url = pg.fresh("pj_start_old"), pg.fresh("pj_start")
+    pj = Projector(args, cluster, url_old, 41, "so").start()
+    ok, took, f = caught_up(pj, at_least=10)
+    head = f.get("headSeq")
+    check(ok, f"a history from record 1 to {head}", json.dumps(f))
+    pj.stop()
+
+    def run(p, *command):
+        r = subprocess.run([p.binary, *command], env=p.env, capture_output=True, text=True, timeout=120)
+        print(f"{' '.join(command)}: exit {r.returncode} {r.stdout.strip()} {r.stderr[-300:]}", flush=True)
+        return r
+    r = run(pj, "--journal-heads")
+    h = json.loads(r.stdout or "{}")
+    check(r.returncode == 0 and h.get("genesisId") == GENESIS and h.get("firstSeq") == 1 and len(h["heads"]) == 3 and
+          all(x["firstSeq"] == 1 for x in h["heads"]), "whole journals begin at record 1", r.stdout + r.stderr[-600:])
+    orders.quit()
+    leader = cluster.leader()
+    out = aeron_tool(args, "io.aeron.cluster.ClusterTool", os.path.join(args.work, f"core{leader}", "cluster"),
+                     "snapshot")
+    check("SNAPSHOT" in out, "a snapshot taken", out[-300:])
+    time.sleep(3)  # every member's copy of it
+    for i in range(3):
+        cluster.kill(i)
+    answered, waits = args.matching.count("HEAD "), args.matching.count("OPERATOR ")
+    for i in range(3):
+        for recording, _ in order_recordings(args, i):
+            aeron_tool(args, "io.aeron.archive.ArchiveTool", os.path.join(args.work, f"core{i}", "archive"),
+                       "mark-invalid", str(recording))
+    cluster.start()
+    check(wait_for(lambda: cluster.leader() is not None, 120, 0.5), "a leader from the snapshots")
+    # a core that stopped whole takes orders again after the matching side's answer and an operator's pass
+    check(wait_for(lambda: args.matching.count("HEAD ") > answered and args.matching.count("OPERATOR ") > waits, 60),
+          "the start check waits for an operator only")
+    check(args.matching.operator_passes(), "the operator passes it")
+    pj = Projector(args, cluster, url, 42, "sn")
+    first = head + 1
+    names = {}
+
+    def renamed():
+        names.update({i: [n for _, n in order_recordings(args, i)] for i in range(3)})
+        return all(n == [f"coj.v1.s{first}.g{GENESIS}"] for n in names.values())
+    check(wait_for(renamed, 60, 1), f"every journal begins at {first} ({names})")
+    r = run(pj, "--journal-heads")
+    h = json.loads(r.stdout or "{}")
+    check(r.returncode == 0 and h.get("firstSeq", 0) is None, "no record in them yet", r.stdout + r.stderr[-600:])
+    o2 = Orders(args)
+    o2.key = orders.key  # the core remembers the keys of the orders before the snapshot
+    try:
+        check(wait_for(lambda: (o2.status() or {}).get("registered"), 90, 0.5), "the order session registered")
+        check(o2.create(5) == 5, "5 more orders acked")
+        pj.start()
+        halted = wait_for(lambda: ((pj.health() or {}).get("projector", {}).get("halt") or {}).get("reason") == "GAP", 60)
+        check(halted and pg.sql("pj_start", "SELECT count(*) FROM oe_order_events") == "0",
+              "an empty database: GAP, nothing taken from the middle", json.dumps(pj.follow()))
+        pj.stop()
+        r = run(pj, "--journal-heads")
+        h = json.loads(r.stdout or "{}")
+        check(r.returncode == 0 and h.get("genesisId") == GENESIS and h.get("firstSeq") == first and
+              (h.get("firstTimeUs") or 0) > 0 and [x["firstSeq"] for x in h["heads"]] == [first] * 3,
+              f"the journals begin at {first}", r.stdout + r.stderr[-600:])
+        reason = "test: the members lost their first records"
+        r = run(pj, "--begin-at", str(first + 1), "--reason", reason)
+        check(r.returncode == 65, "a record that is not the first one is refused", r.stderr[-600:])
+        r = run(pj, "--begin-at", str(first), "--reason", reason)
+        check(r.returncode == 0, f"--begin-at {first} exits 0 ({r.returncode})", r.stderr[-600:])
+        pj.start()
+        ok, took, f = caught_up(pj, at_least=head + 5)
+        row = pg.sql("pj_start", "SELECT min(journal_seq) || ' ' || max(journal_seq) || ' ' || count(*) FROM oe_order_events")
+        lo, hi, n = (int(x) for x in row.split())
+        check(ok and lo == first and hi == f.get("appliedSeq") and n == hi - lo + 1,
+              f"every record from {first} on ({row})", json.dumps(f))
+        check(wait_for(pj.ready, 30), "ready")
+        p = (pj.health() or {}).get("projector", {})
+        check((p.get("historyStart") or {}).get("firstSeq") == first and p.get("pg", {}).get("commitsDurable") is True and
+              p.get("pg", {}).get("durableSeq") == hi, "/health says where it begins and what is on disk", json.dumps(p))
+        check(pg.sql("pj_start", "SELECT first_event_seq || ' ' || first_at_us FROM gateway_history_heartbeat_v1") ==
+              f"{first} {h['firstTimeUs']}", "the readers' view says it too")
+        pj.stop()
+        # the history that has what the journals lost
+        pj = Projector(args, cluster, url_old, 43, "so2")
+        r = run(pj, "--rebuild")
+        check(r.returncode == 65 and pg.sql("pj_start_old", "SELECT count(*) FROM oe_order_events") == str(head),
+              f"--rebuild of the whole history is refused ({r.returncode})", r.stderr[-600:])
+        pj.start()
+        ok, took, f = caught_up(pj, at_least=head + 5)
+        d, row = dense(pg, "pj_start_old")
+        check(ok and d, f"and it goes on, dense from 1 ({row})", json.dumps(f))
+        pj.stop()
+    finally:
+        o2.quit()
+
+
 def beat_row(pg, db):
     """(beat_at as text or None, applied_seq, the database clock less beat_at in ms or None, halt_reason)."""
     row = pg.sql(db, "SELECT coalesce(beat_at::text, '-') || '|' || applied_seq || '|' || coalesce((extract(epoch FROM "
@@ -1620,7 +1717,7 @@ CASES = {"follow": case_follow, "successor": case_successor, "replays": case_rep
          "mtu": case_mtu, "replay_cap": case_replay_cap, "archive_login": case_archive_login, "long_overlap": case_long_overlap,
          "regenesis": case_regenesis, "holes": case_holes, "above_one": case_above_one, "slow": case_slow,
          "writer_reset": case_writer_reset, "beat": case_beat, "beat_epoch": case_beat_epoch,
-         "halt_restart": case_halt_restart}
+         "halt_restart": case_halt_restart, "history_start": case_history_start}
 
 
 def main():

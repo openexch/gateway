@@ -42,6 +42,13 @@
 //                                orders' records are pruned skips, the rest compare equal, no conflict, no deleted order
 //                                written again, the cursor dense from the deletes on; a missing row of a kept order is
 //                                still a conflict; a rebuild's truncate resets up_to_seq
+//   commits_durable              what a takeover, a renewal and a batch say about their COMMIT: durable with the server's
+//                                defaults and when the database switches synchronous_commit off (the session raises it),
+//                                not durable when it is off inside the transaction, or fsync or full_page_writes is off
+//   history_start                the mark of a history that begins later: refused on a history with rows, of another
+//                                genesis or with a mark; then the cursor below it, a record below it is a counted skip,
+//                                the next one applies, one past a gap does not, the heartbeat view and the state row say
+//                                where it begins, the rebuild's truncate removes it
 //   projection_dense             the story applied in batches of 16: every journalSeq from 1 to applied_seq has its row
 //                                in oe_order_events (the check the fixture's dump makes)
 //   projection_byte_equal        the same story projected into two databases, a moment apart: the canonical dumps of
@@ -998,6 +1005,7 @@ TEST(read_contract_compat)
         std::string::npos != hbMine.find("applied_order_id:bigint") &&
         std::string::npos != hbMine.find("applied_event_seq:bigint") && std::string::npos != hbMine.find("epoch:bigint"),
         hbMine);
+    CHECK_MSG(hbMine == shapeOf(ref, "gateway_history_heartbeat_v1"), hbMine);
     // the expected JSON of the story, from its records (the stream's mapping)
     std::map<std::int64_t, const JournalRecord *> last;
     for (const auto &r : s)
@@ -2118,5 +2126,139 @@ TEST(prune_then_project)
     CHECK_MSG(Hold::HELD == rig.lease.rebuild(rig.conn, T, 1000, error), error);
     CHECK(one(url, "SELECT up_to_seq || ':' || max_before_us || ':' || (updated_at IS NULL) FROM oe_projection_pruned") ==
         "0:0:true");
+    rig.release();
+}
+
+TEST(commits_durable)
+{
+    const std::string url = gwtest::freshDatabase("pj_durable");
+    // the database switches it off for every session: the projector's raises it again, and only from off
+    gwtest::sql(url, "ALTER DATABASE pj_durable SET synchronous_commit = off");
+    Rig rig(url);
+    CHECK(rig.start());
+    pg::Result r;
+    std::string error;
+    CHECK(pg::Exec::OK == rig.conn.exec("SHOW synchronous_commit", {}, T, r, error) &&
+        std::string("on") == PQgetvalue(r.get(), 0, 0));
+    ProjectionState st;
+    CHECK_MSG(Hold::HELD == rig.lease.renew(rig.conn, T, st, error) && st.commitsDurable, error);
+    // `setting` runs inside the batch, as a pooler or a trigger would change it behind the session
+    const auto batch = [&](const std::string &setting) {
+        bool durable = false;
+        StateAdvance advance;
+        const Hold h = rig.lease.commitFenced(rig.conn, T, [&](PgConn &c, std::string &e) {
+            pg::Result x;
+            return setting.empty() || pg::Exec::OK == c.exec(setting, {}, T, x, e);
+        }, advance, error, {}, {}, nullptr, &durable);
+        CHECK_MSG(Hold::HELD == h, error);
+        return durable;
+    };
+    CHECK(batch(""));
+    CHECK(batch("SET LOCAL synchronous_commit = local")); // flushed here, not waited for on a standby
+    CHECK(!batch("SET LOCAL synchronous_commit = off"));
+    CHECK(batch(""));
+    // the server itself: neither can be proven from inside a transaction any more
+    for (const char *setting : { "fsync", "full_page_writes" })
+    {
+        const std::string admin = gwtest::env("GW_TEST_PG_ADMIN_URL");
+        const auto set = [&](const std::string &how, const std::string &want) {
+            gwtest::sql(admin, "ALTER SYSTEM " + how);
+            gwtest::sql(admin, "SELECT pg_reload_conf()");
+            for (int i = 0; i < 100 && want != one(url, std::string("SHOW ") + setting); ++i)
+            {
+                sleepMs(50);
+            }
+            sleepMs(200); // an open session takes the new value at its next statement
+        };
+        set(std::string("SET ") + setting + " = off", "off");
+        CHECK_MSG(!batch(""), std::string(setting) + " off was reported as durable");
+        CHECK(Hold::HELD == rig.lease.renew(rig.conn, T, st, error) && !st.commitsDurable);
+        set(std::string("RESET ") + setting, "on");
+        CHECK(batch(""));
+    }
+    rig.release();
+}
+
+TEST(history_start)
+{
+    const std::vector<JournalRecord> all = stream(60);
+    const auto startAt = [](std::int64_t seq) {
+        HistoryStart s;
+        s.epoch = EPOCH;
+        s.firstSeq = seq;
+        s.firstAtUs = 1'700'000'100'000 + seq;
+        s.reason = "the first records' disk was lost";
+        return s;
+    };
+    const auto begin = [&](Rig &rig, const HistoryStart &s) {
+        bool refused = false;
+        std::string error;
+        const Hold h = rig.lease.begin(rig.conn, T, s, refused, error);
+        return Hold::HELD != h ? "failed: " + error : refused ? error : std::string();
+    };
+    {
+        // a history with rows keeps its beginning
+        const std::string url = gwtest::freshDatabase("pj_start_rows");
+        Rig rig(url);
+        CHECK(rig.start());
+        rig.epoch(EPOCH);
+        CHECK(projectRecords(rig, { all[0], all[1] }));
+        CHECK_MSG(std::string::npos != begin(rig, startAt(41)).find("the history is not empty"), begin(rig, startAt(41)));
+        CHECK("0" == one(url, "SELECT count(*) FROM oe_projection_start"));
+        checkDense(url, 2, "after a refused start");
+        rig.release();
+    }
+    const std::string url = gwtest::freshDatabase("pj_start");
+    {
+        Rig rig(url);
+        CHECK(rig.start());
+        CHECK(!rig.state.start);
+        // the genesis learned, nothing applied, halted: what a projector that found no first record leaves behind
+        gwtest::sql(url, "UPDATE oe_projection_state SET epoch = 78, halt_reason = 'GAP', halt_detail = 'test'");
+        CHECK(std::string::npos != begin(rig, startAt(41)).find("belongs to genesis 78"));
+        gwtest::sql(url, "UPDATE oe_projection_state SET epoch = 77");
+        CHECK(!begin(rig, startAt(1)).empty());
+        const std::string why = begin(rig, startAt(41));
+        CHECK_MSG(why.empty(), why);
+        CHECK("77|40|0|true" == one(url, "SELECT epoch || '|' || applied_seq || '|' || applied_order_id || '|' || "
+            "(halt_reason IS NULL) FROM oe_projection_state"));
+        // once: never lower, never higher
+        CHECK(std::string::npos != begin(rig, startAt(31)).find("has a start already, at journalSeq 41"));
+        CHECK(!begin(rig, startAt(45)).empty());
+        rig.release();
+    }
+    Rig rig(url);
+    CHECK(rig.start());
+    CHECK(40 == rig.state.appliedSeq && rig.state.start && 41 == rig.state.start->firstSeq &&
+        1'700'000'100'041 == rig.state.start->firstAtUs && "the first records' disk was lost" == rig.state.start->reason &&
+        rig.state.start->setAtUs > 0);
+    CHECK(projectRecords(rig, std::vector<JournalRecord>(all.begin() + 40, all.begin() + 50)));
+    CHECK("41|50|10" == one(url, "SELECT min(journal_seq) || '|' || max(journal_seq) || '|' || count(*) FROM oe_order_events"));
+    // a source that comes back with older records: 31..50 read again. Below the start nothing was ever stored: skips
+    for (std::int64_t q = 31; q <= 50; ++q)
+    {
+        rig.push(Item::Kind::COMPARE, all[static_cast<std::size_t>(q - 1)]);
+    }
+    CHECK(Hold::HELD == rig.commit());
+    const Results again = rig.ex.collect();
+    CHECK_MSG(again.conflicts.empty(), "a record below the history's start was a conflict");
+    CHECK(10 == rig.stats.prunedSkips.load() && 10 == rig.stats.skips.load());
+    // above the start the rule is the old one: a missing row is a conflict, a record past a gap is refused
+    gwtest::sql(url, "DELETE FROM oe_orders WHERE order_id = 22; DELETE FROM oe_order_events WHERE order_id = 22");
+    rig.push(Item::Kind::COMPARE, all[42]);
+    CHECK(Hold::HELD == rig.commit());
+    CHECK(1 == rig.ex.collect().conflicts.size());
+    rig.push(Item::Kind::APPLY, all[51]);
+    CHECK(Hold::FAILED == rig.commit() && std::string::npos != rig.lastError.find("is not the next record"));
+    CHECK(50 == num(url, "SELECT applied_seq FROM oe_projection_state"));
+    // the readers see where it begins
+    gwtest::sql(url, "UPDATE oe_projection_state SET beat_at = clock_timestamp()");
+    CHECK("41|1700000100041" == one(url, "SELECT first_event_seq || '|' || first_at_us FROM gateway_history_heartbeat_v1"));
+    // the truncate of a rebuild takes the mark with the rows
+    std::string error;
+    CHECK_MSG(Hold::HELD == rig.lease.rebuild(rig.conn, T, 1000, error), error);
+    CHECK("0" == one(url, "SELECT count(*) FROM oe_projection_start"));
+    ProjectionState st;
+    CHECK(Hold::HELD == rig.lease.renew(rig.conn, T, st, error) && !st.start && 0 == st.appliedSeq);
     rig.release();
 }

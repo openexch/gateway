@@ -819,10 +819,18 @@ TEST(history_stale_label)
         const json::object asOf = body.at("asOf").as_object();
         CHECK(asOf.at("ageMs").as_int64() >= 600'000);
         CHECK_MSG(asOf.contains("eventSeq"), std::string(target) + " " + r.body);
+        CHECK_MSG(asOf.contains("completeFrom") && asOf.at("completeFrom").is_null(), std::string(target) + " " + r.body);
         if (!asOf.contains("stale") || !asOf.at("stale").is_bool() || !asOf.at("stale").as_bool())
         {
             CHECK_MSG(false, std::string("stale label missing: ") + target + " " + r.body);
         }
+    }
+    // a history that does not begin with the first event says from when it is complete, on every read
+    sql(url, "UPDATE gateway_history_heartbeat_v1 SET first_event_seq = 501, first_at_us = 1800000000000123");
+    for (const char *target : { "/api/v2/orders/history", "/api/v2/fills", "/api/v2/orders/2" })
+    {
+        const HttpResult r = rig.get(target, a);
+        CHECK_MSG(200 == r.status && std::string::npos != r.body.find("\"completeFrom\":1800000000000123}"), what(r));
     }
     // refusal is a setting: with GATEWAY_HISTORY_MAX_AGE_MS set, the same reads are 503 with the usual Retry-After
     rig.g.historyMaxAgeMs = 60'000;

@@ -83,6 +83,7 @@ private:
     PgConn m_conn;
     bool m_statePublished = false;
     MdState m_lastOpen;      // md_state as the last open() read it
+    bool m_lastOpenOnDisk = false;  // that read's transaction is on disk
     bool m_wasDown = false;  // a failure since the last commit (history_writable is false)
     std::thread m_thread;
     std::atomic<bool> m_stop{ false };

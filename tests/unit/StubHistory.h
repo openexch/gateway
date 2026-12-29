@@ -75,6 +75,7 @@ public:
         json = it->second;
         asOf.ageMs = canned.ageMs;
         asOf.eventSeq = canned.eventSeq;
+        asOf.completeFromUs = canned.completeFromUs;
         return answer;
     }
 

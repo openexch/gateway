@@ -56,7 +56,8 @@ bool HistoryWriter::open()
     }
     MdState state;
     std::string detail;
-    const StartVerdict v = startHistory(m_conn, m_settings.pg.statementTimeoutMs, state, detail);
+    bool onDisk = false;
+    const StartVerdict v = startHistory(m_conn, m_settings.pg.statementTimeoutMs, state, detail, &onDisk);
     switch (v)
     {
         case StartVerdict::LEGACY:
@@ -98,6 +99,11 @@ bool HistoryWriter::open()
         m_statePublished = true;
     }
     m_lastOpen = state;
+    m_lastOpenOnDisk = onDisk;
+    if (state.lastSeq == m_ledger.committedSeq()) // else: a lost COMMIT answer or another writer, resolved by the caller
+    {
+        m_ledger.durable(onDisk, state.lastSeq);
+    }
     return true;
 }
 
@@ -161,6 +167,7 @@ bool HistoryWriter::resolveUncertain(const CommitBatch &batch)
             if (m_lastOpen.lastSeq == batch.toSeq)
             {
                 m_ledger.committed(batch);
+                m_ledger.durable(m_lastOpenOnDisk, batch.toSeq);
                 return true;
             }
             if (m_lastOpen.lastSeq == batch.fromSeq)
@@ -231,11 +238,14 @@ void HistoryWriter::run()
 #endif
         std::string error;
         const std::int64_t arrival = arrivalClockUs ? arrivalClockUs() : 0; // microseconds, as the trades' times
-        const Commit c = commitBatch(m_conn, m_settings.pg.statementTimeoutMs, batch, arrival, error, pauseHook(batch));
+        bool onDisk = false;
+        const Commit c = commitBatch(m_conn, m_settings.pg.statementTimeoutMs, batch, arrival, error, pauseHook(batch),
+            &onDisk);
         switch (c)
         {
             case Commit::COMMITTED:
                 m_ledger.committed(batch);
+                m_ledger.durable(onDisk, batch.toSeq);
                 if (m_wasDown)
                 {
                     m_wasDown = false;

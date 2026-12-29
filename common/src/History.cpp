@@ -329,10 +329,10 @@ const std::string &heartbeatStatement()
     // NULL when there is no row: GREATEST ignores NULL, so the empty case is tested before it (else it reads as age 0).
     // applied_order_id and applied_event_seq: the lowest of the rows (one row in the reference DDL; with more, the
     // conservative one, so an order is never answered 404 before every reporter has applied it); two epochs among the
-    // rows match no genesis
+    // rows match no genesis; first_at_us: the latest start among them
     static const std::string sql = "SELECT CASE WHEN max(beat_at) IS NULL THEN NULL ELSE GREATEST(0, floor(extract("
         "epoch FROM (clock_timestamp() - max(beat_at))) * 1000))::bigint END, min(applied_order_id), "
-        "min(applied_event_seq), min(epoch), max(epoch) FROM gateway_history_heartbeat_v1";
+        "min(applied_event_seq), min(epoch), max(epoch), max(first_at_us) FROM gateway_history_heartbeat_v1";
     return sql;
 }
 

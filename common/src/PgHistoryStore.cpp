@@ -207,6 +207,8 @@ bool PgHistoryStore::heartbeat(PgConn &c, std::int64_t deadlineNs, const History
     out.eventSeq = std::atoll(PQgetvalue(r.get(), 0, 2));
     out.epoch = std::atoll(PQgetvalue(r.get(), 0, 3));
     const std::int64_t highest = std::atoll(PQgetvalue(r.get(), 0, 4));
+    out.completeFromUs = PQgetisnull(r.get(), 0, 5) ? std::nullopt
+                                                    : std::optional<std::int64_t>(std::atoll(PQgetvalue(r.get(), 0, 5)));
 #ifndef GW_NC_NO_EPOCH_CHECK
     // history of another genesis is never served: the expected genesis comes from the cluster (the gateway's last
     // CoreConfigReport), never from the data; a gateway that has read no report cannot know, the same answer
@@ -282,6 +284,7 @@ HistoryAnswer PgHistoryStore::pageOn(PgConn &c, const history::PageRequest &requ
 #endif
     out.ageMs = asOf.ageMs;
     out.eventSeq = asOf.eventSeq;
+    out.completeFromUs = asOf.completeFromUs;
     const int rows = PQntuples(r.get());
     const std::size_t limit = static_cast<std::size_t>(request.limit);
     history::Key last;

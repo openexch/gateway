@@ -217,6 +217,7 @@ target_compile_definitions(oe_stream_app PRIVATE GW_NO_ORDER_ENTRY)
 # client) and reads each member node's /health with the stream's HTTP poller (stream/EnginePoller.cpp).
 set(GW_PROJECTOR_SOURCES projector/ProjectorApp.cpp projector/ProjectorSettings.cpp projector/ProjectionStore.cpp
     projector/JournalRecord.cpp projector/FollowRules.cpp projector/HistoryWork.cpp projector/FollowDuty.cpp
+    projector/JournalHeads.cpp
     stream/EnginePoller.cpp stream/EngineStatus.cpp)
 add_library(oe_projector_app STATIC ${GW_PROJECTOR_SOURCES})
 target_include_directories(oe_projector_app PUBLIC projector PRIVATE stream)

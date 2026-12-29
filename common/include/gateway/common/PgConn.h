@@ -88,6 +88,15 @@ std::string urlOption(const std::string &url, const char *keyword);
 // reads on its own. HOME is not one of them (~/.pgpass and ~/.postgresql; systemd sets it for every unit).
 std::vector<std::string> libpqVariables();
 
+// A COMMIT that answered is on the server's disk only with these three settings. A writer that names its cursor as durable
+// raises synchronous_commit when it is off (never lowers it: remote_apply and the like stay), and reads the settings
+// inside the transaction it commits, because a role, a database or a pooler can change them behind the session.
+// Not covered: a failover to a standby that had not received the commit yet.
+inline constexpr const char *RAISE_SYNCHRONOUS_COMMIT = "SELECT set_config('synchronous_commit', 'on', false) WHERE "
+    "current_setting('synchronous_commit') = 'off'";
+inline constexpr const char *COMMIT_IS_DURABLE = "(current_setting('fsync') = 'on' AND current_setting('full_page_writes') "
+    "= 'on' AND current_setting('synchronous_commit') <> 'off')";
+
 }
 
 class PgConn

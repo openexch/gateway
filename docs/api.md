@@ -579,7 +579,7 @@ Errors: 4.1, 4.2, 400 `invalid field` for `marketId`.
 `orderId` is a positive decimal integer (else 400 `invalid orderId`). An open order of the caller answers from the core
 (200 `Order`, with `displayQuantity`, `expiresAt`, `budget`). Any other id is looked up in history:
 
-- the caller's row in history: 200 `Order` (history shape) with `asOf` (`{ageMs, stale, eventSeq}`, as on the pages of 4.6); an open order from the core has no `asOf`;
+- the caller's row in history: 200 `Order` (history shape) with `asOf` (`{ageMs, stale, eventSeq, completeFrom}`, as on the pages of 4.6); an open order from the core has no `asOf`;
 - no row, and the id is above the highest order id the projection has applied: 503 `HISTORY_UNAVAILABLE` with
   `Retry-After` `GATEWAY_HISTORY_LAG_RETRY_AFTER_MS` (1000): the order may exist and not be projected yet;
 - otherwise 404 `NOT_FOUND` `not found`. An unknown order, another user's order and an order removed by history
@@ -691,7 +691,7 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMDA3IiwiZXhwIjoxNzYzMzgwM
            "maker":true,"executedAt":1763373601200311},
           {"tradeId":"500230","orderId":"1042","marketId":"1","side":"BUY","price":"65000.5","quantity":"0.006",
            "maker":true,"executedAt":1763373601195870}],
- "nextCursor":"ZjF8...","asOf":{"ageMs":120,"stale":false,"eventSeq":88230}}
+ "nextCursor":"ZjF8...","asOf":{"ageMs":120,"stale":false,"eventSeq":88230,"completeFrom":null}}
 ```
 
 - `limit`: default `GATEWAY_HISTORY_LIMIT_DEFAULT` (100); above `GATEWAY_HISTORY_LIMIT_MAX` (1000) is 400, never
@@ -701,7 +701,7 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMDA3IiwiZXhwIjoxNzYzMzgwM
   A cursor of the other route, of other filters, or one that does not decode is 400 `invalid cursor`. There is no
   offset and no total. A row whose key does not change is served exactly once in a walk; an order updated during a walk
   moves to the top, so that walk does not serve it again, and a walk started over from the top does.
-- `asOf.ageMs`: history is complete as of this long ago (database clock). `asOf.stale`: `ageMs` above `GATEWAY_HISTORY_STALE_MS` (5000). `asOf.eventSeq`: every event up to it is in the answer.
+- `asOf.ageMs`: history is complete as of this long ago (database clock). `asOf.stale`: `ageMs` above `GATEWAY_HISTORY_STALE_MS` (5000). `asOf.eventSeq`: every event up to it is in the answer. `asOf.completeFrom`: `null` when the history is complete from the first order; else epoch microseconds, and nothing that happened before it is in any answer.
 - Each history read takes one principal token.
 - Each read has one deadline, `GATEWAY_PG_STATEMENT_TIMEOUT_MS` (2000), counted from when it is queued.
 - Retention: history is kept forever unless the operator configures a retention window. With one, history older than

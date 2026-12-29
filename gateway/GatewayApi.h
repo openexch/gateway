@@ -251,7 +251,7 @@ private:
     ApiResponse historyUnavailable(HistoryCause cause, const char *query);
     ApiResponse movementsUnavailable(HistoryCause cause);
     HistoryExpect historyExpect() const;
-    std::string asOfJson(std::int64_t ageMs, std::int64_t eventSeq) const;
+    std::string asOfJson(std::int64_t ageMs, std::int64_t eventSeq, std::optional<std::int64_t> completeFromUs) const;
     void countHistory(const char *query, const char *result);
 
     // ---- GatewayApi.cpp
