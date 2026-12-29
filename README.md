@@ -428,7 +428,7 @@ New settings with defaults: `STREAM_REQUEST_TIMEOUT_MS` 5000, `STREAM_WS_MAX_MES
 
 PRs and pushes to main run three test jobs: `make test` (also `make fast`) checks packaging, schema IDs, dependency locks and C++ latency histograms; `sanitizers` builds and runs the unit tests under ASan and UBSan; `t1-build` builds the programs and runs two short T1 cases, `it.rest.embedded` and `it.fills_gap.external`. The full build with its integration tests and all T1 cases run daily, manually and on PRs labelled `full-ci` before the next push. A release or an Edge package needs a green daily or manual run of its commit. A red daily run opens an issue, and the next green one closes it. Locally, `make full BUILD_DIR=build` builds and runs the tests enabled in that CMake configuration.
 
-Run T1 with `ctest -L t1` after configuring `-DGW_IT_CORE_JAR` and `-DGW_IT_PROBE_JAR`. In full CI (jobs
+Run T1 with `ctest -L t1` after configuring `-DGW_IT_CORE_JAR`, `-DGW_IT_PROBE_JAR` and `-DGW_IT_AERON_ALL_JAR`. In full CI (jobs
 `t1-build` and `t1`): the core jar is built at the commit of `tests/it/t1-inputs.lock` (a core main commit whose
 `money-schema.xml` is the `money_schema_blob` of `dependencies.lock`; CI checks both) and checked by sha256, CoreProbe
 is compiled from its pinned source, and the cases are split over runners by `tests/it/t1_shards.py`. The money schema

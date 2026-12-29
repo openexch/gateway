@@ -70,9 +70,9 @@ jobs:
   full-build:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-24.04
-    # The build, the unit and integration tests and the negative-control builds together take about 45 minutes on a
-    # warm cache; the bound leaves room for them and for a cold cache.
-    timeout-minutes: 75
+    # The build, the unit and integration tests and the negative-control builds together took 57 and 71 minutes in two
+    # runs of 28 December 2026; the bound leaves room for a slow runner and for a cold cache.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
 
@@ -476,13 +476,23 @@ jobs:
           PRUNE_CACHE: 1
         run: JOBS="$(nproc)" scripts/build-deps.sh "${RUNNER_TEMP}/deps-cache" "${RUNNER_TEMP}/deps-prefix"
 
+      # the archive fixture of the trade path cases runs on the aeron-all jar the pinned cluster-tools tree names
+      - name: Fetch the aeron-all jar
+        run: |
+          set -euo pipefail
+          lock() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "${CT_SOURCE_DIR}/dependencies.lock" "$1"; }
+          jar=build/t1-inputs/aeron-all.jar
+          curl -sSfL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 20 -o "$jar" "$(lock aeron_all_url)"
+          echo "$(lock aeron_all_sha256)  $jar" | sha256sum --check --strict
+
       - name: Configure with the T1 jars
         # GW_IT_REQUIRE_T1 stops the configure if a jar is missing or the PostgreSQL cases are off
         run: >-
           cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/ct-prefix" -DGW_TEST_BUILDS=ON
           -DGW_CLUSTER_TOOLS_SOURCE_DIR="${CT_SOURCE_DIR}" -DGW_DEPS_PREFIX="${RUNNER_TEMP}/deps-prefix" -DGW_PG_TESTS=ON
           -DGW_IT_CORE_JAR="${GITHUB_WORKSPACE}/build/t1-inputs/core-cluster.jar"
-          -DGW_IT_PROBE_JAR="${GITHUB_WORKSPACE}/build/t1-inputs/CoreProbe.jar" -DGW_IT_REQUIRE_T1=ON
+          -DGW_IT_PROBE_JAR="${GITHUB_WORKSPACE}/build/t1-inputs/CoreProbe.jar"
+          -DGW_IT_AERON_ALL_JAR="${GITHUB_WORKSPACE}/build/t1-inputs/aeron-all.jar" -DGW_IT_REQUIRE_T1=ON
 
       - name: Build the T1 programs
         # a quick run builds the shipped programs and the helpers its two cases start, not the negative-control builds
