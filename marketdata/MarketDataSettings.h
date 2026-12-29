@@ -8,6 +8,7 @@
 #include "cluster_tools/archive/ArchiveSettings.h"
 #include "cluster_tools/client/ClientSettings.h"
 #include "cluster_tools/client/Credentials.h"
+#include "cluster_tools/client/MarketDataStream.h"
 #include "cluster_tools/runtime/DirProbe.h"
 
 #include "gateway/common/Describe.h"
@@ -40,12 +41,12 @@
 //                            public listener
 //   MD_PG_URL, MD_PG_USER, MD_PG_PASSWORD_FILE   the market history database (the trade path)
 //   MD_CORS_ORIGINS          a list of http(s) origins, or exactly `none`
-//   MD_EXPECTED_MARKETS      the market ids this service serves, each 1..64, no repeats; readiness and the tape are
-//                            judged against it
+//   MD_EXPECTED_MARKETS      the market ids this service serves at least, each 1..64, no repeats: readiness waits for
+//                            every one of them. Another id 1..64 is served from the first thing the ME sends of it
 // With defaults:
 //   MD_DRIVER_TIMEOUT_MS 10000 (3000..60000), MD_EGRESS_STALE_MS 10000, MD_BOOK_STALE_MS 15000,
 //   MD_HISTORY_STALE_MS 5000, MD_SEND_STALL_MS 5000, MD_SOURCE_PROBE_MS 10000, MD_TRADE_FLUSH_MS 20,
-//   MD_TICKERS_INTERVAL_MS 1000, MD_PENDING_TRADES 65536, MD_COMMIT_BATCH 512, MD_COMMIT_INTERVAL_MS 50,
+//   MD_TICKERS_INTERVAL_MS 1000, MD_PENDING_TRADES 65536, MD_COMMIT_BATCH 512,
 //   MD_RECENT_TRADES 50 (at most MARKET_TAPE_KEEP_PER_MARKET, 1000), MD_CANDLE_HISTORY 200, MD_CANDLES_LIMIT_MAX 500,
 //   MD_WS_MAX_CONNECTIONS 4096, MD_MAX_PENDING_HEADERS 256 (sockets of every source together that have not delivered
 //   their request head; below MD_WS_MAX_CONNECTIONS), MD_SOURCE_MAX_CONNECTIONS 64 (connections of one client source,
@@ -104,7 +105,6 @@ struct MarketDataSettings
     std::int64_t tickersIntervalMs = 1000;
     std::int64_t pendingTrades = 65'536;
     std::int64_t commitBatch = 512;
-    std::int64_t commitIntervalMs = 50;
     std::int64_t recentTrades = 50;
     std::int64_t candleHistory = 200;
     std::int64_t candlesLimitMax = 500;

@@ -152,12 +152,12 @@ TEST(projector_settings_accepted_with_defaults)
     CHECK(8192 == s.archive.journalMtu);
     CHECK(9 == s.clusterCredentials.keyId);
     CHECK(s.warnings.empty());
-    CHECK(10'000 == s.leaseMs && 1000 == s.leasePollMs && 256 == s.batchEvents && 50 == s.batchMs);
+    CHECK(10'000 == s.leaseMs && 1000 == s.leasePollMs && 256 == s.batchEvents);
     CHECK(4096 == s.queueEvents && 1000 == s.headProbeMs && 3000 == s.headFreshMs && 5000 == s.readyLagMs);
     CHECK(4096 == s.beatCandidates);
     CHECK(3000 == s.pgStatementTimeoutMs && 1000 == s.pgRetryMs && 10'000 == s.pgIdleInTxTimeoutMs);
     CHECK(5 == s.pgKeepaliveIdleS && 2 == s.pgKeepaliveIntervalS && 3 == s.pgKeepaliveCount);
-    CHECK(5000 == s.archiveTimeoutMs && 1000 == s.relistMs && 5000 == s.sourceBehindMs);
+    CHECK(5000 == s.archiveTimeoutMs && 5000 == s.sourceBehindMs);
     CHECK(1000 == s.sourceBackoffMs && 30'000 == s.sourceBackoffMaxMs && 5000 == s.gapRetryMs);
     CHECK(3000 == s.nodeFreshMs && 3000 == s.nodeFirstRoundMs && 64 == s.sessionMaxInflight);
     CHECK(100 == s.queryRateCount && 1000 == s.queryRatePeriodMs && 200 == s.queryBurst);
@@ -234,7 +234,7 @@ TEST(projector_settings_refusals)
     env["HISTORY_PROJECTOR_LEASE_SECONDS"] = "10";                      // misspelt
     env["HISTORY_PROJECTOR_PG_URL"] = "mysql://x";
     env["HISTORY_PROJECTOR_DRIVER_DIR"] = "/run/oe";                    // refused with external
-    env["HISTORY_PROJECTOR_BATCH_MS"] = "0";
+    env["HISTORY_PROJECTOR_BATCH_EVENTS"] = "0";
     const auto parsed = parseProjectorSettings(MapEnvironment(env), probe());
     CHECK(has(parsed.errors, "HISTORY_PROJECTOR_LOCAL_HOST 127.0.0.1 is loopback"));
     CHECK(has(parsed.errors, "HISTORY_PROJECTOR_JOURNAL_MTU must be a multiple of 32 in [272, 65504]"));
@@ -245,7 +245,7 @@ TEST(projector_settings_refusals)
     CHECK(has(parsed.errors, "HISTORY_PROJECTOR_LEASE_SECONDS is not a setting of this process"));
     CHECK(has(parsed.errors, "HISTORY_PROJECTOR_PG_URL must be a postgresql://"));
     CHECK(has(parsed.errors, "HISTORY_PROJECTOR_DRIVER_DIR is set but HISTORY_PROJECTOR_DRIVER_MODE=external"));
-    CHECK(has(parsed.errors, "HISTORY_PROJECTOR_BATCH_MS must be a positive integer"));
+    CHECK(has(parsed.errors, "HISTORY_PROJECTOR_BATCH_EVENTS must be a positive integer"));
     CHECK(10 == parsed.errors.size());
 
     auto missing = projectorEnv();

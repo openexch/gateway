@@ -21,6 +21,7 @@
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
 
+#include "AcceptedSocket.h"
 #include "MemoryStore.h"
 #include "StreamRig.h"
 #include "WsServer.h"
@@ -401,6 +402,358 @@ TEST(ws_established_demo_closes_after_revocation)
     CHECK_MSG(1008 == client.closeCode, "the established demo connection survived token revocation");
     server.stop(2000);
     pool.stop(2000);
+}
+
+// A signed-in demo connection over a store the case controls: intervals of the rechecks and the stale bound as given.
+class DemoConnEdge
+{
+public:
+    DemoConnEdge(std::int64_t recheckMs, std::int64_t staleMs) :
+        pool("t-st-pg", 1, 1), auth(authSettings(recheckMs, staleMs), AuthMaterial{}, &store, &pool), ring(64)
+    {
+        store.users[603] = openexchange::gateway::StoredUser{ 603, "stream-user", "pbkdf2$x",
+            std::string(openexchange::gateway::crypto::view(openexchange::gateway::crypto::sha256(token))) };
+        pool.start();
+        st::WsServerSettings s;
+        s.host = "127.0.0.1";
+        s.port = 0;
+        s.authTimeoutMs = 2000;
+        s.demoRevalidateMs = recheckMs;
+        s.tokenStaleMs = staleMs;
+        s.pingMs = 60'000;
+        s.idleMs = 20'000;
+        server = std::make_unique<st::WsServer>(s, auth, ring);
+        std::string error;
+        if (!server->bind(error))
+        {
+            throw std::runtime_error(error);
+        }
+        server->start();
+    }
+    ~DemoConnEdge()
+    {
+        release();
+        server->stop(2000);
+        pool.stop(2000);
+    }
+    static AuthenticatorSettings authSettings(std::int64_t recheckMs, std::int64_t staleMs)
+    {
+        AuthenticatorSettings a;
+        a.modes = auth_mode::DEMO;
+        a.tokenCacheTtlMs = recheckMs;
+        a.tokenStaleMs = staleMs;
+        return a;
+    }
+    bool connect(WsClient &c) { return c.connect(server->boundPort(), { { "Authorization", "Bearer " + token } }); }
+    void revoke()
+    {
+        std::lock_guard<std::mutex> lock(store.mutex);
+        store.users[603].tokenHash.reset();
+    }
+    // the one worker held and the queue full: every check is refused BUSY
+    void hold()
+    {
+        held = true;
+        const auto wait = [this](int) {
+            while (held)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        };
+        for (int taken = 0; taken < 2;)
+        {
+            taken += pool.trySubmit(wait) ? 1 : 0;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    void release() { held = false; }
+    std::uint64_t unanswered() const { return server->counters().authRechecksUnanswered.load(); }
+
+    const std::string token = newDemoToken();
+    MemoryStore store;
+    WorkPool pool;
+    Authenticator auth;
+    st::CommandRing ring;
+    std::unique_ptr<st::WsServer> server;
+    std::atomic<bool> held{ false };
+};
+
+std::int64_t steadyMs()
+{
+    return Edge::nowNs() / 1'000'000;
+}
+
+// One frame to the client (the error answer of an unknown op): the time it took, or -1 when the connection is gone.
+std::int64_t frameMs(WsClient &c)
+{
+    const std::int64_t from = steadyMs();
+    c.send(R"({"op":"nothing"})");
+    return c.next().has_value() ? steadyMs() - from : -1;
+}
+
+// Frames for `ms`: the slowest, or -1 once the connection is gone.
+std::int64_t slowestFrameMs(WsClient &c, std::int64_t ms)
+{
+    std::int64_t slowest = 0;
+    for (const std::int64_t end = steadyMs() + ms; steadyMs() < end;)
+    {
+        const std::int64_t took = frameMs(c);
+        if (took < 0)
+        {
+            return -1;
+        }
+        slowest = std::max(slowest, took);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return slowest;
+}
+
+// The time until the server closes the connection.
+std::int64_t closedAfterMs(WsClient &c)
+{
+    const std::int64_t from = steadyMs();
+    while (c.next().has_value())
+    {
+    }
+    return steadyMs() - from;
+}
+
+// A store queue that is full, or a store that is away, says nothing about the token: the connection stays, frames go
+// on, and the first answer after it counts again (a revocation then closes).
+TEST(ws_demo_recheck_without_an_answer_keeps_the_connection)
+{
+    for (const bool busy : { true, false })
+    {
+        DemoConnEdge edge(100, 30'000);
+        WsClient c;
+        CHECK(edge.connect(c));
+        busy ? edge.hold() : edge.store.down.store(true);
+        const std::int64_t slowest = slowestFrameMs(c, 1000);
+        CHECK_MSG(slowest >= 0, std::string(busy ? "a busy" : "an unavailable") + " token check closed a healthy connection");
+        CHECK_MSG(slowest < 500, "frames waited " + std::to_string(slowest) + " ms for a token check");
+        const std::uint64_t asked = edge.unanswered();
+        // asked again every 10 to 30 ms, not in a loop
+        CHECK_MSG(asked >= 3 && asked <= 110, "unanswered checks in 1 s: " + std::to_string(asked));
+        edge.store.down = false;
+        edge.release();
+        CHECK_MSG(slowestFrameMs(c, 300) >= 0, "the connection did not survive the store's return");
+        edge.revoke();
+        closedAfterMs(c);
+        CHECK_MSG(1008 == c.closeCode, "a revocation after the store's return: close code " + std::to_string(c.closeCode));
+    }
+}
+
+// Frames do not wait for a check in progress (the store takes 700 ms for each answer here).
+TEST(ws_demo_frames_go_on_during_a_slow_recheck)
+{
+    DemoConnEdge edge(100, 30'000);
+    WsClient c;
+    CHECK(edge.connect(c));
+    edge.store.tokenDelayMs = 700;
+    const std::int64_t slowest = slowestFrameMs(c, 1500);
+    CHECK_MSG(slowest >= 0 && slowest < 350, "frames waited " + std::to_string(slowest) + " ms for a slow token check");
+    edge.store.tokenDelayMs = 0;
+}
+
+// Without an answer the connection closes once the last confirmation is older than the stale bound, not before.
+TEST(ws_demo_stale_bound_closes_the_connection)
+{
+    for (const bool busy : { true, false })
+    {
+        DemoConnEdge edge(200, 1500);
+        WsClient c;
+        CHECK(edge.connect(c));
+        busy ? edge.hold() : edge.store.down.store(true);
+        const std::int64_t after = closedAfterMs(c);
+        CHECK_MSG(1013 == c.closeCode, "a token unconfirmed past the stale bound is still served (close code " +
+            std::to_string(c.closeCode) + ")");
+        // the last confirmation is at most one interval before the outage began
+        CHECK_MSG(after >= 1200 && after <= 1900, "closed " + std::to_string(after) + " ms after the last answer");
+    }
+}
+
+// The bound counts from the store's confirmation, not from the connection: one opened on a cached answer while the
+// store is away does not start a new one.
+TEST(ws_demo_stale_bound_counts_from_the_confirmation)
+{
+    DemoConnEdge edge(200, 1500);
+    {
+        WsClient first; // the store confirms the token
+        CHECK(edge.connect(first));
+    }
+    edge.store.down = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(900));
+    WsClient c;
+    CHECK(edge.connect(c));
+    const std::int64_t after = closedAfterMs(c);
+    CHECK_MSG(1013 == c.closeCode && after < 1100, "a cached confirmation bought a new stale bound: closed after " +
+        std::to_string(after) + " ms, code " + std::to_string(c.closeCode));
+}
+
+// The bound counts from the question: an answer read before a revocation and 700 ms on its way does not add its delay.
+TEST(ws_demo_slow_answer_does_not_extend_the_bound)
+{
+    DemoConnEdge edge(200, 1500);
+    WsClient c;
+    CHECK(edge.connect(c));
+    edge.store.tokenDelayMs = 700;
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    const int calls = edge.store.calls;
+    while (edge.store.calls == calls)
+    {
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5)); // this check has read the row
+    edge.revoke();
+    edge.store.down = true;
+    const std::int64_t after = closedAfterMs(c);
+    CHECK_MSG(1013 == c.closeCode && after <= 1850, "a slow answer extended the stale bound of 1500 ms: closed " +
+        std::to_string(after) + " ms after the revocation, code " + std::to_string(c.closeCode));
+}
+
+// Many tokens, each with several connections, over one store worker and a short queue.
+class DemoCrowd
+{
+public:
+    DemoCrowd(int tokens, int each, std::int64_t recheckMs) :
+        pool("t-st-pg", 1, 8), auth(DemoConnEdge::authSettings(recheckMs, 30'000), AuthMaterial{}, &store, &pool), ring(4096)
+    {
+        pool.start();
+        st::WsServerSettings s;
+        s.host = "127.0.0.1";
+        s.port = 0;
+        s.demoRevalidateMs = recheckMs;
+        s.tokenStaleMs = 30'000;
+        s.demoChecksInFlight = 2;
+        s.pingMs = 60'000;
+        s.idleMs = 60'000;
+        s.tokenLookupRate = openexchange::gateway::Rate{ 10'000, 1000, "10000/s" };
+        s.tokenLookupBurst = 10'000;
+        s.userMaxConnections = 1000;
+        s.sourceMaxConnections = 1000;
+        s.sourceMaxPendingConnections = 500;
+        server = std::make_unique<st::WsServer>(s, auth, ring);
+        std::string error;
+        if (!server->bind(error))
+        {
+            throw std::runtime_error(error);
+        }
+        server->start();
+        for (int t = 0; t < tokens; ++t)
+        {
+            const std::string token = signUp();
+            for (int i = 0; i < each; ++i)
+            {
+                clients.push_back(std::make_unique<WsClient>());
+                CHECK(open(*clients.back(), token));
+            }
+        }
+    }
+    ~DemoCrowd()
+    {
+        server->stop(2000);
+        pool.stop(2000);
+    }
+    std::string signUp()
+    {
+        const std::string token = newDemoToken();
+        std::lock_guard<std::mutex> lock(store.mutex);
+        const std::int64_t id = 1000 + static_cast<std::int64_t>(store.users.size());
+        store.users[id] = openexchange::gateway::StoredUser{ id, "u" + std::to_string(id), "pbkdf2$x",
+            std::string(openexchange::gateway::crypto::view(openexchange::gateway::crypto::sha256(token))) };
+        return token;
+    }
+    bool open(WsClient &c, const std::string &token)
+    {
+        return c.connect(server->boundPort(), { { "Authorization", "Bearer " + token } });
+    }
+
+    MemoryStore store;
+    WorkPool pool;
+    Authenticator auth;
+    st::CommandRing ring;
+    std::unique_ptr<st::WsServer> server;
+    std::vector<std::unique_ptr<WsClient>> clients;
+};
+
+// One check per token, whatever the number of its connections, and its answer serves all of them.
+TEST(ws_demo_one_check_per_token)
+{
+    DemoCrowd crowd(2, 20, 300);
+    const int before = crowd.store.calls;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    const int asked = crowd.store.calls - before;
+    // two tokens, asked every 210 to 270 ms
+    CHECK_MSG(asked >= 4 && asked <= 18, "store lookups in 1.5 s for 2 tokens on 40 connections: " + std::to_string(asked));
+    {
+        std::lock_guard<std::mutex> lock(crowd.store.mutex);
+        crowd.store.users.erase(1000);
+    }
+    const std::int64_t from = steadyMs();
+    for (int i = 0; i < 20; ++i)
+    {
+        closedAfterMs(*crowd.clients[static_cast<std::size_t>(i)]);
+        CHECK(1008 == crowd.clients[static_cast<std::size_t>(i)]->closeCode);
+    }
+    CHECK_MSG(steadyMs() - from <= 1000, "the revoked token's connections closed after " +
+        std::to_string(steadyMs() - from) + " ms");
+    CHECK_MSG(frameMs(*crowd.clients[20]) >= 0, "the other token's connection was closed too");
+}
+
+// More checks due than the store answers (40 tokens every 100 ms over one worker at 8 ms): they wait in the stream, not
+// in the store's queue, so a new sign-in is taken, and every token is still asked in turn.
+TEST(ws_demo_rechecks_leave_room_for_sign_ins)
+{
+    DemoCrowd crowd(40, 1, 100);
+    crowd.store.tokenDelayMs = 8;
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    int refused = 0;
+    for (int i = 0; i < 40; ++i)
+    {
+        WsClient c;
+        refused += crowd.open(c, crowd.signUp()) ? 0 : 1;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK_MSG(0 == refused, "new sign-ins crowded out by token rechecks: " + std::to_string(refused) + " of 40 refused");
+    CHECK_MSG(0 == crowd.pool.refused() && 0 == crowd.server->counters().authRechecksUnanswered.load(),
+        "checks refused by the store's queue: " + std::to_string(crowd.pool.refused()));
+    {
+        std::lock_guard<std::mutex> lock(crowd.store.mutex);
+        for (int i = 0; i < 40; ++i)
+        {
+            crowd.store.users.erase(1000 + i);
+        }
+    }
+    const std::int64_t from = steadyMs();
+    for (const auto &c : crowd.clients)
+    {
+        closedAfterMs(*c);
+        CHECK(1008 == c->closeCode);
+    }
+    CHECK_MSG(steadyMs() - from <= 3000, "a token was not asked in its turn: " + std::to_string(steadyMs() - from) + " ms");
+}
+
+// While the store answers, a revoked token's connections are all closed within one recheck interval.
+TEST(ws_demo_revocation_closes_within_the_interval)
+{
+    DemoConnEdge edge(2000, 30'000);
+    std::vector<std::unique_ptr<WsClient>> clients;
+    for (int i = 0; i < 6; ++i)
+    {
+        clients.push_back(std::make_unique<WsClient>());
+        CHECK(edge.connect(*clients.back()));
+        timeval tv{ 5, 0 };
+        setsockopt(clients.back()->ws.next_layer().native_handle(), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    }
+    edge.revoke();
+    const std::int64_t from = steadyMs();
+    for (const auto &c : clients)
+    {
+        closedAfterMs(*c);
+        const std::int64_t after = steadyMs() - from;
+        CHECK_MSG(1008 == c->closeCode && after <= 2000, "a revoked token's connection closed after " +
+            std::to_string(after) + " ms, code " + std::to_string(c->closeCode));
+    }
 }
 
 }
@@ -812,7 +1165,12 @@ TEST(ws_frames_sent_counted)
     c.send(R"({"op":"subscribe","channels":["orders"]})");
     CHECK(c.until("snapshot").has_value());
     const std::uint64_t received = c.frames.size();
-    const std::uint64_t sent = edge.server->counters().framesSent.load() - before;
+    // the client can read a frame before the server's write completes and counts it
+    std::uint64_t sent = 0;
+    for (int i = 0; i < 1000 && (sent = edge.server->counters().framesSent.load() - before) < received; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     CHECK_MSG(received >= 5 && sent >= received,
         "frames sent not counted: " + std::to_string(sent) + " counted, " + std::to_string(received) + " received");
 }
@@ -1157,4 +1515,15 @@ TEST(ws_server_close_frees_the_slot)
     CHECK(1008 == bad.closeCode);
     CHECK_MSG(quickly([&] { return 1 == held(); }), "a server close held its connection (1008): " +
         std::to_string(held()) + " held");
+}
+
+// The listener's accepted socket sends a small frame at once, also while the client has not acknowledged the one before.
+TEST(ws_accepted_socket_no_delay)
+{
+    Edge edge;
+    WsClient c;
+    CHECK(c.connect(edge.port()));
+    const std::optional<bool> noDelay = gwtest::acceptedNoDelay(c.ws.next_layer().native_handle());
+    CHECK_MSG(noDelay.has_value(), "the accepted socket was not found");
+    CHECK_MSG(noDelay.value_or(false), "an accepted stream socket waits for the client's ACK");
 }

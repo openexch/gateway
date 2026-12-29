@@ -258,6 +258,25 @@ TEST(record_refuses_unnamed_enums)
     }
 }
 
+// The reason an operator's cancel puts on the CANCELLED event: the row keeps its name, and the API shows it.
+TEST(record_of_an_operators_cancel)
+{
+    JournalRecord r = base(1, 10);
+    r.event.eventKind = money::EventKind::CANCELLED;
+    r.event.status = money::OrderStatus::CANCELLED;
+    r.event.reason = money::CoreRejectReason::CANCELLED_BY_ADMIN;
+    JournalRecord d;
+    std::string why;
+    const Payload p = encodeRecord(r);
+    CHECK_MSG(decodeRecord(p.data(), p.size(), d, why), why);
+    std::string fromRow;
+    history::Key key;
+    std::string problem;
+    CHECK_MSG(history::orderJson(orderRow(d), fromRow, key, problem), problem);
+    CHECK_MSG(fromRow == rest::orderJson(d.event) &&
+            fromRow.find(R"("status":"CANCELLED","reason":"CANCELLED_BY_ADMIN")") != std::string::npos, fromRow);
+}
+
 TEST(one_mapping_order_and_fill_json)
 {
     for (const JournalRecord &r : story())

@@ -21,7 +21,7 @@
 //                       version seen; nothing of such a frame is read)
 //   config_loaded       a config report is loaded
 //   gate_open           the global admission gate is OPEN, or closed for less than START_CHECK_QUIET_MS by nothing but
-//                       the core's check of itself after a leader change
+//                       the core's check of itself after a restart or a leader change
 //   keepalive_fresh     a successful keepalive offer no older than GATEWAY_READY_STALE_MS
 //   timeout_streak      fewer than GATEWAY_READY_TIMEOUT_STREAK request deadlines missed in a row
 //   public_listener     the public listener accepts connections
@@ -45,14 +45,16 @@
 // oe-marketdata /ready, all of:
 //   driver_connected    as above
 //   me_session          an ME leader session is open and an ME frame of it arrived within MD_EGRESS_STALE_MS: a
-//                       ClusterHeartbeat, or any order-schema frame of the session's term (the ME sends a heartbeat only
-//                       after a second with no egress to any session, so under traffic the book frames are the
-//                       liveness and the heartbeats stop)
-//   match_version       the ME's last frame carried the order schema version this build reads (false names the
-//                       version seen)
-//   book_fresh          every market of MD_EXPECTED_MARKETS (never "the markets seen so far") has a snapshot of this ME
-//                       session, an OK ladder, and either a book frame younger than MD_BOOK_STALE_MS or no level on
-//                       either side with a fresh ME frame (an emptied book does not turn stale by being quiet)
+//                       ClusterHeartbeat, or any order-schema frame of the session's term. The market data stream
+//                       is no proof of the session
+//   match_version       the ME's last frame, on the session and on the market data stream, carried the order schema
+//                       version this build reads (false names the version seen)
+//   book_fresh          every market of MD_EXPECTED_MARKETS (never only "the markets seen so far"), and every other
+//                       market from its first snapshot on (a market added while the ME runs does not take the service
+//                       out before it has a book), has a full book of this ME session younger than MD_BOOK_STALE_MS and
+//                       an unbroken ladder. The ME repeats every book, an empty one too, so a silent one is a fault.
+//                       After a market data frame that could not be read and names no market, each of them needs a
+//                       full book again: the frame may have been its last change
 //   journal_attached    a journal source is attached (the follower is FOLLOWING)
 //   journal_fresh       its stall verdicts are clean within two MD_SOURCE_PROBE_MS and no record read waits on the
 //                       market history longer than MD_HISTORY_STALE_MS
@@ -124,17 +126,18 @@ struct MarketDataReadyBounds
 // The state of one market's book as readiness and the stale flag of the book frames see it (one rule for both).
 enum class MdBookState : std::uint8_t
 {
-    NOT_EXPECTED,
+    NOT_SERVED,
     FRESH,
     NO_SNAPSHOT, // no snapshot in this ME session
-    BROKEN,      // the ladder is not OK (a chain break, or emptied by an unversioned snapshot)
-    STALE        // OK, but no book frame within MD_BOOK_STALE_MS while it has levels (or no fresh ME frame while empty)
+    BROKEN,      // the ladder is not OK (a chain break)
+    STALE        // OK, but no full book of this market within MD_BOOK_STALE_MS. The ME repeats each one, an empty one too
 };
 const char *nameOf(MdBookState state) noexcept;
 // The ME session's liveness: its last frame (Status::mdLastMeFrameNs) is younger than MD_EGRESS_STALE_MS.
 bool mdEgressFresh(std::int64_t lastMeFrameNs, std::int64_t nowNs, const MarketDataReadyBounds &bounds) noexcept;
-MdBookState mdBookState(const MdMarketStatus &market, std::int64_t lastMeFrameNs, std::int64_t nowNs,
-    const MarketDataReadyBounds &bounds) noexcept;
+// Whether book_fresh is judged on this market: an expected one always, an added one from its first snapshot on.
+bool mdBookRequired(const MdMarketStatus &market) noexcept;
+MdBookState mdBookState(const MdMarketStatus &market, std::int64_t nowNs, const MarketDataReadyBounds &bounds) noexcept;
 
 struct Condition
 {

@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -27,6 +28,7 @@
 #include "Check.h"
 
 #include "CandleRoute.h"
+#include "AcceptedSocket.h"
 #include "MdWsServer.h"
 
 using namespace openexchange::gateway;
@@ -407,7 +409,6 @@ TEST(md_ws_source_quota_follows_the_forwarded_client)
         std::atomic<bool> answer{ false };
         std::atomic<int> reads{ 0 };
         CandleRouteSettings rs;
-        rs.expectedMarkets = { 1 };
         CandleRoute route(rs, [&](const CandleQuery &, std::vector<CandleRow> &, std::string &) {
             reads++;
             while (!answer.load())
@@ -475,6 +476,9 @@ TEST(md_ws_source_quota_ignores_forwarding_from_an_untrusted_peer)
         Client first;
         Client second;
         CHECK(first.connect(front.port(), 0, { { "X-Forwarded-For", "198.51.100.1" } }));
+        // The client has its 101 before the server has seen that write complete, and until then the upgrade is pending
+        // (a cap of 1 here). An open connection the duty thread knows is no longer pending.
+        CHECK(front.waitFor([&] { return 1 == front.open().size(); }, 3000));
         CHECK(second.connect(front.port(), 0, { { "X-Forwarded-For", "198.51.100.2" } }));
         Client third;
         CHECK_MSG(!third.connect(front.port(), 0, { { "X-Forwarded-For", "198.51.100.3" } }) && 429 == third.status,
@@ -783,4 +787,32 @@ TEST(md_ws_client_frames_exact)
         const MdCommand c = parseClientFrame(3, r.frame);
         CHECK_MSG(K::BAD == c.kind && std::string::npos != c.text.find(r.needle), std::string(r.frame) + " -> " + c.text);
     }
+}
+
+// The listener's accepted socket sends a small frame at once, also while the client has not acknowledged the one
+// before. The printed gap is the time between the arrivals of two frames offered together (a wait for the client's
+// delayed ACK is about 40 ms on Linux).
+TEST(md_ws_accepted_socket_no_delay)
+{
+    Front front(settings());
+    Client c;
+    CHECK(c.connect(front.port()));
+    const std::optional<bool> noDelay = gwtest::acceptedNoDelay(c.ws.next_layer().native_handle());
+    CHECK_MSG(noDelay.has_value(), "the accepted socket was not found");
+    CHECK(front.waitFor([&] { return 1 == front.open().size(); }, 2000));
+    const std::uint64_t id = front.open().at(0);
+    std::vector<double> gaps;
+    for (int i = 0; i < 60; ++i)
+    {
+        CHECK(front.offer(id, textFrame("{\"first\":1}")) && front.offer(id, textFrame("{\"second\":2}")));
+        CHECK(c.next().has_value());
+        const std::int64_t first = monoNs();
+        CHECK(c.next().has_value());
+        gaps.push_back(static_cast<double>(monoNs() - first) / 1e6);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    std::sort(gaps.begin(), gaps.end());
+    std::printf("two frames in a row: gap median %.3f ms, p90 %.3f ms, max %.3f ms (%zu pairs)\n", gaps[gaps.size() / 2],
+        gaps[gaps.size() * 9 / 10], gaps.back(), gaps.size());
+    CHECK_MSG(noDelay.value_or(false), "an accepted market data socket waits for the client's ACK");
 }

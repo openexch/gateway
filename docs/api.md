@@ -71,13 +71,14 @@ Every error answer has this body:
 |---|---|
 | `error` | Human text. Stable per case (listed in section 4), but match on `code`, not on this text. |
 | `code` | The machine code (table below). |
-| `reason` | The core's own reject reason name when the core decided, else `null`. A reason this gateway has no name for reads `REASON_<number>`; treat an unknown reason as you treat its HTTP status. |
+| `reason` | The core's reject reason when the core decided, else `null`. `OTHER`: a reason this gateway does not know. |
 | `detail` | More text or `null`: which field, which setting, what to do next. |
 | `retryAfterMs` | Only on 503 `START_CHECK`: the milliseconds to wait before the request is sent again. `Retry-After` counts whole seconds and cannot say less than 1. |
 | `keyFinal` | `true` only on a core reject of a request that carried an `Idempotency-Key`, when the core stored that decision under the key: a retry with the same key gets the same answer until the idempotence window ends, so a new attempt needs a new key. `false` everywhere else: a retry with the same key is evaluated again. |
 
 Every 429 and every 503 from `oe-gateway` carries `Retry-After` in whole seconds (rounded up, at least 1), except the 503
-`CORE_BEHIND` and `MATCH_BEHIND`: nobody can say when those end. A 401 carries `WWW-Authenticate: Bearer`. A 405 carries `Allow`.
+`CORE_BEHIND`, `MATCH_BEHIND` and `EXCHANGE_PAUSED`, `EXCHANGE_FULL` for open orders or users, and the 503 with reason `OTHER`: nobody can say when those end; and
+`EXCHANGE_CLOSED`, which does not end. A 401 carries `WWW-Authenticate: Bearer`. A 405 carries `Allow`.
 
 ### 1.2 Codes
 
@@ -87,17 +88,21 @@ Every 429 and every 503 from `oe-gateway` carries `Retry-After` in whole seconds
 | 400 | `MISSING_IDEMPOTENCY_KEY` | A route that needs `Idempotency-Key` did not get one. |
 | 401 | `UNAUTHORIZED` | Missing, unknown, expired or malformed credential; credential of a mode that is off; two credentials. |
 | 403 | `FORBIDDEN` | The core refused this gateway's session class (`UNAUTHORIZED_CLASS`), or its credential may not act for the user (`NOT_OWNER` to a request that names no order); both are deployment errors, or a CORS preflight from an unlisted origin. |
+| 403 | `ACCOUNT_LOCKED` | The exchange blocked this account's new orders (a create or an amend) or its withdrawals. Nothing was recorded; the same request with the same `Idempotency-Key` works once the block is lifted. Cancels and deposits are always taken, and open orders stay. |
 | 404 | `NOT_FOUND` | No such route; an order that is unknown or not yours (one answer for both, reason `UNKNOWN_ORDER`); core `UNKNOWN_MARKET`. |
 | 404 | `FEATURE_DISABLED` | Register and login without `demo` auth; logout of a non-demo credential; deposit and withdraw with the treasury lane off. |
 | 405 | `METHOD_NOT_ALLOWED` | The path exists with other methods. |
 | 409 | `CONFLICT` | Username taken; core `REQUEST_ID_PAYLOAD_MISMATCH`, `DUPLICATE_CLIENT_ORDER_ID`, `NOT_OPEN`, `AMEND_PENDING`, `EXPIRED`; money `REQUEST_ID_MISMATCH`. |
 | 413 | `VALIDATION` | Request body above `GATEWAY_MAX_BODY_BYTES` (65536). The connection is closed. |
 | 422 | `REJECTED` | A business rule of the core refused the request (section 4.4), or a faucet amount above its cap. |
-| 429 | `RATE_LIMITED` | A gateway budget is spent, or the core answered `RATE_LIMIT` or `TOO_MANY_PENDING_REQUESTS`. |
+| 429 | `RATE_LIMITED` | A gateway budget is spent, or the core answered `RATE_LIMIT`. |
 | 431 | `VALIDATION` | Header block above `GATEWAY_MAX_HEADER_BYTES` (8192). The connection is closed. |
 | 500 | `INTERNAL` | A gateway defect or a core answer that cannot reach a gateway. Generic text; the cause is in the gateway log. |
-| 503 | `ADMISSION_CLOSED` | The core's admission gate is closed (`GATE_CLOSED`) or a circuit breaker tripped (`CIRCUIT_BREAKER`). |
-| 503 | `START_CHECK` | The exchange checks itself after a leader change and did not take the create, amend or withdrawal. Nothing was recorded: send the same request again after `Retry-After`, with the same `Idempotency-Key` and the same `clientOrderId`; it is not a duplicate. The check normally ends within milliseconds: the body names the wait in `retryAfterMs`. |
+| 503 | `ADMISSION_CLOSED` | The core's admission gate is closed (`GATE_CLOSED`) or a circuit breaker tripped (`CIRCUIT_BREAKER`). Also any request the exchange refused for a reason this gateway does not know (reason `OTHER`). |
+| 503 | `EXCHANGE_PAUSED` | The exchange is paused as a whole: it takes no order, no amend, no cancel, no deposit and no withdrawal. Nothing was recorded and open orders stay as they are. Send the same request again, with the same `Idempotency-Key`, when it is open. Reads and streams go on. No `Retry-After`. |
+| 503 | `EXCHANGE_CLOSED` | This exchange has closed for good and takes none of those requests ever again. Nothing was recorded. Do not send the request here again. No `Retry-After`. |
+| 503 | `EXCHANGE_FULL` | The exchange has no room for the request (section 3). Nothing was recorded, and the same request can be sent again with the same `Idempotency-Key`. With `Retry-After`, room comes back by itself: wait and send again. Without it, waiting alone does not help: the exchange holds as many open orders or users as its operator allows. A cancel never gets this answer. |
+| 503 | `START_CHECK` | The exchange is checking itself after a restart. New orders and withdrawals wait: the create, amend or withdrawal was not taken. Nothing was recorded: send the same request again after `Retry-After`, with the same `Idempotency-Key` and the same `clientOrderId`; it is not a duplicate. The check normally ends within milliseconds and can take longer; the body names the wait in `retryAfterMs`. |
 | 503 | `CORE_BEHIND` | The core found that it is behind its matching engine or its money database. Creates, amends and withdrawals are refused, nothing is recorded for them, and an operator has to act. No `Retry-After`. |
 | 503 | `MATCH_BEHIND` | The matching engine is behind the core. Creates and amends are refused and nothing is recorded for them. No `Retry-After`. |
 | 503 | `NO_MATCHING` | Matching is not available, so the exchange takes no new orders and no amends. Nothing was placed or changed: send the same request again after `Retry-After`, with the same `Idempotency-Key`. Cancels, reads and withdrawals keep working; a cancel of an order in the book is confirmed once matching is back. |
@@ -109,7 +114,7 @@ Every 429 and every 503 from `oe-gateway` carries `Retry-After` in whole seconds
 | 503 | `HISTORY_UNAVAILABLE` | The history projection cannot answer, or an order is not projected yet. |
 | 503 | `HISTORY_BUSY` | Too many history reads at once (balance movements included). |
 | 503 | `MOVEMENTS_UNAVAILABLE` | Balance movements are not served: this gateway does not read the money database, or that database cannot answer now. |
-| 504 | `OUTCOME_UNKNOWN` | The command was offered to the core and no answer came before `GATEWAY_REQUEST_TIMEOUT_MS` (5000). It may have been applied. |
+| 504 | `OUTCOME_UNKNOWN` | The command was offered to the core and no answer came before `GATEWAY_REQUEST_TIMEOUT_MS` (5000), or it was offered again after a session loss and only the last offer is known to have failed. It may have been applied. |
 
 ## 2. Authentication
 
@@ -140,8 +145,12 @@ Rules:
   Login rotates the token, logout clears it. A looked-up token is cached for `GATEWAY_TOKEN_CACHE_TTL_MS` (5000, never
   above `GATEWAY_TOKEN_STALE_MS`: refused at start); a logout through another gateway instance takes effect here when
   that cache entry expires. When the users store cannot answer, a token that was valid keeps being served for up to `GATEWAY_TOKEN_STALE_MS` (30000, at most 60000) after
-  its last confirmation, then the answer is 503 `AUTH_UNAVAILABLE`, never 401. A token logged out on another
+  its last confirmation (counted from when the store was asked, not from when it answered), then the answer is 503 `AUTH_UNAVAILABLE`, never 401. A token logged out on another
   instance therefore stops working here within that time, also while the store cannot answer.
+  An open stream connection (section 5) follows the same bounds: its token is checked again within every
+  `GATEWAY_TOKEN_CACHE_TTL_MS` while frames go on (one check per token for all its connections), a token the store answers is logged out or rotated closes them at once
+  (1008 `AUTH_REVOKED`), and a store that does not answer is asked again until the last confirmation is
+  `GATEWAY_TOKEN_STALE_MS` old (1013 `AUTH_UNAVAILABLE`).
 - A bearer token the gateway has not cached costs a users-store lookup and takes a token of a per-source budget,
   `GATEWAY_TOKEN_LOOKUP_RATE` (60/min) with `GATEWAY_TOKEN_LOOKUP_BURST` (20); spent is 429 `RATE_LIMITED`. At most
   `GATEWAY_TOKEN_LOOKUP_INFLIGHT` (default half of `GATEWAY_PG_QUEUE`, so 32) such lookups wait at once; above that is
@@ -244,9 +253,10 @@ No body (a body is 400 `logout takes no body`). Needs a demo credential. 204 wit
 - **Scope.** The core remembers a decision per (user, key). Two users can use the same key. One user reusing a key for
   a different request (another command or other fields) gets 409 `CONFLICT` with reason `REQUEST_ID_PAYLOAD_MISMATCH`
   (orders) or `REQUEST_ID_MISMATCH` (deposit, withdraw).
-- **Window.** The core keeps a decision for its request TTL, published as `idempotencyWindowMs` in
-  `GET /api/v2/status`. It is a replicated core setting (the core limits record), 900000 ms (15 minutes) at genesis.
-  After the window the same key is a new request and can create a second order.
+- **Window.** The core keeps a decision for a fixed time, published in `GET /api/v2/status`: `idempotencyWindowMs` for
+  orders (create, amend, keyed cancel; 60000 ms, one minute, unless the operator chose another) and
+  `moneyIdempotencyWindowMs` for deposits and withdrawals (900000 ms, 15 minutes). Both are replicated core settings (the
+  core limits record). After the window the same key is a new request: it can create a second order or move money twice.
 - **What a retry returns.**
   - A stored acceptance: the same success status family with `"duplicate": true`. For a create that is 200 instead of
     201. Only `orderId` is authoritative in a duplicate answer: `status` is the order's current status (or
@@ -257,16 +267,21 @@ No body (a body is 400 `logout takes no body`). Needs a demo credential. 204 wit
     session loss or leader change, with the same key, and the core replays its stored decision.
 - **After a 504 `OUTCOME_UNKNOWN`**, retry with the same key inside the window, never with a new one. The 504 detail
   names the current window: `the command may have been applied: retry with the same Idempotency-Key inside the
-  idempotence window (idempotencyWindowMs 900000, also in /api/v2/status); after the window the same key is a new
-  request`.
-- **Per-user request cap.** The core remembers at most a fixed number of keyed requests per user inside the window (a
-  replicated core setting, 256 at genesis). Every remembered request counts (creates, amends, keyed cancels, deposits,
-  withdrawals and registration funding deposits); creates and amends are checked against the cap. Above it the core
-  answers `TOO_MANY_PENDING_REQUESTS`, which is 429 `RATE_LIMITED`, `keyFinal: false`, `Retry-After: 1`: wait for older
-  keys to leave the window, then retry with the same key. Unkeyed cancels and bulk cancels take no slot.
+  idempotence window (idempotencyWindowMs 60000, also in /api/v2/status); after the window the same key is a new
+  request`. For a deposit or a withdrawal it names `moneyIdempotencyWindowMs`.
+- **A full exchange.** The operator sets how many keyed requests the exchange remembers at once, how many users it has and
+  how many orders can be open. At a limit the answer is 503 `EXCHANGE_FULL` with
+  `keyFinal: false`: nothing was recorded, and the same key can be sent again. `Retry-After` says whether waiting helps:
+  - `TOO_MANY_PENDING_REQUESTS`, with `Retry-After`: older requests are forgotten as their window ends, so room comes back
+    by itself. New orders and amends are refused first; deposits, withdrawals and amends that only reduce an order go on
+    for longer.
+  - `TOO_MANY_OPEN_ORDERS` (a new order) and `TOO_MANY_USERS` (the first deposit of a new user), without `Retry-After`:
+    room comes when open orders end or the operator raises the limit.
+  - A cancel is always taken. When there is no room to remember its key it is taken without the key, so a retry with that
+    key can get `NOT_OPEN` or `UNKNOWN_ORDER` (the order is no longer open) instead of `"duplicate": true`.
 
 ```json
-{"error":"too many requests","code":"RATE_LIMITED","reason":"TOO_MANY_PENDING_REQUESTS","detail":null,"keyFinal":false}
+{"error":"the exchange is full and waiting alone makes no room; nothing was recorded, the same request with the same key can be sent again later","code":"EXCHANGE_FULL","reason":"TOO_MANY_OPEN_ORDERS","detail":null,"keyFinal":false}
 ```
 
 ## 4. REST routes
@@ -319,37 +334,48 @@ Base path `/api/v2`. Any other path (the old `/api/v1` included) is 404 `NOT_FOU
 
 ### 4.3 Core reject mapping
 
-`reason` is the core's name. The `error` text follows the status: 400 `invalid request`, 403 `forbidden`, 404
-`not found`, 409 `conflict`, 422 `rejected by the core`, 429 `too many requests`, 503 `order entry is closed`. Four
-codes have a 503 text of their own:
+`reason` is the core's name (`EXCHANGE_PAUSED`, `EXCHANGE_CLOSED` and `OTHER` are this API's own). The `error` text follows the status: 400 `invalid request`, 403 `forbidden` (`ACCOUNT_LOCKED`: `new orders and amends are blocked for this account; nothing was recorded, open orders can still be cancelled` or `withdrawals are blocked for this account; nothing was recorded`), 404
+`not found`, 409 `conflict`, 422 `rejected by the core`, 429 `too many requests`, 503 `order entry is closed`. Some
+503 answers have a text of their own:
 
 | code | `error` |
 |---|---|
-| `START_CHECK` | `the exchange is checking itself after a leader change; nothing was recorded, send the same request again` |
+| `START_CHECK` | `the exchange is checking itself after a restart; new orders and withdrawals wait. Nothing was recorded, send the same request again` |
 | `CORE_BEHIND` | `the exchange is closed: its core is behind and an operator has to act; nothing was recorded` |
 | `MATCH_BEHIND` | `the exchange is closed: its matching engine is behind; nothing was recorded` |
 | `NO_MATCHING` | `the exchange takes no new orders and no amends: matching is not available; nothing was placed or changed, try again shortly` |
+| `EXCHANGE_PAUSED` | `the exchange is paused; nothing was recorded, send the same request again when it is open` |
+| `EXCHANGE_CLOSED` | `this exchange has closed for good; nothing was recorded, do not send the request here again` |
+| `EXCHANGE_FULL` with `Retry-After` | `the exchange is full for a moment; nothing was recorded, room comes back by itself, send the same request again` |
+| `EXCHANGE_FULL` without `Retry-After` | `the exchange is full and waiting alone makes no room; nothing was recorded, the same request with the same key can be sent again later` |
+| `ADMISSION_CLOSED` with reason `OTHER` | `the exchange did not take the request and gave a reason this gateway does not know; send the same request again later` |
 
 | Core reason | HTTP | code | keyFinal (keyed request) | Retry-After |
 |---|---|---|---|---|
 | `MISSING_REQUEST_ID`, `UNSUPPORTED_FLAGS`, `UNSUPPORTED_TIF` | 400 | `VALIDATION` | false | |
 | `UNAUTHORIZED_CLASS`, `NOT_OWNER` to a request that names no order | 403 | `FORBIDDEN` | false | |
+| `ACCOUNT_LOCKED` on a create, an amend or a withdrawal | 403 | `ACCOUNT_LOCKED` | false | |
 | `UNKNOWN_ORDER` (also shown for `NOT_OWNER` to a cancel or an amend), `UNKNOWN_MARKET` | 404 | `NOT_FOUND` | false | |
 | `REQUEST_ID_PAYLOAD_MISMATCH`, `DUPLICATE_CLIENT_ORDER_ID`, `NOT_OPEN`, `AMEND_PENDING`, `EXPIRED` | 409 | `CONFLICT` | false | |
 | `PRICE_OUT_OF_BAND`, `PRICE_OFF_TICK`, `QTY_OFF_LOT` | 422 | `REJECTED` | false | |
 | `INSUFFICIENT_FUNDS`, `SIZE_TOO_SMALL`, `SIZE_TOO_LARGE`, `NOTIONAL_TOO_SMALL`, `NOTIONAL_TOO_LARGE`, `PRICE_COLLAR`, `OPEN_ORDER_LIMIT`, `POSITION_LIMIT`, `NO_REFERENCE_PRICE`, `STOP_WOULD_TRIGGER_IMMEDIATELY` | 422 | `REJECTED` | **true** | |
 | `INVALID` on a create or amend | 422 | `REJECTED` | **true** | |
 | `RATE_LIMIT` | 429 | `RATE_LIMITED` | **true** | 1 s |
-| `TOO_MANY_PENDING_REQUESTS` | 429 | `RATE_LIMITED` | false | 1 s |
-| `GATE_CLOSED` | 503 | `ADMISSION_CLOSED` | false | 1 s |
+| `TOO_MANY_PENDING_REQUESTS` (also on a deposit and a withdrawal, never on a cancel) | 503 | `EXCHANGE_FULL` | false | 1 s |
+| `TOO_MANY_OPEN_ORDERS` on a create, `TOO_MANY_USERS` on a deposit | 503 | `EXCHANGE_FULL` | false | none |
+| `LIMITS_MISSING` on a deposit: the exchange is not set up yet | 503 | `ADMISSION_CLOSED` | false | none |
+| `GATE_CLOSED` (detail `only cancels are taken now: ...` while the gate shows `CANCELS_ONLY`, 4.4) | 503 | `ADMISSION_CLOSED` | false | 1 s |
 | `CIRCUIT_BREAKER` | 503 | `ADMISSION_CLOSED` | **true** | 1 s |
 | `START_CHECK`, also on a withdrawal | 503 | `START_CHECK` | false | 1 s, `retryAfterMs` 10 |
 | `CORE_BEHIND`, also on a withdrawal | 503 | `CORE_BEHIND` | false | none |
 | `MATCH_BEHIND` | 503 | `MATCH_BEHIND` | false | none |
 | `NO_MATCHING` | 503 | `NO_MATCHING` | false | 1 s |
+| `EXCHANGE_PAUSED`, also on a cancel, a deposit and a withdrawal | 503 | `EXCHANGE_PAUSED` | false | none |
+| `EXCHANGE_CLOSED`, also on a cancel, a deposit and a withdrawal | 503 | `EXCHANGE_CLOSED` | false | none |
+| `OTHER`: a reason this gateway does not know, on any request | 503 | `ADMISSION_CLOSED` | false | none |
 | money `INSUFFICIENT_FUNDS`, `INVALID_AMOUNT`, `BALANCE_OVERFLOW` | 422 | `REJECTED` | false | |
 | money `REQUEST_ID_MISMATCH` | 409 | `CONFLICT` | false | |
-| any other (`HOLD_FAULT`, the `ME_*` family, `UNKNOWN_HOLD`, a reason without a name here: `REASON_<number>`, ...) | 500 | `INTERNAL` (with `reason`) | false | |
+| any other (`HOLD_FAULT`, the `ME_*` family, `UNKNOWN_HOLD`, ...) | 500 | `INTERNAL` (with `reason`) | false | |
 
 `keyFinal` is never `true` on a read or on an unkeyed cancel. An `ME_*` reason is never a synchronous answer: the
 matching engine's decision arrives later as an order event (section 5).
@@ -374,7 +400,7 @@ The core's configuration, as the gateway's core session holds it. No query param
 #### GET /api/v2/status
 
 ```json
-{"ready":true,"configVersion":4,"behaviorVersion":5,"idempotencyWindowMs":900000,
+{"ready":true,"configVersion":4,"behaviorVersion":5,"idempotencyWindowMs":60000,"moneyIdempotencyWindowMs":900000,
  "admission":[{"marketId":"0","gate":"OPEN","reasons":[],"circuitBreaker":false,"haltedBy":"NONE"},
               {"marketId":"1","gate":"OPEN","reasons":[],"circuitBreaker":false,"haltedBy":"NONE"}]}
 ```
@@ -384,12 +410,15 @@ The core's configuration, as the gateway's core session holds it. No query param
 - `admission[0]` with `marketId` `"0"` is the global gate; one row per market follows. `gate` is `OPEN`, `SUSPENDED` or
   `null` (not known yet). `reasons` lists the core's gate reasons (`ADMIN`, `RETENTION_BUDGET`, `BRIDGE_HALT`,
   `RECOVERY`, `ME_CAPACITY`, `GENESIS`, `APPLY_FAULT`, `ME_LEG_LIVE`, `ME_BEHAVIOR`), and on the global gate only
-  `START_CHECK` (the exchange checks itself after a leader change), `CORE_BEHIND`, `MATCH_BEHIND` and `NO_MATCHING`
-  (matching is not available) (1.2). A new exchange shows `GENESIS` and `NO_MATCHING` until its matching is connected and
-  an operator opens it. A reason this gateway has no name for reads `BIT_<number>`.
+  `START_CHECK` (the exchange is checking itself after a restart), `CORE_BEHIND`, `MATCH_BEHIND` and `NO_MATCHING`
+  (matching is not available) (1.2),
+  `EXCHANGE_PAUSED` and `EXCHANGE_CLOSED` (1.2), and `CANCELS_ONLY`: open orders can be cancelled, new orders and amends
+  are refused, and deposits and withdrawals work. `OTHER` is a reason this gateway does not know; a gate that lists it
+  is `SUSPENDED`. New reasons can be added: treat one you do not know as closed for new orders. A new exchange shows `GENESIS` and
+  `NO_MATCHING` until its matching is connected and an operator opens it.
 - `haltedBy`: who halted the market: `NONE` exactly when `circuitBreaker` is `false`, else `OPERATOR` or `AUTOMATIC` (the
   exchange itself).
-- Before a config is loaded: `{"ready":false,"configVersion":null,"behaviorVersion":null,"idempotencyWindowMs":null,"admission":[]}`.
+- Before a config is loaded: `{"ready":false,"configVersion":null,"behaviorVersion":null,"idempotencyWindowMs":null,"moneyIdempotencyWindowMs":null,"admission":[]}`.
 
 Always 200 (except the 400s of 4.1).
 
@@ -411,7 +440,7 @@ the stream reads `GET /orders/{orderId}`.
 | `PENDING_CANCEL` | a cancel is accepted and on its way; it is confirmed once matching answers, so it can last while the gate shows `START_CHECK` or `NO_MATCHING` | no |
 | `PENDING_REPLACE` | an amend is accepted and on its way | no |
 | `FILLED` | fully filled | yes |
-| `CANCELLED` | cancelled | yes |
+| `CANCELLED` | cancelled; `reason` is `null` for a cancel of its owner and `CANCELLED_BY_ADMIN` when the operator of the exchange cancelled it | yes |
 | `REJECTED` | refused after acceptance (an `ME_*` reason from the matching engine, `meReason` says why) | yes |
 | `EXPIRED` | expired (for example a GTD order past `expiresAt`) | yes |
 
@@ -440,7 +469,7 @@ state.
 | `timeInForce` | `GTC`, `IOC`, `FOK`, `GTD` |
 | `price` | `null` for `MARKET`, `STOP_LOSS`, `TRAILING_STOP` |
 | `stopPrice` | `null` unless set |
-| `reason` | the core reject reason name (`REASON_<number>` for one without a name here), or `null` |
+| `reason` | the core reject reason name (4.3), `CANCELLED_BY_ADMIN` on an order the operator cancelled, or `null` |
 | `meReason` | the matching engine's numeric reason code (table below), or `null` when not ME-sourced |
 | `meOrderId` | the matching engine's id, or `null` before dispatch |
 | `hold` | `{assetId, amount}`; rows built from an order event also carry `remaining` |
@@ -592,12 +621,14 @@ Cancel. No body (a body is 400 `this request takes no body`). `Idempotency-Key` 
 - Without a key: if the gateway had to offer the cancel more than once (core session loss or leader change in flight)
   and the core then answers `UNKNOWN_ORDER` or `NOT_OPEN`, the answer is 200
   `{"orderId":"1042","status":"NOT_OPEN","duplicate":true,"reoffered":true}`: the order is not open, and whether this
-  request closed it is not known. An acknowledged cancel that was re-offered also carries `"reoffered":true`.
+  request closed it is not known. An acknowledged cancel that was re-offered also carries `"reoffered":true`. If the core
+  answers the last offer with a 503 of table 4.3 (the exchange was paused or closed in between), the answer is 504
+  `OUTCOME_UNKNOWN`: an earlier offer may have been applied.
 - A single-offer cancel of an order that is no longer open answers 404 (`UNKNOWN_ORDER`; the core keeps no terminal
   order) or 409 (`NOT_OPEN`). An order that is not yours is answered as an
   unknown one in every case.
 
-Send an `Idempotency-Key` when you need the exact answer. A keyed cancel takes a slot of the per-user request cap.
+Send an `Idempotency-Key` when you need the exact answer. A keyed cancel is one of the requests the core remembers (section 3).
 
 #### POST /api/v2/orders/cancel
 
@@ -622,8 +653,8 @@ At most `GATEWAY_BULK_CANCEL_MAX` (200) orders are cancelled per request; the re
 | `CANCEL_PENDING` | the core accepted the cancel | |
 | `NOT_OPEN` | the order is not open (also an `UNKNOWN_ORDER` after a re-offer) | |
 | `NOT_FOUND` | unknown or not yours | |
-| `FAILED` | another core reject | `"code":"REJECTED","reason":"<core reason>"` |
-| `OUTCOME_UNKNOWN` | offered, unanswered by the deadline | `"code":"OUTCOME_UNKNOWN"` |
+| `FAILED` | another core reject | `"code":"REJECTED","reason":"<core reason>"`; `code` is `EXCHANGE_PAUSED`, `EXCHANGE_CLOSED` or `ADMISSION_CLOSED` when the exchange takes no cancel (4.3) |
+| `OUTCOME_UNKNOWN` | offered, unanswered by the deadline; or offered more than once and the last offer met a paused or closed exchange | `"code":"OUTCOME_UNKNOWN"` |
 | `NOT_SENT` | never offered | `"code":"INTERNAL"`, `"CORE_UNAVAILABLE"` or `"OVERLOADED"` |
 
 Any item answered after a re-offer carries `"reoffered":true`. `accepted` counts `CANCEL_PENDING`. `truncated` and
@@ -845,7 +876,7 @@ Every server frame has `type`. Ids and money follow section 1; `eventSeq` is a J
 |---|---|---|
 | `subscribed` | `{"type":"subscribed","channels":["orders","fills"]}` | after every subscribe and unsubscribe; lists the channels now active |
 | `snapshot` (orders) | `{"type":"snapshot","channel":"orders","asOf":{"eventSeq":88200},"orders":[Order,...]}` | on subscribe to `orders` and after a `resync` |
-| `snapshot` (balances) | `{"type":"snapshot","channel":"balances","assets":[{"assetId":"2","asset":"USD","available":"9349.995","locked":"650.005"}]}` | on subscribe to `balances`, and after the stream re-registers with the core |
+| `snapshot` (balances) | `{"type":"snapshot","channel":"balances","assets":[{"assetId":"2","asset":"USD","available":"9349.995","locked":"650.005"}]}` | on subscribe to `balances`, and again after the stream re-registers with the core or loses order events (5.5) |
 | `order` | `{"type":"order","eventSeq":88212,"event":"FILL","order":Order}` | every order event of the user; `event` is the core event kind |
 | `fill` | `{"type":"fill","eventSeq":88212,"fill":{"tradeId":"500231","orderId":"1042","marketId":"1","side":"BUY","price":"65000.5","quantity":"0.004","maker":null,"executedAt":1763373601200311}}` | one per `FILL` event with a trade (`tradeId` above 0; a `FILL` without one goes out as an `order` frame only); never coalesced; `maker` is `null` on the stream (it is set in history) |
 | `balance` | `{"type":"balance","assetId":"2","asset":"USD","available":"9349.995","locked":"650.005"}` | each change of one of the user's balances |
@@ -929,16 +960,28 @@ previousTerm, previousLeaderId, term, leaderId, firstEntryPosition, durationMs, 
 
 ### 5.5 Resume and resync
 
-Keep the last `eventSeq` of any frame you received (`order`, `fill`, `heartbeat`, `pong`, `snapshot.asOf`). On
-reconnect, subscribe with `"resume":{"eventSeq":N}`:
+Name `orders` and `fills` in one `subscribe`: a position is one for both. Keep the last `eventSeq` of any frame you
+received (`order`, `fill`, `heartbeat`, `pong`, `snapshot.asOf`). On reconnect, subscribe with
+`"resume":{"eventSeq":N}`:
 
-- the stream's window (`STREAM_EVENT_WINDOW`, 65536 events) holds every event above N: your events above N are
-  replayed as `order` and `fill` frames, with no snapshot;
+- the stream's window (`STREAM_EVENT_WINDOW`, 65536 events) holds event N and every event above it: the fill of event N
+  if you have one there, then your events above N, are replayed as `order` and `fill` frames, with no snapshot;
 - the window is younger than N but the core's event ring still covers N: the stream backfills its window once from the
   core, then replays;
 - N is above the stream's watermark: the resume waits until the stream reaches N;
 - otherwise (N too old, or ahead of anything the core has): `resync` with reason `RESUME_TOO_OLD`, then a fresh
   snapshot.
+
+**After a resume a fill can come twice. Drop it by `tradeId` and `orderId` together.** A trade of yours is two frames
+with one `eventSeq`, `order` and then `fill`, and a connection can end between them. You cannot tell from N whether the
+second one arrived, so the stream sends the `fill` of event N again on every resume that takes `fills`, before anything
+else. It is the same message, byte for byte. Use both ids: one trade can be between two orders of yours, and then it is
+two fills with one `tradeId`. A client that adds up fills without looking at the ids counts such a fill twice. The
+`order` frame of event N is not repeated: it is a state, and you have it. A fill from just before your first snapshot
+can arrive this way too.
+
+A long replay is handed over as fast as you read it and does not count as slow (5.6). `heartbeat` frames start again,
+and `pong` names a position again, once the replay has reached the live events.
 
 Resume once per connection. One user may resume 2 times a second over all its connections, with a burst of 32 (or four
 times `STREAM_USER_MAX_CONNECTIONS` when that is more); above that the connection is closed with code 1013
@@ -948,18 +991,33 @@ times `STREAM_USER_MAX_CONNECTIONS` when that is more); above that the connectio
 `resync` reasons: `EVENT_GAP` (events were lost and could not be replayed), `LEADER_CHANGE` and `SESSION_LOST` (the
 stream's core session changed and the replay could not cover the hole), `RESUME_TOO_OLD`. After a `resync` the stream
 sends a new orders snapshot to connections subscribed to `orders`; a `fills`-only connection continues with the next
-fill. Balances are not sequenced: they are re-sent as a snapshot when the stream registers with the core again, and a
-`resync` from an event gap does not resend them.
+fill. Balances are not sequenced: the stream reads them again and sends a new `balances` snapshot when it registers with
+the core again and whenever it sees that it lost order events from the core, also when they could be replayed and no
+`resync` is sent. A `balances` snapshot replaces every amount shown. These reads share
+`STREAM_QUERY_RATE` with all others, so the new snapshot can take a moment. Not covered: a balance change lost
+with no order event lost beside it (a deposit or a withdrawal has none) is not noticed, and the amount shown is wrong
+until the asset's next change or the next `balances` snapshot.
+
+A `resync` can also follow a moment in which very many orders change at once, for example when they expire together.
+The orders snapshot after it shows the orders that are still open, so ended orders are gone from it; the single `order`
+events and any fills in between do not come over the stream. Read them with `GET /api/v2/orders/history` and
+`GET /api/v2/fills`, as described below.
+
+When you take `fills`, the trades that happened while the stream read the snapshot follow it as `fill` frames, and
+`asOf.eventSeq` is the position before the first of them. The orders in the snapshot can be newer than that position,
+never older.
 
 **Closing the fills gap of a resync.** After a `resync` take E, the `eventSeq` of the first frame that follows it: the orders `snapshot` (`asOf.eventSeq`), or for a fills-only connection the first `heartbeat`. Read `GET /api/v2/fills` from the newest down to your last known fill, again until an answer's `asOf.eventSeq` is at least E, and drop duplicates by (tradeId, orderId). Where no history projection runs, `/fills` answers 503 `HISTORY_UNAVAILABLE` and the gap cannot be closed.
 
 ### 5.6 Slow consumers
 
-Each connection has an outbound bound of `STREAM_WS_QUEUE_MESSAGES` (256) frames and `STREAM_WS_QUEUE_BYTES`
-(1048576) bytes, counting frames waiting in the stream and frames the writer holds unwritten. The byte test leaves out
+Each connection may fall behind by `STREAM_WS_QUEUE_MESSAGES` (2048) frames and `STREAM_WS_QUEUE_BYTES` (2097152)
+bytes, counting frames waiting in the stream and frames the writer holds unwritten. The byte test leaves out
 the largest frame sent since the connection was last empty, so one snapshot larger than the byte bound still goes out.
-Queued `order` frames of one order coalesce to the latest state; `fill` frames never coalesce. At the bound the
-connection is closed with code 4001 (`RESYNC`): nothing is dropped silently. Reconnect and resume from your last
+All connections of one stream together may hold `STREAM_WS_QUEUE_TOTAL_BYTES` (67108864) bytes, counted with 160 bytes
+more for each frame; above it the connection that holds the most is closed, then the next.
+Queued `order` frames of one order coalesce to the latest state; `fill` frames never coalesce. At any of these bounds
+the connection is closed with code 4001 (`RESYNC`): nothing is dropped silently. Reconnect and resume from your last
 `eventSeq`. A client that stopped reading cannot receive the close frame; its socket is closed after
 `STREAM_WS_IDLE_MS`. One slow client never delays another.
 
@@ -969,10 +1027,10 @@ connection is closed with code 4001 (`RESYNC`): nothing is dropped silently. Rec
 |---|---|
 | 1001 | idle (`STREAM_WS_IDLE_MS`) |
 | 1003 | a binary frame (text frames only) |
-| 1008 | first-frame auth failed (`UNAUTHORIZED`), timed out (`AUTH_TIMEOUT`), or the first frame was neither `{"op":"auth","token":"..."}` nor the anonymous `{"op":"subscribe","channels":["engine"]}` |
+| 1008 | first-frame auth failed (`UNAUTHORIZED`), timed out (`AUTH_TIMEOUT`), the JWT of the connection expired (`AUTH_EXPIRED`), its demo token was logged out or rotated (`AUTH_REVOKED`), or the first frame was neither `{"op":"auth","token":"..."}` nor the anonymous `{"op":"subscribe","channels":["engine"]}` |
 | 1009 | a client frame above `STREAM_WS_MAX_MESSAGE_BYTES` |
-| 1013 | first-frame auth could not be checked (`AUTH_UNAVAILABLE`), the user is at `STREAM_USER_MAX_CONNECTIONS` (`USER_CAPACITY`), the stream could not open the connection (`OVERLOADED`), the user resumed too often (`RATE_LIMITED`, 5.5), or anonymous connections are at `STREAM_ANON_MAX_CONNECTIONS` (`ANON_CAPACITY`) |
-| 4001 | `RESYNC`: the outbound bound was reached (5.6) |
+| 1013 | first-frame auth could not be checked, or the users store has not confirmed the connection's demo token for `GATEWAY_TOKEN_STALE_MS` (`AUTH_UNAVAILABLE`), the user is at `STREAM_USER_MAX_CONNECTIONS` (`USER_CAPACITY`), the stream could not open the connection (`OVERLOADED`), the user resumed too often (`RATE_LIMITED`, 5.5), or anonymous connections are at `STREAM_ANON_MAX_CONNECTIONS` (`ANON_CAPACITY`) |
+| 4001 | `RESYNC`: an outbound bound was reached (5.6) |
 | 4003 | a client frame named a user |
 
 ### 5.8 Anonymous engine status
@@ -1018,8 +1076,9 @@ counts as an auth failure; `/metrics` shows `stream_ws_anon_connections` and
 | `GATEWAY_EDGE_READY_SOURCE_RATE`/`_BURST` | 10/s, 20 | `GET /ready/edge` per source |
 | `GATEWAY_ENVIRONMENT_ID` | unset | the environment's id named in `GET /ready/edge` (a DNS label) |
 | `GATEWAY_FAUCET_RATE`, `GATEWAY_FAUCET_BURST`, `GATEWAY_FAUCET_MAX_AMOUNT` | 1/s, one period's count, per asset | treasury lane |
-| core request TTL (`idempotencyWindowMs`) and per-user request cap | 900000 ms, 256 | replicated core settings (section 3) |
-| `STREAM_WS_QUEUE_MESSAGES`, `STREAM_WS_QUEUE_BYTES` | 256, 1048576 | 4001 close |
+| core limits: `idempotencyWindowMs`, `moneyIdempotencyWindowMs`, and the bounds of remembered requests, users and open orders | 60000 ms, 900000 ms, the operator's | replicated core settings (section 3) |
+| `STREAM_WS_QUEUE_MESSAGES`, `STREAM_WS_QUEUE_BYTES` | 2048, 2097152 | how far one connection may fall behind; 4001 close |
+| `STREAM_WS_QUEUE_TOTAL_BYTES` | 67108864 | what all connections of one stream may hold together; the largest is closed 4001 |
 | `STREAM_WS_MAX_MESSAGE_BYTES` | 65536 | 1009 close |
 | `STREAM_WS_AUTH_TIMEOUT_MS`, `STREAM_WS_PING_MS`, `STREAM_WS_IDLE_MS` | 5000, 15000, 60000 | stream liveness |
 | `STREAM_HEARTBEAT_MS` | 5000 | heartbeat frame |
@@ -1100,6 +1159,7 @@ Content-Type: application/json
 | 409 | `CONFLICT` | `conflict` | reason `REQUEST_ID_MISMATCH` |
 | 422 | `REJECTED` | `above the faucet cap` | `at most <cap> of asset N per request`, or `asset N has no GATEWAY_FAUCET_MAX_AMOUNT entry` |
 | 503 | `START_CHECK`, `CORE_BEHIND` | the texts of 4.3 | withdraw only: nothing was recorded, the same key may be sent again |
+| 503 | `EXCHANGE_PAUSED`, `EXCHANGE_CLOSED` | the texts of 4.3 | both: nothing was recorded; after a pause the same key may be sent again |
 | 422 | `REJECTED` | `rejected by the core` | reason `INSUFFICIENT_FUNDS` (withdraw), `INVALID_AMOUNT`, `BALANCE_OVERFLOW` |
 | 429 | `RATE_LIMITED` | `too many requests` | `the faucet rate (GATEWAY_FAUCET_RATE) is spent`, or the principal budget |
 | 503 | `CORE_UNAVAILABLE` | `the core config is not loaded yet` | |
@@ -1111,9 +1171,9 @@ default: one period's count, so "60/min" alone allows 60 at once and "60/min" wi
 
 Legacy mode `1` deposits each capped asset's cap at registration. All registration modes use a request
 id derived from the user and asset (never random). A deposit whose outcome is unknown is re-sent once inside the same
-register request, and only when `idempotencyWindowMs` is longer than twice `GATEWAY_REQUEST_TIMEOUT_MS`; otherwise
+register request, and only when `moneyIdempotencyWindowMs` is longer than twice `GATEWAY_REQUEST_TIMEOUT_MS`; otherwise
 `funded` is `false`. A user can request a separate deposit only if the manual limit allows it. Each
-funding deposit takes a slot of the user's request cap for the window.
+funding deposit is one of the requests the core remembers (section 3).
 
 ## 8. Operator endpoints
 
@@ -1133,7 +1193,7 @@ JSON:
  "driver":{"mode":"external","dir":"...","timeoutMs":10000,"reclaimed":false,"connected":true,"conductorHeartbeatAgeMs":12},
  "duty":{"heartbeatAgeMs":1,"watchdogMs":5000,"maxCycleUs":310,"iterations":123456},
  "session":{"connected":true,"registered":true,"epoch":1,"leader":0,"keepaliveAgeMs":420},
- "config":{"loaded":true,"gateOpen":true,"timeoutStreak":0},
+ "config":{"loaded":true,"version":4,"asOfLogPosition":81920,"gateOpen":true,"timeoutStreak":0},
  "storage":{"starved":false,"starvedSeconds":0},
  "treasuryLane":"off",
  "auth":{"modes":["api-key","jwt"],"hashQueue":0,"hashQueueCapacity":32,"userIdConflicts":0},
@@ -1143,7 +1203,11 @@ JSON:
 ```
 
 `status` is `STARTING` (no driver yet), `UP` or `STALLED`. `oe-stream` has `events:{gapOpen, headProbeAgeMs}` in place
-of `config`, `storage` and `treasuryLane`. Secrets in `settings` are redacted.
+of `storage` and `treasuryLane`, and `config:{loaded, version, asOfLogPosition}`. Secrets in `settings` are redacted.
+
+`config.version` is the version of the core's config the process serves from (`null` until the core has recorded one),
+`asOfLogPosition` the core log position that config is as of (`null` until a report was read). The process reads the config again whenever the core announces
+a newer record; client connections stay open. A risk or limits change moves the position and may leave the version.
 
 ### /ready
 
@@ -1152,7 +1216,7 @@ of `config`, `storage` and `treasuryLane`. Secrets in `settings` are redacted.
 
 `core_version` (and `match_version` of `oe-marketdata`) fails when the last frame of the core (the matching engine)
 carried a schema version this build does not read. The answer then also says why, here and in `/health`:
-`"reasons":{"core_version":"the core sends money schema version 15, this build reads version 14 only"}`. Nothing of such a
+`"reasons":{"core_version":"the core sends money schema version 16, this build reads version 15 only"}`. Nothing of such a
 frame is read. The first frame of this build's version clears it.
 
 `trustedProxies` (`oe-gateway`, `oe-stream`, `oe-marketdata`) is information and never decides readiness: `none` (no
@@ -1209,7 +1273,7 @@ balancer's health check of one backend. Same answer shape as `/ready`, plus `"en
   routes themselves (503, order entry closed), and cancels, balance reads and withdrawals stay reachable (withdrawals not while the reason
   is `START_CHECK` or `CORE_BEHIND`; `NO_MATCHING` stops none of them).
 - `oe-stream`: its `/ready`.
-- `oe-marketdata`: `driver_connected`, `me_session`, `match_version`. Never `book_fresh`: every book is empty until the first order.
+- `oe-marketdata`: `driver_connected`, `me_session`, `match_version`. Never `book_fresh`: a stale book is marked in its own frames.
 
 ### /metrics
 
@@ -1217,6 +1281,7 @@ Prometheus text, prefix `gateway_` or `stream_`. Among them: `requests_total{rou
 `read_cache_hits_total`, `cancel_reoffered_not_open_total`, `outcome_unknown_total`, `reoffers_total`,
 `late_replies_total`, `snapshot_count_mismatch_total`, `history_reads_total{query,result,cause}` (query adds `trail` and `movements`; causes add `epoch`, `stale`), `history_age_ms`, `user_id_conflict_total`, `core_not_owner_total{cause}` (`order`, `credential`; any rise of `credential` means the gateway's core credential may not act for its users), `inflight`, `ready`,
 `ready_condition{name}`; for the stream `resync_total{reason}`, `ws_closed_total{code}`, `ws_closed_at_bound_total`,
+`ws_closed_at_total_bound_total`, `ws_queued_bytes`,
 `ws_queue_high_water`, `watermark`, `window_first_seq`, `users_cached`.
 
 Order latency (`oe-gateway`, routes `create`, `cancel` and `amend`; buckets 1, 1.5, 2, 3, 5 and 7 per decade from
@@ -1261,6 +1326,10 @@ kept).
 | `tradeCount` | always 1 |
 | `side` | the taker's side, `BUY` or `SELL` |
 | `timestamp` | the trade's time in the matching engine's journal (epoch µs) |
+
+A `BOOK_DELTA` frame is `{"type","marketId","changes":[{"price","quantity","orderCount","side","updateType"}],
+"bookVersion","fromVersion","timestamp"}`. It applies to the book whose `bookVersion` equals its `fromVersion`; `bookVersion`
+is the one version of a book, and the two sides have none of their own.
 
 Every `timestamp` of the market data frames is epoch microseconds: a trade's and a ticker's (`TICKER_STATS`, each
 entry of `TICKERS`) are the matching engine's journal time of the newest trade; `BOOK_SNAPSHOT` and `BOOK_DELTA` carry

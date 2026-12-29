@@ -72,9 +72,13 @@
 // connection through the st-wake thread (an atomic notify, no lock and no syscall that can block on the duty thread);
 // st-wake posts the write to the strand.
 //
-// Authority and liveness: a JWT connection closes at exp, and a demo connection pauses delivery while its token is
-// rechecked against the users store every GATEWAY_TOKEN_CACHE_TTL_MS. Revocation, rotation, or a store failure closes
-// the connection. A ping is sent every STREAM_WS_PING_MS while the connection is not writing; a connection that sent
+// Authority and liveness: a JWT connection closes at exp. A demo connection's token is rechecked against the users store
+// within every GATEWAY_TOKEN_CACHE_TTL_MS, at a spread time, while frames go on: one check per token for all its
+// connections, and few checks with the store at once, so a new sign-in is not held up by them. When the store cannot
+// answer that many, each token is checked less often, in turn. A token the store answers is revoked or rotated closes
+// its connections at once (1008 AUTH_REVOKED). A store that is busy or away says nothing about the token:
+// the check is repeated at spread times, and the connection closes (1013 AUTH_UNAVAILABLE) once the last confirmation is
+// older than GATEWAY_TOKEN_STALE_MS (counted from when the store was asked, not from its answer), the bound the REST routes use. A ping is sent every STREAM_WS_PING_MS while the connection is not writing; a connection that sent
 // nothing (no frame, no pong) for STREAM_WS_IDLE_MS is closed 1001. A close the duty thread asks for (4001 at the queue
 // bound) is sent after the write in progress; a peer that does not let that write finish within STREAM_WS_IDLE_MS loses
 // its socket.
@@ -136,6 +140,8 @@ struct WsServerSettings
     std::int64_t userResumeBurst = 32;
     std::int64_t authTimeoutMs = 5000;
     std::int64_t demoRevalidateMs = 5000; // normally GATEWAY_TOKEN_CACHE_TTL_MS
+    std::int64_t tokenStaleMs = TOKEN_STALE_DEFAULT_MS; // GATEWAY_TOKEN_STALE_MS
+    std::int64_t demoChecksInFlight = 8; // rechecks with the users store at once; oe-stream: an eighth of STREAM_PG_QUEUE
     std::int64_t pingMs = 15'000;
     std::int64_t idleMs = 60'000;
     std::int64_t maxMessageBytes = 65'536;
@@ -159,6 +165,7 @@ struct WsCounters
     std::atomic<std::uint64_t> userRefusedCapacity{ 0 }; // above one authenticated user's connection cap
     std::atomic<std::uint64_t> httpRefused{ 0 };    // answered over HTTP without an upgrade
     std::atomic<std::uint64_t> authFailed{ 0 };
+    std::atomic<std::uint64_t> authRechecksUnanswered{ 0 }; // token rechecks the users store did not answer (asked again)
     std::atomic<std::int64_t> anonConnections{ 0 };       // anonymous connections held (stream_ws_anon_connections)
     std::atomic<std::uint64_t> anonRefusedCapacity{ 0 };  // anonymous first frames closed 1013 above the anonymous cap
     std::atomic<std::uint64_t> anonRefusedOps{ 0 };       // ops refused on an anonymous connection (error VALIDATION)

@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -23,6 +24,7 @@
 #include "com_openexchange_core_infrastructure_generated/AdmissionState.h"
 #include "com_openexchange_core_infrastructure_generated/CoreConfigReport.h"
 #include "com_openexchange_core_infrastructure_generated/DepositReject.h"
+#include "com_openexchange_core_infrastructure_generated/GateReasons.h"
 #include "com_openexchange_core_infrastructure_generated/OrderAck.h"
 #include "com_openexchange_core_infrastructure_generated/OrderEvent.h"
 #include "com_openexchange_core_infrastructure_generated/OrderEventBatch.h"
@@ -69,14 +71,14 @@ const Golden REPLIES[] = {
     { "WithdrawReject", &JAVA_WITHDRAW_REJECT },
 };
 
+
 // every ignored golden frame
 const Golden IGNORED_FRAMES[] = {
     { "OrderFault", &JAVA_ORDER_FAULT },
-    { "SettlementApplied", &JAVA_SETTLEMENT_APPLIED },
     { "SettleFault", &JAVA_SETTLE_FAULT },
-    { "SettlementAppliedBatch", &JAVA_SETTLEMENT_APPLIED_BATCH },
     { "ReferencePriceAck", &JAVA_REFERENCE_PRICE_ACK },
     { "StartCheckState", &JAVA_START_CHECK_STATE },
+    { "ExchangeHoldState", &JAVA_EXCHANGE_HOLD_STATE },
 };
 
 // Counts every handler call; a refused frame must leave it at zero.
@@ -118,6 +120,17 @@ void putU16(std::vector<std::uint8_t> &frame, std::size_t at, std::uint16_t valu
 std::uint16_t getU16(const std::vector<std::uint8_t> &frame, std::size_t at)
 {
     return static_cast<std::uint16_t>(frame[at] | (frame[at + 1] << 8));
+}
+
+// Whether the schema's GateReasons set has a choice for this bit (the decoder takes its bits from the GateReason enum).
+bool gateReasonsNames(unsigned bit)
+{
+    char raw[4];
+    money::GateReasons set(raw, sizeof(raw));
+    set.rawValue(1u << bit);
+    std::ostringstream names;
+    names << set;
+    return "[]" != names.str();
 }
 
 // One refusal: the expected reason, counted once, nothing delivered, describe() names it.
@@ -199,12 +212,12 @@ TEST(wire_refuses_every_other_version_by_name)
 {
     for (const Golden &g : REPLIES)
     {
-        for (const std::uint16_t version : { 0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 0xFFFF })
+        for (const std::uint16_t version : { 0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 0xFFFF })
         {
             std::vector<std::uint8_t> frame = *g.frame;
             putU16(frame, 6, version);
             expectRefused(std::string(g.name) + " version " + std::to_string(version), frame, Refusal::WRONG_VERSION,
-                "wrong_version (version " + std::to_string(version) + ", this build reads schema 2 version 14 only)");
+                "wrong_version (version " + std::to_string(version) + ", this build reads schema 2 version 15 only)");
         }
     }
 }
@@ -322,7 +335,7 @@ TEST(wire_refuses_values_the_schema_does_not_name)
     halted[8 + money::AdmissionState::circuitBreakerEncodingOffset()] = money::BoolFlag::FALSE;
     expectRefused("AdmissionState not halted, by the operator", halted, Refusal::BAD_VALUE, "(haltedBy)");
 
-    // OrderReject reason NULL_VALUE
+    // OrderReject reason 255: SBE's "no value" is no reason at all (a reason the schema does not name is kept, below)
     std::vector<std::uint8_t> reject = JAVA_ORDER_REJECT;
     reject[8 + money::OrderReject::reasonEncodingOffset()] = 255;
     expectRefused("OrderReject reason 255", reject, Refusal::BAD_VALUE, "(reason)");
@@ -333,60 +346,106 @@ TEST(wire_refuses_values_the_schema_does_not_name)
     expectRefused("AdminAck result 5", ack, Refusal::BAD_VALUE, "(result)");
 }
 
-// A reason a newer core gives is delivered as it came: the reader must not miss that the gate closed or that the order
-// was refused because this build has no name for the cause.
-TEST(wire_a_reason_without_a_name_is_delivered)
+// A gate closed for a reason this build does not know: the frame is read, the gate reads as closed even when its state
+// field says OPEN, and the reason keeps its bit. Every bit of the schema's GateReasons set leaves the state as sent.
+TEST(wire_a_gate_reason_without_a_name_reads_as_closed)
 {
-    struct Reasons : CallCounter
+    struct Gates : ReplyHandler
     {
-        std::vector<std::uint32_t> gates;
-        std::vector<int> rejects;
-        std::vector<int> events;
-        void onAdmissionState(const AdmissionState &a) override { gates = { a.gateReasons, static_cast<std::uint32_t>(a.gateReason) }; }
-        void onCoreConfigReport(const CoreConfigHead &c) override { gates.push_back(c.gateReasons); }
-        void onCoreConfigMarket(const MarketConfig &m) override { gates.push_back(m.gateReasons); }
-        void onOrderReject(const OrderReject &r) override { rejects.push_back(r.reason); }
-        void onDepositReject(const DepositReject &r) override { rejects.push_back(r.reason); }
-        void onWithdrawReject(const WithdrawReject &r) override { rejects.push_back(r.reason); }
-        void onOrderEvent(const OrderEvent &e) override { events.push_back(e.reason); }
+        std::vector<std::pair<money::GateState::Value, std::uint32_t>> seen; // the head or 109, then each market
+        void onAdmissionState(const AdmissionState &a) override { seen.emplace_back(a.gateState, a.gateReasons); }
+        void onCoreConfigReport(const CoreConfigHead &h) override { seen.emplace_back(h.gateState, h.gateReasons); }
+        void onCoreConfigMarket(const MarketConfig &m) override { seen.emplace_back(m.gateState, m.gateReasons); }
     };
-    const auto decoded = [](const std::vector<std::uint8_t> &frame) {
+    const std::size_t markets = 8 + getU16(JAVA_CORE_CONFIG_REPORT, 0) + 4;
+    using A = money::AdmissionState;
+    using C = money::CoreConfigReport;
+    struct Place
+    {
+        const char *what;
+        const std::vector<std::uint8_t> *frame;
+        std::size_t stateAt;
+        std::size_t reasonsAt;
+        std::size_t index; // in Gates::seen
+    };
+    const Place places[] = {
+        { "AdmissionState", &JAVA_ADMISSION_STATE, 8 + A::gateStateEncodingOffset(), 8 + A::gateReasonsEncodingOffset(), 0 },
+        { "CoreConfigReport", &JAVA_CORE_CONFIG_REPORT, 8 + C::gateStateEncodingOffset(),
+            8 + C::gateReasonsEncodingOffset(), 0 },
+        { "CoreConfigReport market 1", &JAVA_CORE_CONFIG_REPORT, markets + C::Markets::gateStateEncodingOffset(),
+            markets + C::Markets::gateReasonsEncodingOffset(), 1 },
+    };
+    unsigned named = 0;
+    for (const Place &place : places)
+    {
+        for (unsigned bit = 0; bit < 32; ++bit)
+        {
+            std::vector<std::uint8_t> frame = *place.frame;
+            const std::uint32_t only = 1u << bit;
+            frame[place.stateAt] = money::GateState::OPEN;
+            std::memcpy(frame.data() + place.reasonsAt, &only, sizeof(only));
+            const std::string what = std::string(place.what) + " gateReasons bit " + std::to_string(bit);
+            const bool known = gateReasonsNames(bit);
+            named += known ? 1 : 0;
+            CHECK_MSG(known == (0 == unnamedGateReasons(only)), what + ": the enum and the set disagree");
+            Decoder decoder;
+            Gates gates;
+            const Refusal r = decoder.decode(frame.data(), frame.size(), gates);
+            CHECK_MSG(Refusal::NONE == r && gates.seen.size() > place.index, what + ": the frame was refused, " + nameOf(r));
+            if (gates.seen.size() > place.index)
+            {
+                const auto &[state, reasons] = gates.seen[place.index];
+                CHECK_MSG(only == reasons, what + ": the reason was lost");
+                CHECK_MSG(state == (known ? money::GateState::OPEN : money::GateState::SUSPENDED),
+                    what + (known ? ": a named reason changed the state" : ": an unknown reason reads as open"));
+            }
+        }
+    }
+    CHECK(3 * 17 == named); // reasons 0 to 16
+}
+
+// A refusal for a reason this build does not know still reaches the client: the frame is read and the reason keeps its
+// number, in the answers and in the events of an order.
+TEST(wire_a_reject_reason_without_a_name_is_kept)
+{
+    struct Reasons : ReplyHandler
+    {
+        std::vector<int> seen;
+        void onOrderReject(const OrderReject &m) override { seen.push_back(m.reason); }
+        void onDepositReject(const DepositReject &m) override { seen.push_back(m.reason); }
+        void onWithdrawReject(const WithdrawReject &m) override { seen.push_back(m.reason); }
+        void onOrderEvent(const OrderEvent &m) override { seen.push_back(m.reason); }
+    };
+    struct Place
+    {
+        const char *what;
+        const std::vector<std::uint8_t> *frame;
+        std::size_t at;
+        std::size_t answers;
+    };
+    const std::size_t entry = 8 + getU16(JAVA_ORDER_EVENT_BATCH, 0) + 4;
+    const Place places[] = {
+        { "OrderReject", &JAVA_ORDER_REJECT, 8 + money::OrderReject::reasonEncodingOffset(), 1 },
+        { "DepositReject", &JAVA_DEPOSIT_REJECT, 8 + money::DepositReject::reasonEncodingOffset(), 1 },
+        { "WithdrawReject", &JAVA_WITHDRAW_REJECT, 8 + money::WithdrawReject::reasonEncodingOffset(), 1 },
+        { "OrderEvent", &JAVA_ORDER_EVENT, 8 + money::OrderEvent::reasonEncodingOffset(), 1 },
+        { "OrderEventBatch", &JAVA_ORDER_EVENT_BATCH, entry + money::OrderEventBatch::Events::reasonEncodingOffset(), 3 },
+    };
+    for (const Place &place : places)
+    {
+        std::vector<std::uint8_t> frame = *place.frame;
+        frame[place.at] = 200;
         Decoder decoder;
         Reasons reasons;
-        CHECK_MSG(Refusal::NONE == decoder.decode(frame.data(), frame.size(), reasons), describe(decoder.lastRefusal()));
-        return reasons;
-    };
-    std::vector<std::uint8_t> gate = JAVA_ADMISSION_STATE;
-    const std::size_t bitsAt = 8 + money::AdmissionState::gateReasonsEncodingOffset();
-    gate[8 + money::AdmissionState::gateReasonEncodingOffset()] = 20;
-    gate[bitsAt] = 0;
-    gate[bitsAt + 1] = 0x20; // NO_MATCHING
-    gate[bitsAt + 2] = 0x10; // bit 20, no name
-    gate[bitsAt + 3] = 0;
-    CHECK((decoded(gate).gates == std::vector<std::uint32_t>{ (1u << 13) | (1u << 20), 20u }));
-
-    std::vector<std::uint8_t> report = JAVA_CORE_CONFIG_REPORT;
-    report[8 + money::CoreConfigReport::gateReasonsEncodingOffset() + 2] |= 0x10;
-    const std::size_t market = 8 + getU16(report, 0) + 4;
-    report[market + money::CoreConfigReport::Markets::gateReasonsEncodingOffset() + 2] |= 0x10;
-    const std::vector<std::uint32_t> gates = decoded(report).gates;
-    CHECK(gates.size() >= 2 && 0 != (gates[0] & (1u << 20)) && 0 != (gates[1] & (1u << 20)));
-
-    for (const std::uint8_t raw : { 50, 200 })
-    {
-        std::vector<std::uint8_t> frame = JAVA_ORDER_REJECT;
-        frame[8 + money::OrderReject::reasonEncodingOffset()] = raw;
-        CHECK((decoded(frame).rejects == std::vector<int>{ raw }));
-        frame = JAVA_ORDER_EVENT;
-        frame[8 + money::OrderEvent::reasonEncodingOffset()] = raw;
-        CHECK((decoded(frame).events == std::vector<int>{ raw }));
-        frame = JAVA_DEPOSIT_REJECT;
-        frame[8 + money::DepositReject::reasonEncodingOffset()] = raw;
-        CHECK((decoded(frame).rejects == std::vector<int>{ raw }));
-        frame = JAVA_WITHDRAW_REJECT;
-        frame[8 + money::WithdrawReject::reasonEncodingOffset()] = raw;
-        CHECK((decoded(frame).rejects == std::vector<int>{ raw }));
+        const Refusal r = decoder.decode(frame.data(), frame.size(), reasons);
+        CHECK_MSG(Refusal::NONE == r && place.answers == reasons.seen.size() && 200 == reasons.seen.front(),
+            std::string(place.what) + ": a refusal with an unknown reason was lost, " + nameOf(r));
     }
+    CHECK(!named(static_cast<money::CoreRejectReason::Value>(200)) && named(money::CoreRejectReason::EXCHANGE_HELD) &&
+        named(money::CoreRejectReason::NONE) && !named(money::CoreRejectReason::NULL_VALUE));
+    CHECK(!named(static_cast<money::RejectReason::Value>(200)) && named(money::RejectReason::EXCHANGE_SEALED));
+    CHECK("reason 200" == logName(static_cast<money::RejectReason::Value>(200)) &&
+        "EXCHANGE_HELD" == logName(money::CoreRejectReason::EXCHANGE_HELD));
 }
 
 TEST(wire_a_bad_value_in_the_last_entry_delivers_nothing)
@@ -422,12 +481,12 @@ TEST(wire_an_ignored_template_is_still_checked)
         putU16(v9, 6, 9);
         expectRefused(name + " v9", v9, Refusal::WRONG_VERSION,
             "template " + std::to_string(getU16(*g.frame, 2)) + " " + name);
-        std::vector<std::uint8_t> v13 = *g.frame;
-        putU16(v13, 6, 13);
-        expectRefused(name + " v13", v13, Refusal::WRONG_VERSION);
-        std::vector<std::uint8_t> v15 = *g.frame;
-        putU16(v15, 6, 15);
-        expectRefused(name + " v15", v15, Refusal::WRONG_VERSION);
+        std::vector<std::uint8_t> v14 = *g.frame;
+        putU16(v14, 6, 14);
+        expectRefused(name + " v14", v14, Refusal::WRONG_VERSION);
+        std::vector<std::uint8_t> v16 = *g.frame;
+        putU16(v16, 6, 16);
+        expectRefused(name + " v16", v16, Refusal::WRONG_VERSION);
         std::vector<std::uint8_t> schema = *g.frame;
         putU16(schema, 4, 1);
         expectRefused(name + " schema 1", schema, Refusal::WRONG_SCHEMA);

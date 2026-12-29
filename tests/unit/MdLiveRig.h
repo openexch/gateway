@@ -6,7 +6,10 @@
 // read (MarketDataTest.cpp).
 
 #include <cstdint>
+#include <cstring>
+#include <deque>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -14,6 +17,7 @@
 #include "gateway/common/Readiness.h"
 
 #include "BookCore.h"
+#include "MarketDataFeed.h"
 #include "TradeCore.h"
 
 namespace mdlive {
@@ -73,7 +77,12 @@ inline std::vector<TradeRow> seedTrades()
 inline MarketSeed seedOf(const std::vector<TradeRow> &trades, std::size_t recent)
 {
     MarketSeed seed;
-    for (const int id : { 1, 2, 3 })
+    std::set<int> ids = { 1, 2, 3 };
+    for (const TradeRow &t : trades)
+    {
+        ids.insert(t.marketId); // the writer reads every market the relations hold
+    }
+    for (const int id : ids)
     {
         MarketSeed::Market m;
         m.marketId = id;
@@ -99,12 +108,117 @@ inline MarketSeed seedOf(const std::vector<TradeRow> &trades, std::size_t recent
     return seed;
 }
 
+// The meEpoch the ME's golden heartbeat carries: the epoch every rig's market data has unless a case says otherwise.
+std::int64_t heartbeatEpoch();
+// The golden heartbeat with another epoch.
+std::vector<std::uint8_t> heartbeatOf(std::int64_t epoch);
+
+// What the library's reader asks of a cluster client: one session, and the stream's frames in order.
+struct ClientStub
+{
+    explicit ClientStub(const std::int64_t &clock) : now(clock) {}
+    bool hasSession() const noexcept { return open; }
+    std::uint64_t sessionEpoch() const noexcept { return sessions; }
+    std::int64_t leadershipTermId() const noexcept { return term; }
+    std::int64_t nanoTime() const noexcept { return now; }
+    bool isMarketDataConnected() const noexcept { return open && subscribed; }
+    bool isMarketDataSubscribed() const noexcept { return open && subscribed; }
+    std::uint64_t marketDataSubscriptions() const noexcept { return subscriptions; }
+    void renewMarketData() // what the closed subscription had not handed over is lost
+    {
+        stream.clear();
+        subscriptions++;
+    }
+    template<typename Handler>
+    int pollMarketData(Handler &&handler, int limit)
+    {
+        int n = 0;
+        while (subscribed && n < limit && !stream.empty())
+        {
+            const std::vector<std::uint8_t> frame = std::move(stream.front());
+            stream.pop_front();
+            n++;
+            handler(cluster_tools::client::EgressFragment{ frame.data(), frame.size(), 1 });
+        }
+        return n;
+    }
+
+    const std::int64_t &now;
+    bool open = true;
+    bool subscribed = true; // false: the session is open, its market data subscription is refused
+    std::uint64_t sessions = 1;
+    std::uint64_t subscriptions = 1;
+    std::int64_t term = 1;
+    std::deque<std::vector<std::uint8_t>> stream;
+};
+
+// The ME as the duty thread meets it: a session (open in term 1 from the start) and its market data stream, through
+// the feed the binary uses.
+struct Me
+{
+    Me(BookCore &c, MdStats &s, const std::int64_t &clock) : core(c), stats(s), client(clock), feed(client, c, s, 15'000) {}
+    void up(std::int64_t term)
+    {
+        client.open = true;
+        client.sessions++;
+        client.term = term;
+        client.renewMarketData(); // a session has a subscription of its own
+        core.onSessionUp(client.now);
+        feed.poll(64, client.now);
+    }
+    void leader(std::int64_t term) // the session learns of a new leader
+    {
+        client.term = term;
+        feed.poll(64, client.now);
+        core.onSessionLeader(client.now);
+    }
+    void down()
+    {
+        client.open = false;
+        core.onSessionEnd(client.now);
+    }
+    void egress(const std::vector<std::uint8_t> &frame, std::int64_t frameTerm)
+    {
+        feed.onEgress(frame.data(), frame.size(), frameTerm, client.now);
+        feed.poll(64, client.now);
+    }
+    // one market data frame, sent by the leader of `term` in `epoch`
+    void data(std::vector<std::uint8_t> frame, std::int64_t term, std::int64_t epoch)
+    {
+        std::memcpy(frame.data() + 8, &term, sizeof term);
+        std::memcpy(frame.data() + 16, &epoch, sizeof epoch);
+#ifdef MD_NC_NO_STREAM_RULES
+        core.onMarketData(frame.data(), frame.size(), client.now); // control build only: past the library's reader
+#else
+        client.stream.push_back(std::move(frame));
+        feed.poll(64, client.now);
+#endif
+    }
+    // one market data frame as it is, with nothing stamped into it, for the frames that have no room for it
+    void raw(std::vector<std::uint8_t> frame)
+    {
+        client.stream.push_back(std::move(frame));
+        feed.poll(64, client.now);
+    }
+    bool lost() { return feed.takeBehind(client.now); } // the feed gives the session up
+    // the feed takes a new subscription; `traded`: the history holds a trade of this genesis
+    bool renewed(bool traded)
+    {
+        return feed.renewSilent(client.now, [traded] { return traded; });
+    }
+
+    BookCore &core;
+    MdStats &stats;
+    ClientStub client;
+    MarketDataFeed<ClientStub> feed;
+};
+
 struct LiveRig
 {
     explicit LiveRig(std::vector<int> expected = { 1, 2, 3 }, std::size_t recent = 3, std::size_t history = 4) :
-        core(BookCoreSettings{ expected, MarketDataReadyBounds{ 10'000, 15'000 } }, stats, [this] { return wallUs; }),
-        trades(TradeCoreSettings{ expected, recent, history, 20, 1000 }, [this] { return wallUs; }, [this] { return now; }),
-        recentTrades(recent)
+        served(expected), core(BookCoreSettings{ expected, MarketDataReadyBounds{ 10'000, 15'000 } }, served, stats, [this] { return wallUs; }),
+        trades(TradeCoreSettings{ expected, recent, history, 20, 1000 }, [this] { return wallUs; }),
+        recentTrades(recent), me(core, stats, now)
     {
         core.attachTrades(&trades);
     }
@@ -116,8 +230,9 @@ struct LiveRig
     }
     void egress(const std::vector<std::uint8_t> &frame)
     {
-        core.onEgress(frame.data(), frame.size(), 1, 1, now);
+        me.egress(frame, 1);
     }
+    void data(const std::vector<std::uint8_t> &frame) { me.data(frame, 1, heartbeatEpoch()); }
     // the trade path starts from the market history (the writer read it) and the duty cycle runs
     void start(const std::vector<TradeRow> &history)
     {
@@ -136,9 +251,11 @@ struct LiveRig
     std::int64_t wallUs = (T0 + 150'000) * 1000; // the wall clock, epoch microseconds
     std::int64_t now = 5'000 * MS;
     MdStats stats;
+    ServedMarkets served; // before core: the core keeps a reference
     BookCore core;
     TradeCore trades;
     std::size_t recentTrades;
+    Me me;
 };
 
 }

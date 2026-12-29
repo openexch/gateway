@@ -246,7 +246,8 @@ public:
         money::CoreConfigReport r;
         r.wrapAndApplyHeader(reinterpret_cast<char *>(b.data()), 0, b.size())
             .correlationId(correlationId).configVersion(configVersion).behaviorVersion(4).limitsVersion(1)
-            .requestTtlMs(requestTtlMs).requestPerUserCap(256).orderEventRingCapacity(65536)
+            .orderRequestTtlMs(orderRequestTtlMs).moneyRequestTtlMs(moneyRequestTtlMs).orderEventRingCapacity(65536)
+            .maxRememberedRequests(200'000).maxUsers(20'000).maxOpenOrders(20'000)
             .gateState(globalGate);
         r.gateReasons().clear().admin(money::GateState::SUSPENDED == globalGate);
         r.asOfLogPosition(logPosition);
@@ -406,7 +407,8 @@ public:
     bool answerQueries = true;
     std::uint32_t configVersion = 3;
     money::GateState::Value globalGate = money::GateState::OPEN;
-    std::int64_t requestTtlMs = 900'000;
+    std::int64_t orderRequestTtlMs = 60'000;
+    std::int64_t moneyRequestTtlMs = 900'000;
     std::int64_t logPosition = 1000;
 
     // what the core saw

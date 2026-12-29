@@ -89,6 +89,7 @@ CORE_PROFILE_ENV["CORE_ARCHIVE_READER_KEY_IDS"] = GATEWAY_KEY.split(":")[0]
 # Mirror Core KitTestSettings.MEMBER for the embedded three-member fixture.
 CORE_PROFILE_ENV.update(
     CORE_ROLE="member", CORE_AUTH_CREDENTIAL=MEMBER_KEY, TRANSPORT_DRIVER_MODE="embedded",
+    CORE_MAX_CLIENT_SESSIONS="100",
     TRANSPORT_IDLE_MODE="backoff", TRANSPORT_DRIVER_THREADING="shared",
     TRANSPORT_TERM_LENGTH="4m", TRANSPORT_LOG_TERM_LENGTH="16m", TRANSPORT_SNAPSHOT_TERM_LENGTH="8m",
     ENGINE_SHUTDOWN_TIMEOUT_MS="4000",
@@ -231,6 +232,9 @@ class SessionProc:
 
 
 class Cluster:
+    HOSTS = ["localhost"] * 3
+    ENV = {}  # settings of a case, over the profile
+
     def __init__(self, args, work):
         self.args = args
         self.work = work
@@ -257,13 +261,17 @@ class Cluster:
     def driver_dir(self, i):
         return os.path.join(self.shm, f"aeron-core-{i}-driver")
 
+    def addresses(self, i):
+        """The hosts of the three members as member i lists them."""
+        return self.HOSTS
+
     def start_member(self, i, restart=False):
         base = self.args.port_base
         d = os.path.join(self.work, f"core{i}")
         os.makedirs(d, exist_ok=True)
-        env = dict(os.environ, CLUSTER_NODE=str(i), CLUSTER_ADDRESSES="localhost,localhost,localhost",
+        env = dict(os.environ, CLUSTER_NODE=str(i), CLUSTER_ADDRESSES=",".join(self.addresses(i)),
                    CLUSTER_PORT_BASE=str(base), CLUSTER_PORT_STRIDE="100", BASE_DIR=d, CORE_AUTH_KEYS=CORE_KEYS,
-                   AERON_DIR=self.driver_dir(i), CORE_NODE_PORT=str(node_port(base, i)), **CORE_PROFILE_ENV)
+                   AERON_DIR=self.driver_dir(i), CORE_NODE_PORT=str(node_port(base, i)), **{**CORE_PROFILE_ENV, **self.ENV})
         with open(os.path.join(self.work, f"core{i}.log"), "a" if restart else "w") as log:
             p = subprocess.Popen([NODE_JAVA] + JAVA_OPTS + ["-jar", self.args.core_jar],
                                  env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -302,11 +310,19 @@ def probe(args, verb, **kv):
     return r.returncode, (json.loads(answer[-1]) if answer else None)
 
 
+def core_limits(args, version=1, ring=65_536, open_orders=200_000, requests=1_000_000, order_ttl_ms=900_000):
+    """The core's limits record: before the first one the core takes no deposit and does not open the gate. True once it
+    is recorded. The order window is long by default, so that no replay in a test runs out of it."""
+    rc, _ = probe(args, "core-limits", version=version, order_ttl_ms=order_ttl_ms, money_ttl_ms=900_000, ring=ring,
+                  requests=requests, users=200_000, open_orders=open_orders)
+    return rc == 0
+
+
 class Matching:
     """gw_stream_it_bridge: the stand-in for the matching side, one process per cluster, kept for the whole run. It holds
     the FORWARDER and the BRIDGE session the core wants before it takes an order (without either the gate closes with
-    NO_MATCHING after 5 s) and answers the start check of a leader that started from its own disk. bind() sends the ME's
-    genesis record, trade() fills two orders."""
+    NO_MATCHING after 5 s) and answers the start check of a leader that started from its own disk; operator_passes() is the
+    person who then opens the exchange. bind() sends the ME's genesis record, trade() fills two orders."""
 
     def __init__(self, args, driver_dir, ingress, work):
         self.args = args
@@ -315,7 +331,8 @@ class Matching:
                                    driver_dir, "--ingress", ingress, "--host", "127.0.0.1", "--instance", "79"],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True,
                                   env=dict(os.environ, CORE_AUTH_CREDENTIAL=BRIDGE_KEY,
-                                           GW_IT_FORWARDER_CREDENTIAL=FORWARDER_KEY))
+                                           GW_IT_FORWARDER_CREDENTIAL=FORWARDER_KEY,
+                                           GW_IT_OPERATOR_CREDENTIAL=ADMIN_KEY))
         self.lines = []
         self.lock = threading.Lock()
         threading.Thread(target=self._read, daemon=True).start()
@@ -357,6 +374,15 @@ class Matching:
                 return True
             time.sleep(0.5)
         return False
+
+    def operator_passes(self, timeout=30):
+        """The operator's part of the open start check; True once the core says that the check is closed."""
+        before = self.count("PASSED ")
+        self._send("pass")
+        end = time.time() + timeout
+        while time.time() < end and self.count("PASSED ") == before:
+            time.sleep(0.05)
+        return self.count("PASSED ") > before
 
     def trade(self, trade_id, taker, taker_user, maker, maker_user, price, qty, taker_is_buy):
         self._send(f"trade {trade_id} 1 {taker} {taker_user} {maker} {maker_user} {price} {qty} "
@@ -448,13 +474,14 @@ def run(args, cluster):
     rc, _ = probe(args, "risk", version=1, market=1, min_qty=1, max_qty=10**6 * FP, collar_bps=5000, per_sec=1000,
                   max_open=5000, slippage_bps=100)
     check(rc == 0, "risk row for market 1 accepted")
+    check(core_limits(args), "the limits record accepted")
     cluster.matching = Matching(args, args.driver_dir, args.ingress, args.work)
     check(cluster.matching.bind(7), "matching connected, the ME feed bound to genesis 7")
     rc, _ = probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
     s = a.wait_status(lambda s: s["notReady"] == [], 15)
     check(rc == 0 and s["gateOpen"] and s["notReady"] == [], "gate OPEN with config and keepalive: ready",
           json.dumps(s))
-    check(s["windowMs"] > 0, "the idempotence window is read from the core (requestTtlMs)", json.dumps(s))
+    check(s["windowMs"] > 0, "the idempotence window is read from the core (orderRequestTtlMs)", json.dumps(s))
     rc, _ = probe(args, "deposit", user=1001, asset=0, amount=10**7 * FP, rh=9, rl=1)
     check(rc == 0, "deposit for user 1001")
 

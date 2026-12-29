@@ -17,6 +17,7 @@
 
 #include <boost/json.hpp>
 
+#include "AcceptedSocket.h"
 #include "Check.h"
 #include "HttpClient.h"
 #include "MemoryStore.h"
@@ -239,6 +240,30 @@ TEST(http_listener_refuses_non_loopback_plaintext)
     HttpServer server(settings, [](std::shared_ptr<HttpExchange>) {});
     std::string error;
     CHECK_MSG(!server.bind(error) && std::string::npos != error.find("loopback"), error);
+}
+
+// The accepted socket sends a small answer at once, also while the client has not acknowledged the one before.
+TEST(http_accepted_socket_no_delay)
+{
+    HttpServerSettings settings;
+    settings.host = "127.0.0.1";
+    settings.port = 0;
+    HttpServer server(settings, [](std::shared_ptr<HttpExchange>) {});
+    std::string error;
+    CHECK_MSG(server.bind(error), error);
+    server.start();
+    boost::asio::io_context ioc;
+    boost::asio::ip::tcp::socket client(ioc);
+    client.connect({ boost::asio::ip::make_address("127.0.0.1"), server.boundPort() });
+    std::optional<bool> noDelay;
+    for (int i = 0; i < 400 && !noDelay.value_or(false); ++i) // the accept (and its option) follows the connect
+    {
+        noDelay = gwtest::acceptedNoDelay(client.native_handle());
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK_MSG(noDelay.has_value(), "the accepted socket was not found");
+    CHECK_MSG(noDelay.value_or(false), "an accepted HTTP socket waits for the client's ACK");
+    server.stop(2000);
 }
 
 }

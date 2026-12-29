@@ -34,10 +34,13 @@
 //      starts (first_journal_seq); above 1 the history is partial (md_history_partial 1). A read that resumed from a
 //      memo is not believed: read again from the chain start.
 //   3. seq <= read position - 1: SKIP (already read; committed or pending).
-//   4. seq == the next one: TAKE. Record 1 is decoded without its parties (journal_codec, the four order ids and the two
-//      user ids are never read); records 2 to 5 only advance the sequence, their fields are never read. A trade of a
-//      market outside MD_EXPECTED_MARKETS is the halt UNKNOWN_MARKET: not stored, not skipped, the read position stays
-//      on it until a restart with the market in the set. A takerIsBuy byte that is neither 0 nor 1 is SOURCE_SCHEMA.
+//   4. seq == the next one: TAKE. Record 1 is decoded without its parties (journal_codec, the four order ids and the
+//      two user ids are never read); every other record the gate admits (2 to 5, and 6 MarketAdded from journal
+//      version 3 on) only advances the sequence, its fields are never read. A trade of any market 1..64 is taken, in
+//      MD_EXPECTED_MARKETS or not (the ME may add one while this process runs): a stored row is the record's own
+//      market id and exact integers, nothing of the market's definition. A trade of a market id outside 1..64 is the
+//      halt UNKNOWN_MARKET: not stored, not skipped, the read position stays on it. A takerIsBuy byte that is neither
+//      0 nor 1 is SOURCE_SCHEMA.
 //   5. seq > the next one: this source does not hold the next record. Believed only on a read from the chain start:
 //      the first record of such a read is BELOW_RANGE (the source's prefix is gone), a later one a HOLE. On a read from
 //      a memo it is RE_READ (the memo is dropped, the source read again from its chain start).
@@ -47,9 +50,14 @@
 //   JOURNAL_PREFIX_PURGED  every source begins above the next record: the records were purged before they were stored.
 //                          A latch (the console's marketdata-reset is the exit; the history then starts partial)
 //   EPOCH_MISMATCH         above; a latch
-//   SOURCE_SCHEMA          a frame of another journal schema (the archive gate refuses it: schema 4 version 2 only) or
-//                          another order schema on the ME egress (13 only); never decoded by guess; a latch
+//   SOURCE_SCHEMA          a frame of another journal schema (the archive gate refuses it: schema 4 versions 2 and 3
+//                          only, and record 6 only from version 3) or another order schema on the ME egress; never decoded
+//                          by guess; a latch
 //   UNKNOWN_MARKET         above; a latch
+//   HISTORY_CONFLICT       a trade id comes again with other content than the stored trade: the engine lost the end of
+//                          its log and gave the id again, so stored trades never happened. Found at the commit, which
+//                          is rolled back; the detail names the first such record. A latch, found again at every start
+//                          (a reset of the market history is the exit)
 // A halt stops the whole trade path: no trade is handed to the live path while one is set. The book path serves under
 // every halt. Records taken before the halt still commit.
 
@@ -65,6 +73,7 @@ enum class MdHalt : std::uint8_t
     JOURNAL_PREFIX_PURGED,
     SOURCE_SCHEMA,
     UNKNOWN_MARKET,
+    HISTORY_CONFLICT,
     COUNT
 };
 const char *nameOf(MdHalt halt) noexcept;
@@ -95,7 +104,7 @@ struct ForwardInput
 };
 Forward forwardRule(const ForwardInput &in) noexcept;
 
-// What a taken record is (template 1 decoded without parties; 2..5 advance only).
+// What a taken record is (template 1 decoded without parties; every other one advances only).
 enum class Taken : std::uint8_t
 {
     TRADE,
@@ -103,9 +112,9 @@ enum class Taken : std::uint8_t
     UNKNOWN_MARKET,
     BAD_RECORD // a record 1 that does not decode, or a takerIsBuy byte that is not 0 or 1
 };
-// `expectedMarkets`: MD_EXPECTED_MARKETS. `out` is set for TRADE and UNKNOWN_MARKET.
+// `out` is set for TRADE and UNKNOWN_MARKET.
 Taken takeRecord(const std::uint8_t *frame, std::size_t length, std::uint16_t templateId,
-    const std::vector<int> &expectedMarkets, TradeRow &out) noexcept;
+    TradeRow &out) noexcept;
 
 // ---- the halts of the trade path (md-duty)
 
@@ -136,7 +145,7 @@ struct MdState
     bool operator==(const MdState &) const = default;
 };
 
-// One record read and not yet committed: a trade, or a run of records 2..5 (only their last sequence is kept).
+// One record read and not yet committed: a trade, or a run of other records (only their last sequence is kept).
 struct PendingEntry
 {
     std::int64_t seq = 0;
@@ -161,8 +170,8 @@ struct CommitBatch
     PendingEntry last;                       // the last entry (its source position proves the cursor)
 };
 
-// The memory state of the live path as the relations hold it at the commit cursor md_state was read at: per expected
-// market the newest MD_RECENT_TRADES trades and the 1m candles a subscriber's history and the 24 h ticker need (the
+// The memory state of the live path as the relations hold it at the commit cursor md_state was read at: per served
+// market (the expected ones and every other one the relations hold) the newest MD_RECENT_TRADES trades and the 1m candles a subscriber's history and the 24 h ticker need (the
 // newest MD_CANDLE_HISTORY buckets and every bucket of the last 24 h), each oldest first. Read by the writer on the
 // connection that holds the writer lock, right after md_state, so nothing was committed in between.
 struct MarketSeed
@@ -191,7 +200,7 @@ public:
     explicit TradeLedger(std::size_t capacity) : m_capacity(capacity) {}
 
     // ---- md-duty
-    // False when the list holds `capacity` entries (the follower stops reading; nothing is dropped). A record 2..5 that
+    // False when the list holds `capacity` entries (the follower stops reading; nothing is dropped). Another record that
     // follows another one is folded into it and always fits.
     bool push(const PendingEntry &e);
     // The epoch and first record an empty history binds with its first commit.
@@ -203,8 +212,10 @@ public:
     // The next batch, at most `max` entries; empty `trades` and `entries` 0 when nothing is pending. Needs the state.
     bool nextBatch(std::size_t max, CommitBatch &out) const;
     void committed(const CommitBatch &batch);
-    // Waits until `max` entries are pending, the stop flag is set or `timeoutMs` passed.
-    void waitForWork(std::size_t max, std::int64_t timeoutMs);
+    // Waits until nextBatch has something, wake is called or `timeoutMs` passed.
+    void waitForWork(std::int64_t timeoutMs);
+    // Waits `ms` whatever is pending (the retry after a failure); wake ends it.
+    void pause(std::int64_t ms);
     void wake();
 
     // ---- both (and the admin thread)
@@ -227,8 +238,13 @@ public:
     std::atomic<std::int64_t> firstSeq{ 0 };       // 0 = none yet
     void setError(const std::string &text);
     std::string lastError() const;
+    // MdHalt::HISTORY_CONFLICT, from the writer to md-duty: set once, the writer commits nothing after it.
+    void setConflict(const std::string &detail);
+    std::optional<std::string> conflict() const;
 
 private:
+    bool committable() const; // m_lock held: nextBatch would return true
+
     mutable std::mutex m_lock;
     std::condition_variable m_cv;
     std::size_t m_capacity;
@@ -245,6 +261,7 @@ private:
     std::atomic<bool> m_stateKnown{ false };
     bool m_woken = false;
     std::string m_lastError;
+    std::optional<std::string> m_conflict;
 };
 
 // The live path's view of a trade (the tape frames it): handed on once, in journal order, never while a halt is set.

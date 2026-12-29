@@ -11,11 +11,11 @@ Checks, with the treasury lane off (gateway A):
   read    GET /orders lists it; GET /orders/{id} answers it
   cancel  DELETE: 200 PENDING_CANCEL; a cancel of another user's order: 404 and the order stays open; an unknown id: 404
   bulk    {orderIds} with own open, own closed (an armed stop, cancelled), foreign and unknown ids: CANCEL_PENDING,
-        NOT_FOUND (the core keeps no terminal order: a closed order answers UNKNOWN_ORDER), NOT_FOUND, NOT_FOUND, and
-        zero requestId entries consumed (the user holds two entries, its two keyed creates: the core counts order
-        requests against the per-user cap, never a deposit; with the cap set to 3 exactly one more keyed create fits
-        after the bulk cancels);
+        NOT_FOUND (the core keeps no terminal order: a closed order answers UNKNOWN_ORDER), NOT_FOUND, NOT_FOUND;
         {all:true} above GATEWAY_BULK_CANCEL_MAX: truncated with remaining
+  full  at the limit of open orders a create is 503 EXCHANGE_FULL without Retry-After and a cancel is taken; at the limit
+        of remembered requests a create is 503 EXCHANGE_FULL with Retry-After, every keyed cancel is taken, also past the
+        core's reserve (then without its key), and the same create is taken once older requests are forgotten
   stored  a keyFinal true reject (SIZE_TOO_LARGE) replays under its key after the risk limit is raised, a new key is
         evaluated again; a keyFinal false reject (GATE_CLOSED) is evaluated again under the same key
   balances  GET /balances: every asset of the config, the hold locked
@@ -34,6 +34,7 @@ usage: rest_it.py --bin-dir <build>/bin --core-jar <core-cluster.jar> --probe-ja
                   --mode embedded|external --work <dir> [--port-base N]
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
@@ -205,6 +206,54 @@ def wait_status(gw, pred, timeout):
         time.sleep(0.2)
 
 
+def requests_full(args, gateways, version, order):
+    user, bound, window_ms = 1005, 1000, 30_000
+    gw = Gateway(args, None, "gateway-full", 84, {"GATEWAY_PRINCIPAL_RATE": "100000/s", "GATEWAY_PRINCIPAL_BURST": "100000"})
+    gateways.append(gw)
+    if not check(gw.wait_ready("/ready", 120), "requests full: a gateway with room in its own budgets is ready"):
+        return
+    check(session_it.core_limits(args, version=version, requests=bound, order_ttl_ms=window_ms),
+          f"requests full: the limits record with {bound} remembered requests and a window of {window_ms} ms")
+
+    def create(key):
+        return http(gw.public, "/api/v2/orders", "POST", order, user=user, key=key)
+
+    begun = time.monotonic()
+    with ThreadPoolExecutor(16) as pool:
+        answers = list(pool.map(create, [str(uuid.uuid4()) for _ in range(bound)]))
+        filled = time.monotonic() - begun
+        taken = [body["orderId"] for status, body, _ in answers if status == 201]
+        refused = [(status, body) for status, body, _ in answers if status != 201]
+        check(len(taken) >= 600 and refused and all(
+            status == 503 and body["code"] == "EXCHANGE_FULL" and body["reason"] == "TOO_MANY_PENDING_REQUESTS"
+            and body["keyFinal"] is False for status, body in refused),
+            f"requests full: {len(taken)} creates taken in {filled:.1f} s, then 503 EXCHANGE_FULL", str(refused[:1]))
+        again = str(uuid.uuid4())
+        status, body, raw = create(again)
+        check(status == 503 and body["code"] == "EXCHANGE_FULL" and "room comes back by itself" in body["error"],
+              "requests full: a create is refused and told that waiting helps", raw)
+        # the core remembers a quarter more for cancels: more than that, so the last ones go without their key
+        cancels = [(order_id, str(uuid.uuid4())) for order_id in taken[:bound // 4 + 100]]
+        answers = list(pool.map(lambda c: http(gw.public, f"/api/v2/orders/{c[0]}", "DELETE", user=user, key=c[1]), cancels))
+    bad = [raw for status, _, raw in answers if status != 200]
+    check(not bad, f"requests full: all {len(cancels)} keyed cancels are taken", str(bad[:2]))
+    # a key the core remembers is refused for another order, a forgotten one is not
+    known = [http(gw.public, "/api/v2/orders/987654321", "DELETE", user=user, key=key)[0] for _, key in (cancels[0], cancels[-1])]
+    check(known == [409, 404], "requests full: the first cancel's key is remembered, the last one's is not", str(known))
+    status, body, raw = create(again)
+    check(status == 503, "requests full: still no room for a create", raw)
+    end = time.monotonic() + 3 * window_ms / 1000
+    while status == 503 and time.monotonic() < end:
+        time.sleep(0.5)
+        status, body, raw = create(again)
+    check(status == 201 and body["duplicate"] is False and time.monotonic() - begun >= window_ms / 1000,
+          f"requests full: room again after the window ({time.monotonic() - begun:.0f} s), the same key is taken", raw)
+    check(session_it.core_limits(args, version=version + 1), "requests full: the limits record of before")
+    no_refused(gw, "full")
+    gw.stop()
+    gateways.remove(gw)
+
+
 def run(args, cluster, gateways):
     FP = session_it.FP
     a = Gateway(args, None, "gateway-a", 81, {})
@@ -217,6 +266,7 @@ def run(args, cluster, gateways):
                               genesis=7, wire=session_it.MONEY_WIRE, **session_it.MARKET)
     rc3, _ = session_it.probe(args, "risk", version=1, market=1, min_qty=1, max_qty=10**6 * FP, collar_bps=5000,
                               per_sec=1000, max_open=5000, slippage_bps=100)
+    limits = session_it.core_limits(args)
     ingress = f"0=localhost:{args.port_base + 2},1=localhost:{args.port_base + 102},2=localhost:{args.port_base + 202}"
     # a new exchange: nothing is connected for matching, so the operator's OPEN is refused and /status says both reasons
     unmatched = wait_status(a, lambda s: s["reasons"] == ["GENESIS", "NO_MATCHING"], 30)
@@ -232,7 +282,7 @@ def run(args, cluster, gateways):
     rc6, _ = session_it.probe(args, "deposit", user=1002, asset=0, amount=10**7 * FP, rh=9, rl=12)
     rc7, _ = session_it.probe(args, "deposit", user=1004, asset=0, amount=10**7 * FP, rh=9, rl=13)
     rc8, _ = session_it.probe(args, "deposit", user=1005, asset=0, amount=10**7 * FP, rh=9, rl=14)
-    check(bound and all(rc == 0 for rc in (rc1, rc2, rc3, rc4, rc5, rc6, rc7, rc8)),
+    check(bound and limits and all(rc == 0 for rc in (rc1, rc2, rc3, rc4, rc5, rc6, rc7, rc8)),
           "core configured, ME feed bound, gate open, users 1001, 1002, 1004 and 1005 funded")
     check(a.wait_ready("/ready", 30), "gateway A ready")
 
@@ -304,10 +354,6 @@ def run(args, cluster, gateways):
     check(status == 201 and status2 == 201, "user 1004: a resting order and an armed stop", raw + " " + raw2)
     status, body, raw = http(a.public, f"/api/v2/orders/{armed}", "DELETE", user=bu)  # an armed stop ends at its cancel
     check(status == 200 and body["status"] == "PENDING_CANCEL", "user 1004: the armed stop cancelled (now closed)", raw)
-    # user 1004 holds two requestId entries (its two keyed creates; its funding deposit is not counted and the unkeyed
-    # cancel takes none): with the per-user cap at 3 exactly one more fits, unless the bulk cancels below take an entry
-    rc, _ = session_it.probe(args, "core-limits", version=1, ttl_ms=900_000, cap=3, ring=65_536)
-    check(rc == 0, "core limits: the per-user request cap set to 3")
     status, body, raw = http(a.public, "/api/v2/orders/cancel", "POST", {"orderIds": [own_open, armed]}, user=bu)
     states = [r["state"] for r in body["results"]] if status == 200 and body else []
     # the core keeps no terminal order: the cancelled stop answers UNKNOWN_ORDER, so own closed reads NOT_FOUND
@@ -318,13 +364,27 @@ def run(args, cluster, gateways):
     states = [r["state"] for r in body["results"]] if status == 200 and body else []
     check(status == 200 and states == ["NOT_FOUND", "NOT_FOUND"] and body["accepted"] == 0,
           "bulk cancel: foreign NOT_FOUND, unknown NOT_FOUND", raw)
-    answers = [http(a.public, "/api/v2/orders", "POST", order, user=bu, key=str(uuid.uuid4())) for _ in range(2)]
-    codes = [x[0] for x in answers]
-    check(codes == [201, 429] and answers[1][1]["reason"] == "TOO_MANY_PENDING_REQUESTS",
-          "bulk cancel: zero requestId entries consumed (cap 3, two held: one more keyed create fits, then refused)",
-          " | ".join(x[2] for x in answers))
-    rc, _ = session_it.probe(args, "core-limits", version=2, ttl_ms=900_000, cap=256, ring=65_536)
-    check(rc == 0, "core limits: the per-user request cap back to 256")
+    status, body, raw = http(a.public, "/api/v2/orders", "POST", order, user=bu, key=str(uuid.uuid4()))
+    full_cancel = body["orderId"] if status == 201 and body else "0"
+    # the whole exchange full: the lowest bound of open orders the core takes is the number there is (it refuses one below)
+    version, low, high = 2, 1, 256
+    while low < high:
+        middle = (low + high) // 2
+        if session_it.core_limits(args, version=version, open_orders=middle):
+            version, high = version + 1, middle
+        else:
+            low = middle + 1
+    full = session_it.core_limits(args, version=version, open_orders=high)
+    key = str(uuid.uuid4())
+    status, body, raw = http(a.public, "/api/v2/orders", "POST", order, user=bu, key=key)
+    check(full and status == 503 and body["code"] == "EXCHANGE_FULL" and body["reason"] == "TOO_MANY_OPEN_ORDERS"
+          and body["keyFinal"] is False, f"full at {high} open orders: a create is 503 EXCHANGE_FULL", raw)
+    status, body, raw = http(a.public, f"/api/v2/orders/{full_cancel}", "DELETE", user=bu, key=str(uuid.uuid4()))
+    check(status == 200, "full: a keyed cancel is taken", raw)
+    raised = session_it.core_limits(args, version=version + 1)
+    limits_version = version + 2
+    status, body, raw = http(a.public, "/api/v2/orders", "POST", order, user=bu, key=key)
+    check(raised and status == 201 and body["duplicate"] is False, "room again: the same key places the order", raw)
     status, body, raw = http(a.public, "/api/v2/orders/cancel", "POST", {"all": True}, user=1001)
     check(status == 200 and body["requested"] >= 3 and body["truncated"] is True and len(body["results"]) == 2
           and body["remaining"] == body["requested"] - 2, "bulk cancel all:true above the bound: truncated, remaining",
@@ -362,6 +422,9 @@ def run(args, cluster, gateways):
     rows = {r["assetId"]: r for r in body["assets"]} if status == 200 and body else {}
     check(status == 200 and set(assets) <= set(rows) and rows.get("0", {}).get("locked") not in (None, "0")
           and body["asOf"]["logPosition"] > 0, "GET /balances: every asset, the holds locked", raw)
+
+    # ---- the limit of remembered requests, the smallest the core takes, with a short window
+    requests_full(args, gateways, limits_version, order)
 
     # ---- matching goes away and comes back
     mu = 1002

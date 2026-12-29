@@ -31,14 +31,15 @@
 //
 // Requests. submit() takes a command, gives it a correlation id unique for the life of the process, encodes it once and
 // holds it in the request table (bounded by maxInflight; full = OVERLOADED, nothing sent) until its first reply or its
-// deadline (requestTimeoutMs). Every duty cycle offers the waiting requests in submission order, one tryOffer each:
+// deadline (requestTimeoutMs). Every duty cycle offers the waiting requests in submission order, one tryOffer each (a
+// list of their own: a cycle costs nothing per request in flight):
 //   OK                                     the request is in flight
 //   BACK_PRESSURED, NOT_READY, NOT_CONNECTED   nothing was sent; the pass stops and the request is offered again next
 //                                          cycle (NOT_CONNECTED is the normal answer during an election)
 //   CLOSED, MAX_POSITION_EXCEEDED          the session is over; the pass stops, the client reconnects and registers,
 //                                          then the request is offered on the new session inside its deadline
 //   TRANSPORT_ERROR                        not retried: INTERNAL, counted (the frames are fixed length and short, so
-//                                          this is a defect)
+//                                          this is a defect); OUTCOME_UNKNOWN when an earlier offer was sent
 // A request is offered only before its deadline: in the cycle its deadline comes it is never offered (its answer could
 // not come back in time) and ends as "At the deadline" says, in that same cycle. The offer pass and the deadline pass
 // of a cycle read one clock, so no request is offered by the one and expired by the other.
@@ -71,8 +72,9 @@
 // the core broadcasts on CONTROL) is counted by template (wire_ignored) and never logged.
 //
 // Readiness. fillStatus() writes what /ready reads: connected (client CONNECTED), registered (ack), config
-// loaded (a recorded CoreConfig was read), global gate OPEN, the time of the last successful keepalive offer, the
-// timeout streak (deadlines missed in a row; one reply clears it), and the storage-starvation bit.
+// loaded (a recorded CoreConfig was read; its version and log position go to /health), global gate OPEN, the time of
+// the last successful keepalive offer, the timeout streak (deadlines missed in a row; one reply clears it), and the
+// storage-starvation bit.
 //
 // Storage starvation. A connect attempt the media driver refuses for storage space (its detail classified by
 // cluster_tools::runtime::isStorageSpaceError) starts an episode; a successful connect or a failure for another reason
@@ -88,7 +90,7 @@
 //
 // Test-only controls (never in a published build): GW_NC_NOT_CONNECTED_FATAL, GW_NC_REGISTERED_AT_OFFER,
 // GW_NC_NO_REOFFER, GW_NC_LATE_REPLY_BY_KEY, GW_NC_FRESH_KEY, GW_NC_NO_QUERY_BUDGET, GW_NC_ADMINACK_ANY_VERSION,
-// GW_NC_NO_STORAGE_STARVATION, GW_NC_OFFER_PAST_DEADLINE each switch one rule off; tests/CMakeLists.txt names the failure text each must produce.
+// GW_NC_NO_STORAGE_STARVATION, GW_NC_OFFER_PAST_DEADLINE, GW_NC_WALK_THE_TABLE each switch one rule off; tests/CMakeLists.txt names the failure text each must produce.
 
 namespace openexchange { namespace gateway { namespace session {
 
@@ -244,6 +246,8 @@ public:
         s.coreUnknownVersion = m_coreUnknownVersion;
         s.lastKeepaliveOfferNs = m_lastKeepaliveNs;
         s.configLoaded = m_config.current().loaded();
+        s.configVersion = m_config.current().head.configVersion;
+        s.configLogPosition = m_config.asOfLogPosition();
         s.gateOpen = m_config.current().gateOpen();
         const GateView &gate = m_config.current().global;
         s.startCheckMs = m_startCheckSinceNs >= 0 && START_CHECK_BIT == gate.reasons
@@ -280,12 +284,7 @@ public:
     std::size_t held() const { return m_entries.size(); }
     std::size_t inFlight() const
     {
-        std::size_t n = 0;
-        for (const auto &e : m_entries)
-        {
-            n += State::IN_FLIGHT == e.second.state ? 1 : 0;
-        }
-        return n;
+        return m_entries.size() - m_waiting.size();
     }
     std::int64_t lastKeepaliveOfferNs() const { return m_lastKeepaliveNs; }
 
@@ -373,7 +372,7 @@ private:
         r.ticket = e.ticket;
         const std::uint64_t seq = e.ticket;
         m_byCorrelation.emplace(e.correlationId, seq);
-        m_entries.emplace(seq, std::move(e));
+        m_waiting.emplace(seq, &m_entries.emplace(seq, std::move(e)).first->second);
         return r;
     }
 
@@ -517,6 +516,7 @@ private:
     void requeue(Entry &e)
     {
         e.state = State::WAITING;
+        m_waiting.emplace(e.ticket, &e); // back at its place in the submission order
         e.offeredTerm = NO_TERM; // no frame carries it: nothing of the old offer is this request's until it is re-offered
         e.partial = Reply{};
         if (m_snapshotSeq == e.ticket)
@@ -578,14 +578,9 @@ private:
         }
         int work = 0;
         bool queriesWait = false;
-        for (auto it = m_entries.begin(); it != m_entries.end();)
+        for (auto it = m_waiting.begin(); it != m_waiting.end();)
         {
-            Entry &e = it->second;
-            if (State::WAITING != e.state)
-            {
-                ++it;
-                continue;
-            }
+            Entry &e = *it->second;
 #ifndef GW_NC_OFFER_PAST_DEADLINE
             if (now - e.deadlineNs >= 0)
             {
@@ -657,21 +652,34 @@ private:
                         m_snapshotSeq = e.ticket;
                     }
                     work++;
-                    ++it;
+                    it = m_waiting.erase(it);
                     continue;
                 case cl::OfferStatus::TRANSPORT_ERROR:
+                {
+#ifdef GW_NC_TRANSPORT_ERROR_IS_FINAL
+                    // test-only control: a refused re-offer read as "nothing was sent", whatever was sent before it
+                    const OutcomeKind kind = OutcomeKind::INTERNAL;
+#else
+                    // this offer sent nothing, but an earlier one may have been applied
+                    const OutcomeKind kind = e.offers > 0 ? OutcomeKind::OUTCOME_UNKNOWN : OutcomeKind::INTERNAL;
+#endif
                     m_counters.transportErrors++;
+                    if (OutcomeKind::OUTCOME_UNKNOWN == kind)
+                    {
+                        m_counters.outcomeUnknown++;
+                    }
                     logLine(cluster_tools::runtime::LogLevel::ERROR,
-                        "session: the transport refused a %zu-byte %s frame (TRANSPORT_ERROR, a defect): INTERNAL",
-                        e.frame.size(), wire::templateName(e.templateId));
-                    it = complete(it, OutcomeKind::INTERNAL, Reply{}, now);
+                        "session: the transport refused a %zu-byte %s frame (TRANSPORT_ERROR, a defect): %s",
+                        e.frame.size(), wire::templateName(e.templateId), nameOf(kind));
+                    it = completeWaiting(e.ticket, kind, now);
                     work++;
                     continue;
+                }
                 case cl::OfferStatus::NOT_CONNECTED:
                     m_counters.offerNotConnected++;
 #ifdef GW_NC_NOT_CONNECTED_FATAL
                     // test-only control: NOT_CONNECTED treated as the end of the request
-                    it = complete(it, OutcomeKind::CORE_UNAVAILABLE, Reply{}, now);
+                    it = completeWaiting(e.ticket, OutcomeKind::CORE_UNAVAILABLE, now);
                     continue;
 #endif
                     break;
@@ -697,6 +705,14 @@ private:
         return work;
     }
 
+    // Ends a request of the waiting list; returns the next one of the list (the sink may have submitted more).
+    typename std::map<std::uint64_t, Entry *>::iterator completeWaiting(std::uint64_t ticket, OutcomeKind kind,
+        std::int64_t now)
+    {
+        complete(m_entries.find(ticket), kind, Reply{}, now);
+        return m_waiting.upper_bound(ticket);
+    }
+
     static void noteBudgetWait(Entry &e, std::int64_t now)
     {
         if (e.budgetWaitStartNs < 0)
@@ -708,6 +724,8 @@ private:
 
     // ---- deadlines
 
+    // The deadline is a constant after the submission, so the table's order (by ticket) is the deadline order too: the
+    // pass ends at the first request that still has time.
     int expire(const std::int64_t now)
     {
         int work = 0;
@@ -716,8 +734,12 @@ private:
             Entry &e = it->second;
             if (now - e.deadlineNs < 0)
             {
+#ifdef GW_NC_WALK_THE_TABLE
                 ++it;
                 continue;
+#else
+                break;
+#endif
             }
             OutcomeKind kind = OutcomeKind::CORE_UNAVAILABLE;
             if (e.offers > 0)
@@ -766,6 +788,7 @@ private:
             m_snapshotSeq = 0;
         }
         m_byCorrelation.erase(e.correlationId);
+        m_waiting.erase(e.ticket);
         if (!e.internal)
         {
             Outcome o;
@@ -822,8 +845,24 @@ private:
 
     static constexpr std::uint32_t START_CHECK_BIT = 1u << wire::money::GateReason::START_CHECK;
 
-    // How long the core has been checking itself after a leader change. Every leader change has such a check and it
-    // ends within milliseconds; one that lasts START_CHECK_QUIET_MS is logged once.
+    // The core closed a gate for a reason this build's schema does not name: the gate reads as closed, and each such
+    // reason is logged once.
+    void noteUnnamedGateReasons(std::int32_t marketId, std::uint32_t reasons)
+    {
+        const std::uint32_t fresh = wire::unnamedGateReasons(reasons) & ~m_unnamedGateReasonsLogged;
+        if (0 == fresh)
+        {
+            return;
+        }
+        m_unnamedGateReasonsLogged |= fresh;
+        logLine(cluster_tools::runtime::LogLevel::WARN,
+            "session: the core closed the gate of market %d (0 is the whole exchange) for a reason this build does not know "
+            "(gate reasons 0x%08x): order entry reads as closed; the core is newer than this build", marketId, reasons);
+    }
+
+    // How long the core has been checking itself. Every leader change has such a check and it ends within milliseconds;
+    // after a stop of the whole core it stays open until an operator passes it. One that lasts START_CHECK_QUIET_MS is
+    // logged once.
     void watchStartCheck(std::int64_t now)
     {
         const GateView &gate = m_config.current().global;
@@ -842,8 +881,8 @@ private:
             m_startCheckLogged = true;
             m_counters.startCheckWarnings++;
             logLine(cluster_tools::runtime::LogLevel::WARN,
-                "session: the core has been checking itself after a leader change for %" PRId64
-                " ms; new orders and withdrawals are not taken", (now - m_startCheckSinceNs) / MS);
+                "session: the core has been checking itself after a restart or a leader change, or waiting for an operator to "
+                "open it, for %" PRId64 " ms; new orders and withdrawals are not taken", (now - m_startCheckSinceNs) / MS);
         }
     }
 
@@ -946,6 +985,7 @@ private:
 
     void onAdmissionState(const wire::AdmissionState &admission) override
     {
+        noteUnnamedGateReasons(admission.marketId, admission.gateReasons);
         m_config.onAdmission(admission);
         if (nullptr != m_listener)
         {
@@ -1161,10 +1201,15 @@ private:
     {
         m_frameTemplate = wire::tid::CORE_CONFIG_REPORT;
         m_frameCorrelation = head.correlationId;
+        noteUnnamedGateReasons(0, head.gateReasons);
         m_config.beginReport(head);
     }
 
-    void onCoreConfigMarket(const wire::MarketConfig &market) override { m_config.addMarket(market); }
+    void onCoreConfigMarket(const wire::MarketConfig &market) override
+    {
+        noteUnnamedGateReasons(market.marketId, market.gateReasons);
+        m_config.addMarket(market);
+    }
     void onCoreConfigAsset(const wire::AssetConfig &asset) override { m_config.addAsset(asset); }
 
     void onDepositAck(const wire::MoneyAck &ack) override
@@ -1236,7 +1281,8 @@ private:
     TokenBucket m_bucket;
     SessionCounters m_counters;
 
-    std::map<std::uint64_t, Entry> m_entries; // by ticket = submission order
+    std::map<std::uint64_t, Entry> m_entries; // by ticket = submission order = deadline order
+    std::map<std::uint64_t, Entry *> m_waiting; // those of m_entries in State::WAITING, in the same order
     std::unordered_map<std::int64_t, std::uint64_t> m_byCorrelation;
     std::uint64_t m_nextTicket = 0;
     std::int64_t m_nextCorrelationId;
@@ -1260,6 +1306,7 @@ private:
     std::int32_t m_coreUnknownVersion = -1;
     std::int64_t m_startCheckSinceNs = -1; // the first duty cycle that saw the global gate closed by START_CHECK
     bool m_startCheckLogged = false;
+    std::uint32_t m_unnamedGateReasonsLogged = 0;
     int m_exitCode = 0;
     cluster_tools::runtime::StorageStarvation m_storage;
     cluster_tools::runtime::ClientStorageFeed<Client> m_storageFeed;

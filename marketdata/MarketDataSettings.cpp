@@ -475,7 +475,6 @@ ParseResult<MarketDataSettings> parseMarketDataSettings(const Environment &env, 
     s.tickersIntervalMs = positive(r, "MD_TICKERS_INTERVAL_MS", s.tickersIntervalMs);
     s.pendingTrades = positive(r, "MD_PENDING_TRADES", s.pendingTrades);
     s.commitBatch = positive(r, "MD_COMMIT_BATCH", s.commitBatch);
-    s.commitIntervalMs = positive(r, "MD_COMMIT_INTERVAL_MS", s.commitIntervalMs);
     s.recentTrades = positive(r, "MD_RECENT_TRADES", s.recentTrades);
     if (s.recentTrades > MARKET_TAPE_KEEP_PER_MARKET)
     {
@@ -573,10 +572,10 @@ Description marketDataDescription()
     // an empty environment: every read runs and no directory is probed
     d.settings = parseMarketDataSettings(MapEnvironment()).known;
     d.provides.push_back({ "market-history-db", MARKET_HISTORY_SCHEMA_VERSION });
-    // the trade path follows the matching engine's journal at exactly this schema version (the archive profile
-    // ME_JOURNAL refuses any other), and the book side decodes the matching engine's egress at exactly this order
-    // schema version (BookCore.cpp)
-    d.required.push_back({ "me-journal", ar::JOURNAL_SCHEMA_VERSION, ar::JOURNAL_SCHEMA_VERSION });
+    // the trade path follows the matching engine's journal at these schema versions (the archive profile ME_JOURNAL
+    // refuses any other; one archive holds both after an engine update), and the book side decodes the matching
+    // engine's egress at exactly this order schema version (BookCore.cpp)
+    d.required.push_back({ "me-journal", ar::JOURNAL_SCHEMA_VERSION_MIN, ar::JOURNAL_SCHEMA_VERSION });
     d.required.push_back({ "order-wire", codec::MATCH_VERSION, codec::MATCH_VERSION });
     return d;
 }
@@ -592,6 +591,7 @@ cl::ClientSettings meClientSettings(const MarketDataSettings &s)
     c.ingressEndpoints = s.meIngress;
     c.ingressChannel = s.meIngressChannel;
     c.responseChannel = "aeron:udp?endpoint=" + s.meEgressEndpoint;
+    c.marketDataStreamId = cl::MARKET_DATA_STREAM_ID; // on the response channel's own address and port
     c.credentials = s.meCredentials.encode();
     c.clientName = "oe-marketdata instance=" + std::to_string(s.common.instanceId);
     return c;

@@ -67,8 +67,22 @@ EventFollower::Registration EventFollower::onRegistered(std::uint64_t sessionEpo
     return r;
 }
 
+void EventFollower::sawSeq(std::int64_t eventSeq, bool live)
+{
+    // a reply names the head as of its own place in the queue: every event up to it should have arrived before it
+    const bool hole = m_seenSeq >= 0 && eventSeq > m_seenSeq + (live ? 1 : 0);
+    // the first eventSeq known: nothing before it could show a loss, so whatever was received before it may miss frames
+    const bool first = m_seenSeq < 0 && eventSeq >= 0;
+    m_seenSeq = std::max(m_seenSeq, eventSeq);
+    if (hole || first)
+    {
+        m_listener.onHole();
+    }
+}
+
 void EventFollower::onLiveOrderEvent(const wire::OrderEvent &event, std::int64_t)
 {
+    sawSeq(event.eventSeq, true);
     if (m_watermark < 0)
     {
         if (static_cast<std::int64_t>(m_initBuffer.size()) < m_settings.gapBufferEvents)
@@ -128,6 +142,7 @@ bool EventFollower::onOutcome(const session::Outcome &o, std::int64_t nowNs)
         retryLater(kind);
         return true;
     }
+    sawSeq(events->end.lastSeq, false);
     switch (kind)
     {
         case Kind::PROBE:

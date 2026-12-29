@@ -88,6 +88,15 @@ std::string conditionsJson(const std::vector<Condition> &conditions)
     return out + "}";
 }
 
+// The core config the process serves from. The version is the core's; the log position also moves on a record that
+// leaves the version alone (a risk or limits change).
+std::string configJson(const Status &s)
+{
+    return "\"loaded\":" + std::string(b(s.configLoaded)) + ",\"version\":" +
+        (s.configLoaded ? std::to_string(s.configVersion) : std::string("null")) + ",\"asOfLogPosition\":" +
+        (s.configLogPosition < 0 ? std::string("null") : std::to_string(s.configLogPosition));
+}
+
 std::string ageMs(std::int64_t lastNs, std::int64_t nowNs)
 {
     return lastNs < 0 ? "null" : std::to_string((nowNs - lastNs) / 1'000'000LL);
@@ -163,7 +172,7 @@ std::string renderHealth(const AdminView &v, int &status)
         ",\"keepaliveAgeMs\":" + ageMs(s.lastKeepaliveOfferNs, v.nowNs) + "}";
     if (Role::GATEWAY == v.role)
     {
-        out += ",\"config\":{\"loaded\":" + std::string(b(s.configLoaded)) + ",\"gateOpen\":" + b(s.gateOpen) +
+        out += ",\"config\":{" + configJson(s) + ",\"gateOpen\":" + b(s.gateOpen) +
             ",\"timeoutStreak\":" + std::to_string(s.timeoutStreak) + "}";
         out += ",\"storage\":{\"starved\":" + std::string(b(s.storageStarved)) + ",\"starvedSeconds\":" +
             std::to_string(s.storageStarvedSeconds) + "}";
@@ -173,24 +182,26 @@ std::string renderHealth(const AdminView &v, int &status)
     {
         out += ",\"events\":{\"gapOpen\":" + std::string(b(s.gapOpen)) + ",\"headProbeAgeMs\":" +
             ageMs(s.lastHeadProbeNs, v.nowNs) + "}";
+        out += ",\"config\":{" + configJson(s) + "}";
     }
     else if (Role::MARKETDATA == v.role)
     {
         out += ",\"me\":{\"sessionUp\":" + std::string(b(s.mdSessionUp)) + ",\"heartbeatAgeMs\":" +
             ageMs(s.mdLastHeartbeatNs, v.nowNs) + ",\"lastFrameAgeMs\":" + ageMs(s.mdLastMeFrameNs, v.nowNs) +
-            ",\"meEpoch\":" + std::to_string(s.mdMeEpoch) + "}";
+            ",\"marketDataAgeMs\":" + ageMs(s.mdLastStreamNs, v.nowNs) + ",\"meEpoch\":" + std::to_string(s.mdMeEpoch) + "}";
         out += ",\"books\":{";
         bool first = true;
         for (std::size_t i = 0; i < s.mdMarkets.size(); ++i)
         {
             const MdMarketStatus &m = s.mdMarkets[i];
-            if (!m.expected)
+            if (!m.expected && !m.added)
             {
                 continue;
             }
             out += (first ? "\"" : ",\"") + std::to_string(i + 1) + "\":{\"state\":" +
-                q(nameOf(mdBookState(m, s.mdLastMeFrameNs, v.nowNs, v.marketDataBounds))) + ",\"empty\":" +
-                b(m.empty) + ",\"lastFrameAgeMs\":" + ageMs(m.lastBookFrameNs, v.nowNs) + "}";
+                q(nameOf(mdBookState(m, v.nowNs, v.marketDataBounds))) + ",\"empty\":" +
+                b(m.empty) + ",\"lastFrameAgeMs\":" + ageMs(m.lastFullBookNs, v.nowNs) + ",\"expected\":" +
+                b(m.expected) + ",\"required\":" + b(mdBookRequired(m)) + "}";
             first = false;
         }
         out += "}";

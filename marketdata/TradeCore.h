@@ -23,7 +23,8 @@
 // under a halt; TradePath.h). Before the start it holds nothing: the tape, the candles and the ticker do not exist, and
 // BookCore sends HISTORY_UNAVAILABLE instead of an empty series.
 //
-// Live trades are buffered and applied at the flush, MD_TRADE_FLUSH_MS after the first buffered one. So the memory
+// Live trades are buffered and applied at the flush: at once when none ran in the last MD_TRADE_FLUSH_MS, else
+// MD_TRADE_FLUSH_MS after the last one (a burst makes at most one flush per that time). So the memory
 // state is always "as of the last flush": an initial state built from it never holds a trade a later flush sends
 // again, and a subscriber sees each trade once (in its initial tape or in a flush after it). Per market with trades,
 // in market id order, a flush makes: TRADES_BATCH (the market's trades in journal order), its TICKER_STATS, then one
@@ -50,8 +51,7 @@ struct TradeCoreSettings
 class TradeCore final : public LiveTrades
 {
 public:
-    TradeCore(TradeCoreSettings settings, std::function<std::int64_t()> wallClockUs,
-        std::function<std::int64_t()> monoNs);
+    TradeCore(TradeCoreSettings settings, std::function<std::int64_t()> wallClockUs);
 
     // ---- the journal follower (LiveTrades)
     void onTradePathStart(MarketSeed seed) override;
@@ -59,6 +59,8 @@ public:
 
     // ---- BookCore (the duty thread)
     bool started() const noexcept { return m_started; }
+    // The market history held a trade at the start, or one was read since: some book has been touched in its genesis.
+    bool anyTrade() const noexcept { return m_anyTrade; }
     // True once, the first time it is asked after the start: every connection gets a fresh initial state.
     bool takeStart() noexcept;
     // The frames of a flush that is due, per market (in market id order, each market's frames in sending order).
@@ -91,12 +93,12 @@ private:
 
     TradeCoreSettings m_settings;
     std::function<std::int64_t()> m_wallClockUs;
-    std::function<std::int64_t()> m_monoNs;
     std::map<int, Market> m_markets;
     bool m_started = false;
+    bool m_anyTrade = false;
     bool m_startTaken = false;
     std::vector<TradeRow> m_buffer;
-    std::int64_t m_firstBufferedNs = -1;
+    std::int64_t m_nextFlushNs = 0;         // no flush before it (monotonic)
     std::int64_t m_maxTradeUs = 0;
     std::int64_t m_nextTickersNs = -1;
     std::string m_lastTickers;

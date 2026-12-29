@@ -95,6 +95,7 @@ struct SourceView
     std::int64_t blockedUntilNs = 0;           // back-off: not chosen before this
     bool unreachable = false;                  // last left because its archive could not be reached or read (connect,
                                                // replay open, image or archive lost, stall); cleared by a delivery
+    const char *wait = nullptr;                // why its archive gives no record for now (archiveWaitName)
     bool loginRefused = false;                 // the last answer of its archive was a refused login
     Mark mark = Mark::NONE;
     std::int64_t missingFrom = 0;              // BELOW_RANGE, HOLE: the range this source does not hold

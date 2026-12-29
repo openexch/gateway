@@ -238,7 +238,9 @@ public final class GoldenGateway {
 
         final UserBalancesEncoder balances = new UserBalancesEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
                 .correlationId(v(117, 0, 1)).userId(v(117, 0, 2)).known(BoolFlag.TRUE)
-                .asOfLogPosition(v(117, 0, 4));
+                .asOfLogPosition(v(117, 0, 4))
+                .lockVersion(i(117, 0, 5)).withdrawalsBlocked(BoolFlag.TRUE).newOrdersBlocked(BoolFlag.TRUE)
+                .lockReason(AccountLockReason.SUSPECTED_ABUSE);
         final UserBalancesEncoder.BalancesEncoder lines = balances.balancesCount(3);
         for (int e = 1; e <= 3; e++) {
             lines.next().assetId(i(117, e, 1)).available(v(117, e, 2)).locked(v(117, e, 3));
@@ -247,14 +249,17 @@ public final class GoldenGateway {
 
         final UserBalancesEncoder unknown = new UserBalancesEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
                 .correlationId(v(117, 9, 1)).userId(v(117, 9, 2)).known(BoolFlag.FALSE)
-                .asOfLogPosition(v(117, 9, 4));
+                .asOfLogPosition(v(117, 9, 4))
+                .lockVersion(0).withdrawalsBlocked(BoolFlag.FALSE).newOrdersBlocked(BoolFlag.FALSE)
+                .lockReason(AccountLockReason.NONE);
         unknown.balancesCount(0);
         print("JAVA_USER_BALANCES_UNKNOWN", unknown.encodedLength());
 
         final int t = 118;
         final CoreConfigReportEncoder report = new CoreConfigReportEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
                 .correlationId(v(t, 0, 1)).configVersion(i(t, 0, 2)).behaviorVersion(4).limitsVersion(i(t, 0, 4))
-                .requestTtlMs(v(t, 0, 5)).requestPerUserCap(i(t, 0, 6)).orderEventRingCapacity(i(t, 0, 7))
+                .orderRequestTtlMs(v(t, 0, 5)).moneyRequestTtlMs(v(t, 0, 6)).orderEventRingCapacity(i(t, 0, 7))
+                .maxRememberedRequests(i(t, 0, 13)).maxUsers(i(t, 0, 14)).maxOpenOrders(i(t, 0, 15))
                 .gateState(GateState.SUSPENDED).asOfLogPosition(v(t, 0, 10)).genesisId(v(t, 0, 11))
                 .maxWireVersion(i(t, 0, 12) & 0xFFFF);
         report.gateReasons().clear().admin(true).genesis(true);
@@ -324,23 +329,12 @@ public final class GoldenGateway {
                 .tradeId(v(113, 0, 5)).amount(v(113, 0, 6)).logPosition(v(113, 0, 7));
         print("JAVA_ORDER_FAULT", fault.encodedLength());
 
-        // The core opens every session with all the legacy channels until its RegisterSession lands, so these
-        // CH_SETTLEMENTS broadcasts can reach a gateway before its mask applies.
-        final SettlementAppliedEncoder applied = new SettlementAppliedEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
-                .tradeId(v(13, 0, 1)).buyerUserId(v(13, 0, 2)).sellerUserId(v(13, 0, 3));
-        print("JAVA_SETTLEMENT_APPLIED", applied.encodedLength());
-
+        // The core opens every session with all channels until its RegisterSession lands, so this CH_SETTLEMENTS
+        // broadcast can reach a gateway before its mask applies.
         final SettleFaultEncoder settleFault = new SettleFaultEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
                 .tradeId(v(21, 0, 1)).orderId(v(21, 0, 2)).userId(v(21, 0, 3)).assetId(i(21, 0, 4))
                 .drawnFromAvailable(v(21, 0, 5)).uncovered(v(21, 0, 6));
         print("JAVA_SETTLE_FAULT", settleFault.encodedLength());
-
-        final SettlementAppliedBatchEncoder batch = new SettlementAppliedBatchEncoder().wrapAndApplyHeader(BUF, 0, HEADER);
-        final SettlementAppliedBatchEncoder.SettlementsEncoder lines = batch.settlementsCount(2);
-        for (int e = 1; e <= 2; e++) {
-            lines.next().tradeId(v(24, e, 1)).buyerUserId(v(24, e, 2)).sellerUserId(v(24, e, 3));
-        }
-        print("JAVA_SETTLEMENT_APPLIED_BATCH", batch.encodedLength());
 
         // ORIGIN to a session that sent reference prices: never this gateway, but a known template all the same
         final ReferencePriceAckEncoder prices = new ReferencePriceAckEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
@@ -352,13 +346,20 @@ public final class GoldenGateway {
         final StartCheckStateEncoder check = new StartCheckStateEncoder().wrapAndApplyHeader(BUF, 0, HEADER)
                 .atUs(v(120, 0, 1)).logPosition(v(120, 0, 2)).checksDropped(BoolFlag.FALSE)
                 .behindCause(CoreBehindCause.NONE).behindSeq(0).behindOrderId(0).behindSinceUs(0);
-        check.openParts().clear().match(true).money(true);
+        check.openParts().clear().match(true).money(true).operatorPass(true);
         check.olderParts().clear().money(true);
         final StartCheckStateEncoder.ChecksEncoder checks = check.checksCount(2);
         for (int e = 1; e <= 2; e++) {
             checks.next().term(v(120, e, 1)).checkTimeUs(v(120, e, 2));
         }
         print("JAVA_START_CHECK_STATE", check.encodedLength());
+
+        // BROADCAST on CH_CONTROL when the exchange pauses, goes on or closes, and when what it waits for changes
+        final ExchangeHoldStateEncoder hold = new ExchangeHoldStateEncoder().wrapAndApplyHeader(BUF, 0, HEADER);
+        BUF.setMemory(HEADER.encodedLength(), hold.sbeBlockLength(), (byte) 0);
+        hold.correlationId(0).state(ExchangeState.HELD).heldAtUs(v(124, 0, 6)).heldLogPosition(v(124, 0, 7))
+                .heldMoneySeq(v(124, 0, 8)).moneySeq(v(124, 0, 12)).asOfLogPosition(v(124, 0, 18));
+        print("JAVA_EXCHANGE_HOLD_STATE", hold.encodedLength());
     }
 
     public static void main(final String[] args) {

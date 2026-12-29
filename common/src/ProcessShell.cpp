@@ -49,9 +49,10 @@ constexpr std::int32_t PROCESS_COUNTER_TYPE_ID = 1201;
 
 rt::NonBlockingLogWriter g_stderr(2);
 
-void writeRecord(const rt::LogRecord &r)
+// False: stderr did not take a CRITICAL record now; the supervisor offers it again.
+bool writeRecord(const rt::LogRecord &r)
 {
-    g_stderr(r);
+    return g_stderr(r);
 }
 
 std::int64_t nowNs()
@@ -392,6 +393,7 @@ void runProcess(const ProcessIdentity &id, const ProcessInputs &in)
     {
         supervisor.setLivenessCheck([&](std::int64_t, std::string &why) { return watch->check(why); });
     }
+    supervisor.setBeforeLastLine([&monitor] { monitor->printOpenCounts(); });
     driverConnected.store(true, std::memory_order_release);
     if (front)
     {

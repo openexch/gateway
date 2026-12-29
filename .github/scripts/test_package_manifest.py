@@ -20,18 +20,18 @@ def lines(catalog=True):
         gw_provides["market-catalog"] = 1
     return {
         "oe-gateway": {"settings": ["AERON_DIR", "GATEWAY_DRIVER_MODE"], "provides": gw_provides,
-                       "requires": {"money-read-db": [2, 2], "money-wire": [14, 14]}},
+                       "requires": {"money-read-db": [2, 2], "money-wire": [15, 15]}},
         "oe-stream": {"settings": ["AERON_DIR", "GATEWAY_API_KEYS_FILE", "STREAM_DRIVER_MODE"],
-                      "provides": {"gateway-api": 2}, "requires": {"money-wire": [14, 14]}},
+                      "provides": {"gateway-api": 2}, "requires": {"money-wire": [15, 15]}},
         "oe-projector": {"settings": ["HISTORY_PROJECTOR_DRIVER_MODE"], "provides": {"projection-db": 1},
                          "requires": {"order-journal": [2, 2]}},
         "oe-marketdata": {"settings": ["MD_DRIVER_MODE"], "provides": {"market-history-db": 1},
-                          "requires": {"me-journal": [2, 2], "order-wire": [14, 14]}},
+                          "requires": {"me-journal": [2, 3], "order-wire": [15, 15]}},
     }
 
 
-INTERFACES = {"requires": {"cluster-auth": [2, 2], "me-journal": [2, 2], "money-read-db": [2, 2],
-                           "money-wire": [14, 14], "order-journal": [2, 2], "order-wire": [14, 14]}}
+INTERFACES = {"requires": {"cluster-auth": [2, 2], "me-journal": [2, 3], "money-read-db": [2, 2],
+                           "money-wire": [15, 15], "order-journal": [2, 2], "order-wire": [15, 15]}}
 
 
 class PackageManifestTest(unittest.TestCase):
@@ -110,9 +110,9 @@ class PackageManifestTest(unittest.TestCase):
 
     def test_interfaces_json_must_agree_with_the_decoders(self):
         wider = json.loads(json.dumps(INTERFACES))
-        wider["requires"]["money-wire"] = [13, 14]
+        wider["requires"]["money-wire"] = [14, 15]
         self.interfaces(wider)
-        self.stage("amd64", error="interfaces.json requires money-wire [13, 14]; oe-gateway's decoder accepts [14, 14]")
+        self.stage("amd64", error="interfaces.json requires money-wire [14, 15]; oe-gateway's decoder accepts [15, 15]")
 
     def test_a_decoder_range_missing_from_interfaces_json_is_refused(self):
         missing = json.loads(json.dumps(INTERFACES))
@@ -122,7 +122,7 @@ class PackageManifestTest(unittest.TestCase):
 
     def test_unknown_interface_name_is_refused(self):
         typo = json.loads(json.dumps(INTERFACES))
-        typo["requires"]["money-wires"] = [14, 14]
+        typo["requires"]["money-wires"] = [15, 15]
         self.interfaces(typo)
         self.stage("amd64", error="unknown interface 'money-wires'")
 

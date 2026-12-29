@@ -12,18 +12,21 @@
 
 namespace openexchange { namespace gateway {
 
-inline constexpr std::size_t WIRE_IGNORED_SLOTS = 6; // at least wire::IGNORED_TEMPLATES.size() (CoreSession asserts it)
-// One readiness slot per supported catalog ID. Only expected markets participate in book freshness.
+inline constexpr std::size_t WIRE_IGNORED_SLOTS = 7; // at least wire::IGNORED_TEMPLATES.size() (CoreSession asserts it)
+// One readiness slot per supported catalog ID. Readiness.h mdBookRequired says which take part in book freshness.
 inline constexpr std::size_t MD_MARKET_SLOTS = 64;
 
 // oe-marketdata: what readiness needs of one market's book (Readiness.h judges it against the clock and the bounds)
 struct MdMarketStatus
 {
     bool expected = false;              // in MD_EXPECTED_MARKETS
-    bool snapshot = false;              // a BookSnapshot was applied in the current ME session
-    bool ladderOk = false;              // the ladder is OK (not EMPTY, not BROKEN)
+    bool added = false;                 // served though not expected: something of it arrived from the ME
+    bool everSnapshot = false;          // a BookSnapshot was applied since the process started
+    bool ladderOk = false;              // the ladder holds a full book (an empty one counts), its chain unbroken
     bool empty = true;                  // no level on either side
-    std::int64_t lastBookFrameNs = -1;  // monotonic ns of the last book frame the ladder applied; -1 = none this session
+    std::int64_t lastFullBookNs = -1;   // monotonic ns of the last full book the ladder took; -1 = none this session
+    bool inDoubt = false;               // a frame that names no market could not be read, and no full book came since:
+                                        // it may have been this market's last change
 };
 
 // What a process has seen of its <P>_TRUSTED_PROXIES list (RateLimit.h SourceAddress), shown by /ready and judged by no
@@ -56,11 +59,15 @@ struct Status
     bool storageStarved = false;           // every connect attempt of the current episode was refused for storage space
     std::uint64_t storageStarvedSeconds = 0; // every starved second so far (closed episodes plus the current one)
 
-    // oe-gateway
+    // the core config the session holds and the process serves from (oe-gateway and oe-stream)
     bool configLoaded = false;             // a config report is loaded
+    std::uint32_t configVersion = 0;       // its config version (0 = none recorded yet)
+    std::int64_t configLogPosition = -1;   // the core log position it is as of; -1 = no report read
+
+    // oe-gateway
     bool gateOpen = false;                 // the global admission gate is OPEN
     std::int64_t startCheckMs = -1;        // how long the global gate has been closed by the start check alone (the core
-                                           // checks itself after a leader change), as this session saw it; -1 = it is not
+                                           // checks itself or waits for its operator), as this session saw it; -1 = it is not
     std::uint32_t timeoutStreak = 0;       // request deadlines missed in a row (cleared by one reply)
     bool publicListenerAccepting = false;  // the REST listener accepts connections
     std::uint64_t inflight = 0;            // requests the session holds (offered or waiting to be offered)
@@ -88,6 +95,8 @@ struct Status
     std::int64_t mdLastHeartbeatNs = -1;   // monotonic ns of the last ClusterHeartbeat of this session; -1 = none
     std::int64_t mdLastMeFrameNs = -1;     // monotonic ns of the last ME frame of this session (heartbeat or any
                                            // order-schema frame of its term): the me_session liveness; -1 = none
+    std::int64_t mdLastStreamNs = -1;      // monotonic ns of the last accepted market data frame of this session (the
+                                           // current leader term and meEpoch); -1 = none since the ladders last emptied
     std::int32_t mdUnknownVersion = -1;    // as coreUnknownVersion, of the ME's order schema
     std::int64_t mdMeEpoch = 0;            // the meEpoch of the last heartbeat (0 = none yet)
     std::array<MdMarketStatus, MD_MARKET_SLOTS> mdMarkets{};

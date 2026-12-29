@@ -136,15 +136,9 @@ void StreamCore::onRegistered(std::uint64_t sessionEpoch, std::int64_t leadershi
             u.orders = Cache::NONE;
             u.open.clear();
         }
-        bool wantsBalances = false;
-        for (const std::uint64_t cid : u.conns)
-        {
-            const Conn *c = conn(cid);
-            wantsBalances = wantsBalances || (nullptr != c && 0 != (c->subscribed & channel::BALANCES));
-        }
         u.bal = Bal::NONE;
         u.balances.clear();
-        if (wantsBalances)
+        if (wantsBalances(u))
         {
             startBalances(u); // the lines of the outage are gone: the user's balances are read again and sent as a snapshot
         }
@@ -170,15 +164,18 @@ void StreamCore::onLiveBalance(const wire::BalanceUpdate &line, std::int64_t)
     User &u = it->second;
     if (Bal::LOADING == u.bal)
     {
-        // older than the UserBalances reply still to come (one egress queue per session, apply order): discarded
+        // older than the UserBalances reply still to come (one egress queue per session, apply order): not kept; it
+        // still goes to the connections that show an older amount
         m_stats.staleBalanceLines.fetch_add(1, std::memory_order_relaxed);
-        return;
     }
-    if (Bal::READY != u.bal)
+    else if (Bal::READY == u.bal)
+    {
+        u.balances[line.assetId] = { line.available, line.locked };
+    }
+    else
     {
         return;
     }
-    u.balances[line.assetId] = { line.available, line.locked };
     Text frame;
     for (const std::uint64_t cid : u.conns)
     {
@@ -300,7 +297,18 @@ bool StreamCore::onOutcome(const session::Outcome &o, std::int64_t nowNs)
 
 void StreamCore::retryLater(const Work &w)
 {
-    queueWork(w); // the same page (or read) again; a stale one is skipped by the scheduler
+    const auto it = m_users.find(w.userId);
+    if (it == m_users.end())
+    {
+        return;
+    }
+    User &u = it->second;
+    const bool wanted = WorkKind::SNAPSHOT_PAGE == w.kind ? Cache::STITCHING == u.orders && u.stitchGen == w.gen
+                                                          : Bal::LOADING == u.bal && u.balGen == w.gen;
+    if (wanted)
+    {
+        queueRead(u, w.kind); // the same page (or read) again
+    }
 }
 
 // ================================================================ events (the follower's listener)
@@ -374,11 +382,35 @@ void StreamCore::onCaughtUp()
     }
 }
 
+// Order events were lost (or may have been, before the first eventSeq known). Balance lines may be among the lost frames,
+// and nothing replays them. A balance line lost alone never gets here: see StreamCore.h.
+void StreamCore::onHole()
+{
+#ifndef GW_NC_HOLE_KEEPS_BALANCES
+    for (auto &[id, u] : m_users)
+    {
+        if (Bal::READY != u.bal)
+        {
+            continue; // a read under way is answered after the loss: its reply holds what the lost lines said
+        }
+        u.bal = Bal::NONE;
+        u.balances.clear();
+        if (wantsBalances(u))
+        {
+            startBalances(u);
+        }
+    }
+#endif
+}
+
 // The follower cleared its window and moved the watermark past a hole; the buffered events above it follow (routed).
 void StreamCore::onOverrun(follow::GapReason gapReason)
 {
+#ifdef GW_NC_SILENT_OVERRUN
+    return; // test-only control: a hole nobody is told about
+#endif
     const ResyncReason reason = resyncOf(gapReason);
-    // every order cache and stitch is void; balances are not sequenced and stay
+    // every order cache and stitch is void; the balances were read again when the hole was seen (onHole)
     for (auto &[id, u] : m_users)
     {
         u.orders = Cache::NONE;
@@ -407,6 +439,7 @@ void StreamCore::onOverrun(follow::GapReason gapReason)
         c->resumePending = false;
         if (0 != (c->subscribed & channel::ORDERS))
         {
+            c->ordersAgain = c->ordersAgain || c->ordersActive;
             c->ordersActive = false;
             c->ordersPending = true;
             if (0 != (c->subscribed & channel::FILLS))
@@ -450,7 +483,7 @@ void StreamCore::startStitch(User &u)
     u.stitchGen = ++m_generation;
     u.stitch.reset();
     u.open.clear();
-    queueWork(Work{ WorkKind::SNAPSHOT_PAGE, u.id, u.stitchGen });
+    queueRead(u, WorkKind::SNAPSHOT_PAGE);
 }
 
 void StreamCore::onSnapshotPage(User &u, const session::SnapshotReply &r)
@@ -463,7 +496,7 @@ void StreamCore::onSnapshotPage(User &u, const session::SnapshotReply &r)
     }
     if (!last)
     {
-        queueWork(Work{ WorkKind::SNAPSHOT_PAGE, u.id, u.stitchGen }, true); // the user's next page before other users
+        queueRead(u, WorkKind::SNAPSHOT_PAGE, true); // the user's next page before other users
         return;
     }
     finishStitch(u);
@@ -491,16 +524,22 @@ void StreamCore::finishStitch(User &u)
         }
     }
     const std::vector<const wire::OrderEvent *> &following = r.following;
-    std::string snapshot = "{\"type\":\"snapshot\",\"channel\":\"orders\",\"asOf\":{\"eventSeq\":" +
-        std::to_string(r.asOfSeq) + "},\"orders\":[";
-    bool first = true;
+    std::string rows;
     for (const auto &[orderId, row] : r.rows)
     {
-        snapshot += (first ? "" : ",") + rowJson(row.v);
-        first = false;
+        rows += (rows.empty() ? "" : ",") + rowJson(row.v);
     }
-    snapshot += "]}";
-    const Text snapshotText = text(std::move(snapshot));
+    const auto snapshotAsOf = [&rows](std::int64_t seq) {
+        return text("{\"type\":\"snapshot\",\"channel\":\"orders\",\"asOf\":{\"eventSeq\":" + std::to_string(seq) +
+            "},\"orders\":[" + rows + "]}");
+    };
+    const Text snapshotText = snapshotAsOf(r.asOfSeq);
+    // with folded fills behind it, the position a client may resume from is in front of the first of them
+#ifdef GW_NC_SNAPSHOT_AS_OF_END
+    const Text snapshotBeforeFills = snapshotText; // test-only control: asOf is the end of the span
+#else
+    const Text snapshotBeforeFills = foldedFills.empty() ? snapshotText : snapshotAsOf(foldedFills.front()->eventSeq - 1);
+#endif
     u.open = std::move(r.rows);
     for (const wire::OrderEvent *e : following)
     {
@@ -515,7 +554,7 @@ void StreamCore::finishStitch(User &u)
             continue;
         }
         const bool fillsNow = c->fillsWithOrders;
-        enqueue(*c, snapshotText);
+        enqueue(*c, fillsNow ? snapshotBeforeFills : snapshotText);
         if (fillsNow)
         {
             for (const wire::OrderEvent *e : foldedFills)
@@ -571,12 +610,25 @@ void StreamCore::serveOrdersFromCache(User &u, Conn &c)
     }
 }
 
+bool StreamCore::wantsBalances(const User &u)
+{
+    for (const std::uint64_t cid : u.conns)
+    {
+        const Conn *c = conn(cid);
+        if (nullptr != c && 0 != (c->subscribed & channel::BALANCES))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 void StreamCore::startBalances(User &u)
 {
     u.bal = Bal::LOADING;
     u.balGen = ++m_generation;
     u.heldReply.reset();
-    queueWork(Work{ WorkKind::BALANCES, u.id, u.balGen });
+    queueRead(u, WorkKind::BALANCES);
 }
 
 void StreamCore::onBalancesReply(User &u, const session::BalancesReply &r)
@@ -758,8 +810,10 @@ void StreamCore::subscribe(std::uint64_t connId, unsigned channels, std::optiona
     const unsigned seq = added & (channel::ORDERS | channel::FILLS);
     if (resumeFrom.has_value() && 0 != seq)
     {
+        // a second resume while one is still being served: from the older of the two positions, for both
+        c->resumeFrom = c->resumePending ? std::min(c->resumeFrom, *resumeFrom) : *resumeFrom;
         c->resumePending = true;
-        c->resumeFrom = *resumeFrom;
+        c->resumeRepeats = true;
         c->resumeChannels |= seq;
     }
     else
@@ -807,6 +861,7 @@ void StreamCore::unsubscribe(std::uint64_t connId, unsigned channels)
     {
         c->ordersActive = false;
         c->ordersPending = false;
+        c->ordersAgain = false;
         if (c->fillsWithOrders)
         {
             c->fillsWithOrders = false;
@@ -868,6 +923,10 @@ void StreamCore::ensureSnapshots(Conn &c, User &u)
         {
             startStitch(u);
         }
+        else
+        {
+            promoteRead(u, WorkKind::SNAPSHOT_PAGE);
+        }
     }
     if (c.balancesPending && !c.closing)
     {
@@ -879,6 +938,10 @@ void StreamCore::ensureSnapshots(Conn &c, User &u)
         else if (Bal::NONE == u.bal)
         {
             startBalances(u);
+        }
+        else
+        {
+            promoteRead(u, WorkKind::BALANCES);
         }
     }
 }
@@ -903,27 +966,35 @@ void StreamCore::processResume(Conn &c, std::int64_t)
         }
     }
     const std::int64_t first = windowFirstSeq();
-    if (!tooOld && first <= n + 1)
+    // the first event the replay reads: event N itself when its fill may have to go again (there is no event 0)
+#ifdef GW_NC_RESUME_ABOVE_ONLY
+    const std::int64_t start = n + 1; // test-only control: only what is above N
+#else
+    const std::int64_t start = c.resumeRepeats && 0 != (c.resumeChannels & channel::FILLS) && n > 0 ? n : n + 1;
+#endif
+#ifdef GW_NC_REPLAY_OVER_A_HOLE
+    const bool held = true; // test-only control: the window serves a resume it no longer covers
+#else
+    const bool held = first <= start;
+#endif
+    if (!tooOld && held)
     {
-        replayFromWindow(c, n, 0 != (c.resumeChannels & channel::ORDERS), 0 != (c.resumeChannels & channel::FILLS));
-        c.resumePending = false;
-        c.resumeChannels = 0;
-        m_stats.windowResumes.fetch_add(1, std::memory_order_relaxed);
+        replayFromWindow(c, 0 != (c.resumeChannels & channel::ORDERS), 0 != (c.resumeChannels & channel::FILLS));
         return;
     }
     if (!tooOld)
     {
-        const std::int64_t need = first - (n + 1);
+        const std::int64_t need = first - start;
         const std::int64_t coreFirst = m_follower.coreFirstAvailable();
-        const bool ringCovers = coreFirst < 0 || n + 1 >= coreFirst;
+        const bool ringCovers = coreFirst < 0 || start >= coreFirst;
         const bool fits = static_cast<std::int64_t>(m_follower.windowSize()) + need <= m_settings.eventWindow;
         if (ringCovers && fits && n >= 0)
         {
             if (!m_follower.backfillRunning())
             {
-                m_follower.startBackfill(n);
+                m_follower.startBackfill(start - 1);
             }
-            else if (n < m_follower.backfillFrom())
+            else if (start - 1 < m_follower.backfillFrom())
             {
                 // older than the round in progress: the next round, once this one ends
             }
@@ -954,28 +1025,53 @@ void StreamCore::processResume(Conn &c, std::int64_t)
     ensureSnapshots(c, m_users.at(c.userId));
 }
 
-void StreamCore::replayFromWindow(Conn &c, std::int64_t fromSeq, bool orders, bool fills)
+// One step of a resume: the window's events from c.resumeFrom on, as many as keep the queue at half its bound. The rest
+// follows in the next cycles, once the writer took what waits.
+void StreamCore::replayFromWindow(Conn &c, bool orders, bool fills)
 {
-    for (const wire::OrderEvent &e : m_follower.window())
+    const std::deque<wire::OrderEvent> &window = m_follower.window();
+    const std::int64_t from = c.resumeFrom;
+#ifndef GW_NC_RESUME_ABOVE_ONLY
+    const bool repeats = c.resumeRepeats && fills;
+#else
+    const bool repeats = false;
+#endif
+    auto it = std::lower_bound(window.begin(), window.end(), repeats ? from : from + 1,
+        [](const wire::OrderEvent &e, std::int64_t seq) { return e.eventSeq < seq; });
+    for (; it != window.end() && !c.closing; ++it)
     {
-        if (e.eventSeq <= fromSeq || e.userId != c.userId)
+        const wire::OrderEvent &e = *it;
+        if (e.userId == c.userId)
         {
-            continue;
+#ifndef GW_NC_REPLAY_AT_ONCE
+            if (c.queuedMessages + c.out->unwrittenMessages() >= std::max<std::int64_t>(1, m_settings.wsQueueMessages / 2) ||
+                c.queuedBytes + c.out->unwrittenBytes() >= std::max<std::int64_t>(1, m_settings.wsQueueBytes / 2))
+            {
+                return; // goes on from c.resumeFrom
+            }
+#endif
+            if (orders && e.eventSeq > from)
+            {
+                enqueue(c, orderFrame(e), e.orderId); // the order of event N is a state: it is not sent again
+            }
+            if (fills && isFill(e))
+            {
+                enqueue(c, fillFrame(e));
+            }
         }
-        if (orders)
-        {
-            enqueue(c, orderFrame(e), e.orderId);
-        }
-        if (fills && isFill(e))
-        {
-            enqueue(c, fillFrame(e));
-        }
+        c.resumeFrom = e.eventSeq;
+        c.resumeRepeats = false;
     }
-    if (!c.closing)
+    if (c.closing)
     {
-        c.ordersActive = c.ordersActive || orders;
-        c.fillsActive = c.fillsActive || fills;
+        return;
     }
+    c.resumePending = false;
+    c.resumeRepeats = false;
+    c.resumeChannels = 0;
+    c.ordersActive = c.ordersActive || orders;
+    c.fillsActive = c.fillsActive || fills;
+    m_stats.windowResumes.fetch_add(1, std::memory_order_relaxed);
 }
 
 void StreamCore::sendResync(Conn &c, ResyncReason reason)
@@ -1044,6 +1140,12 @@ void StreamCore::enqueue(Conn &c, Text frame, std::int64_t key)
         closeConn(c, close_code::RESYNC, "RESYNC");
         return;
     }
+    account(c);
+    holdTotalBound();
+    if (c.closing)
+    {
+        return;
+    }
 #else
     (void)before;
     (void)boundMessages;
@@ -1060,6 +1162,47 @@ void StreamCore::enqueue(Conn &c, Text frame, std::int64_t key)
     }
 }
 
+void StreamCore::account(Conn &c)
+{
+    const std::int64_t held = c.closing ? 0 : c.queuedBytes + c.out->unwrittenBytes() +
+        QUEUED_FRAME_OVERHEAD * (c.queuedMessages + c.out->unwrittenMessages());
+    m_heldBytes += held - c.heldBytes;
+    c.heldBytes = held;
+}
+
+// All queues together. The sum is brought up to date only when it seems to be above the bound (the writers have taken
+// frames since); the connection that holds the most goes first.
+void StreamCore::holdTotalBound()
+{
+#ifndef GW_NC_NO_TOTAL_BOUND
+    if (m_heldBytes <= m_settings.wsQueueTotalBytes)
+    {
+        return;
+    }
+    for (auto &[id, other] : m_conns)
+    {
+        account(other);
+    }
+    while (m_heldBytes > m_settings.wsQueueTotalBytes)
+    {
+        Conn *largest = nullptr;
+        for (auto &[id, other] : m_conns)
+        {
+            if (!other.closing && (nullptr == largest || other.heldBytes > largest->heldBytes))
+            {
+                largest = &other;
+            }
+        }
+        if (nullptr == largest)
+        {
+            return;
+        }
+        m_stats.closedAtTotal.fetch_add(1, std::memory_order_relaxed);
+        closeConn(*largest, close_code::RESYNC, "RESYNC");
+    }
+#endif
+}
+
 void StreamCore::closeConn(Conn &c, std::uint16_t code, const char *reason)
 {
     if (c.closing)
@@ -1072,6 +1215,7 @@ void StreamCore::closeConn(Conn &c, std::uint16_t code, const char *reason)
     c.orderFrameAt.clear();
     c.queuedMessages = 0;
     c.queuedBytes = 0;
+    account(c);
     m_toRemove.push_back(c.id);
 }
 
@@ -1083,6 +1227,7 @@ void StreamCore::removeConn(std::uint64_t connId, std::int64_t nowNs)
         return;
     }
     const std::int64_t userId = it->second.userId;
+    m_heldBytes -= it->second.heldBytes;
     m_conns.erase(it);
     const auto u = m_users.find(userId);
     if (u != m_users.end())
@@ -1142,6 +1287,10 @@ int StreamCore::pump()
             c->dirty = true;
             still.push_back(id);
         }
+        else if (c->orderFrameAt.bucket_count() > 64)
+        {
+            c->orderFrameAt = {}; // a drained queue gives its memory back
+        }
     }
     m_dirty.swap(still);
     return work;
@@ -1149,23 +1298,54 @@ int StreamCore::pump()
 
 // ================================================================ queries
 
-void StreamCore::queueWork(Work w, bool front)
+bool StreamCore::firstRead(const User &u, WorkKind kind)
 {
+    for (const std::uint64_t cid : u.conns)
+    {
+        const Conn *c = conn(cid);
+        if (nullptr != c && !c->closing &&
+            (WorkKind::SNAPSHOT_PAGE == kind ? c->ordersPending && !c->ordersAgain : c->balancesPending))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void StreamCore::queueRead(User &u, WorkKind kind, bool front)
+{
+    const bool page = WorkKind::SNAPSHOT_PAGE == kind;
+    Waiting &waiting = page ? u.pageRead : u.balanceRead;
+    waiting.workId = ++m_workId; // an entry queued before is void
+    waiting.first = firstRead(u, kind);
+    std::deque<Work> &line = waiting.first ? m_firstReads : m_readsAgain;
+    const Work w{ kind, u.id, page ? u.stitchGen : u.balGen, waiting.workId };
     if (front)
     {
-        m_work.push_front(w);
+        line.push_front(w);
     }
     else
     {
-        m_work.push_back(w);
+        line.push_back(w);
+    }
+}
+
+void StreamCore::promoteRead(User &u, WorkKind kind)
+{
+    const Waiting &waiting = WorkKind::SNAPSHOT_PAGE == kind ? u.pageRead : u.balanceRead;
+    if (0 != waiting.workId && !waiting.first && firstRead(u, kind))
+    {
+        queueRead(u, kind);
     }
 }
 
 int StreamCore::schedule(std::int64_t)
 {
     int work = 0;
-    std::vector<Work> held; // snapshot pages before the watermark is known (their span could not be checked)
-    while (!m_work.empty())
+    // snapshot pages before the watermark is known (their span could not be checked), by line
+    std::vector<Work> heldFirst;
+    std::vector<Work> heldAgain;
+    while (!m_firstReads.empty() || !m_readsAgain.empty())
     {
 #ifndef GW_NC_NO_RESNAPSHOT_PACING
         if (m_outstandingUserWork >= m_settings.queryBurst)
@@ -1173,11 +1353,13 @@ int StreamCore::schedule(std::int64_t)
             break; // the rest wait here, in order, not in the session (whose deadline would expire them)
         }
 #endif
-        const Work w = m_work.front();
-        m_work.pop_front();
+        const bool first = m_readsAgain.empty() || (!m_firstReads.empty() && m_firstInARow < FIRST_READS_IN_A_ROW);
+        std::deque<Work> &line = first ? m_firstReads : m_readsAgain;
+        const Work w = line.front();
+        line.pop_front();
         if (WorkKind::SNAPSHOT_PAGE == w.kind && m_follower.watermark() < 0)
         {
-            held.push_back(w);
+            (first ? heldFirst : heldAgain).push_back(w);
             continue;
         }
         const auto it = m_users.find(w.userId);
@@ -1186,6 +1368,11 @@ int StreamCore::schedule(std::int64_t)
             continue;
         }
         User &u = it->second;
+        Waiting &waiting = WorkKind::SNAPSHOT_PAGE == w.kind ? u.pageRead : u.balanceRead;
+        if (waiting.workId != w.id)
+        {
+            continue; // queued again since
+        }
         session::Command command;
         if (WorkKind::SNAPSHOT_PAGE == w.kind)
         {
@@ -1211,19 +1398,20 @@ int StreamCore::schedule(std::int64_t)
         const session::SubmitResult r = m_queries.submit(std::move(command));
         if (!r.accepted)
         {
-            m_work.push_front(w); // the session's table is full: next cycle
+            line.push_front(w); // the session's table is full: next cycle
             break;
         }
+        waiting.workId = 0;
+        m_firstInARow = first && !m_readsAgain.empty() ? m_firstInARow + 1 : 0;
         (WorkKind::SNAPSHOT_PAGE == w.kind ? m_stats.snapshotQueries : m_stats.balanceQueries)
             .fetch_add(1, std::memory_order_relaxed);
         m_outstanding.emplace(r.ticket, w);
         m_outstandingUserWork++;
         work++;
     }
-    for (auto it = held.rbegin(); it != held.rend(); ++it)
-    {
-        m_work.push_front(*it); // back at the front, in their order
-    }
+    // back at the front, in their order
+    m_firstReads.insert(m_firstReads.begin(), heldFirst.begin(), heldFirst.end());
+    m_readsAgain.insert(m_readsAgain.begin(), heldAgain.begin(), heldAgain.end());
     return work;
 }
 
@@ -1282,7 +1470,9 @@ int StreamCore::doWork(std::int64_t nowNs)
                 c.closing = true;
                 m_toRemove.push_back(id);
             }
+            account(c);
         }
+        m_stats.queuedTotalBytes.store(m_heldBytes, std::memory_order_relaxed);
         std::vector<std::int64_t> expired;
         std::int64_t cached = 0;
         for (const auto &[id, u] : m_users)

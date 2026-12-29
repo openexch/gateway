@@ -154,8 +154,10 @@ struct CoreConfig
     // a recorded CoreConfig exists (configVersion 0 with empty groups = none yet)
     bool loaded() const noexcept { return reported && head.configVersion > 0; }
     bool gateOpen() const noexcept { return global.known() && wire::money::GateState::OPEN == global.state; }
-    // how long the core remembers an Idempotency-Key (the request TTL of the limits record)
-    std::int64_t idempotencyWindowMs() const noexcept { return head.requestTtlMs; }
+    // how long the core remembers an Idempotency-Key (the limits record): of an order request, and of a deposit or a
+    // withdrawal
+    std::int64_t idempotencyWindowMs() const noexcept { return head.orderRequestTtlMs; }
+    std::int64_t moneyIdempotencyWindowMs() const noexcept { return head.moneyRequestTtlMs; }
     const wire::MarketConfig *market(std::int32_t marketId) const noexcept;
     const GateView *marketGate(std::int32_t marketId) const noexcept;
 };
@@ -173,10 +175,11 @@ using Reply = std::variant<std::monostate, wire::OrderAck, wire::OrderReject, De
 enum class OutcomeKind : std::uint8_t
 {
     REPLY,            // the core answered (reply holds it)
-    OUTCOME_UNKNOWN,  // 504: offered and unanswered at the deadline; it may or may not have been applied
+    OUTCOME_UNKNOWN,  // 504: offered and unanswered at the deadline, or offered and then refused by the transport when
+                      // it was offered again; it may or may not have been applied
     CORE_UNAVAILABLE, // 503: never offered before the deadline (no registered session); nothing was sent
     OVERLOADED,       // 503: the request table was full, or a query waited for the budget until its deadline
-    INTERNAL,         // 500: the transport refused the frame (TRANSPORT_ERROR), or a snapshot reply's End did not count
+    INTERNAL,         // 500: the transport refused the first offer (TRANSPORT_ERROR), or a snapshot reply's End did not count
                       // the rows that arrived: a defect; not retried by the session
 };
 const char *nameOf(OutcomeKind kind) noexcept;

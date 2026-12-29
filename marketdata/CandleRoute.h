@@ -15,14 +15,15 @@
 
 #include "Candles.h"
 #include "MarketHistory.h"
+#include "ServedMarkets.h"
 
 // CandleRoute - GET /api/candles?marketId=&interval=&limit= on oe-marketdata's public listener, answered from the
 // market history (md_candles) and nothing else. There is no memory fallback: with the market history down the answer
 // is 503 HISTORY_UNAVAILABLE, never a partial series that would look whole.
 //
-// Parameters, all three required, nothing else accepted (each named at most once): marketId, one of
-// MD_EXPECTED_MARKETS; interval, one of 1m 5m 15m 1h 4h 1d; limit, a positive integer, capped at MD_CANDLES_LIMIT_MAX. A
-// missing or unknown value, or another parameter, is 400 VALIDATION naming the field (no silent default). The body:
+// Parameters, all three required, nothing else accepted (each named at most once): marketId, 1..64
+// (a market the history holds nothing of has an empty series); interval, one of 1m 5m 15m 1h 4h 1d; limit, a positive
+// integer, capped at MD_CANDLES_LIMIT_MAX. A missing or unknown value, or another parameter, is 400 VALIDATION naming the field (no silent default). The body:
 // {"marketId":N,"interval":"5m","candles":[candle]} (BookFrames.h), the newest `limit` buckets oldest first.
 // Other methods are 405 (GET and OPTIONS are allowed). Errors use the v2 API's error body (gateway Api.h).
 //
@@ -61,14 +62,12 @@ inline constexpr const char *CANDLES_PATH = "/api/candles";
 std::int32_t intervalSeconds(std::string_view interval) noexcept;
 
 // `query`: the text after '?' (may be empty). False with `bad` the 400 to answer.
-bool parseCandleQuery(std::string_view query, const std::vector<int> &expectedMarkets, std::int64_t limitMax,
-    CandleQuery &out, RestAnswer &bad);
+bool parseCandleQuery(std::string_view query, std::int64_t limitMax, CandleQuery &out, RestAnswer &bad);
 
 struct CandleRouteSettings
 {
     HistoryOptions pg;
     std::vector<std::string> corsOrigins; // empty: none
-    std::vector<int> expectedMarkets;
     std::int64_t limitMax = 500;
     std::size_t queue = 64;
 };
@@ -81,7 +80,7 @@ public:
     using Done = std::function<void(RestAnswer)>;
 
     // `read` empty: the market history read on md-rest's own connection.
-    explicit CandleRoute(CandleRouteSettings settings, Read read = {});
+    CandleRoute(CandleRouteSettings settings, Read read = {});
     ~CandleRoute();
     CandleRoute(const CandleRoute &) = delete;
     CandleRoute &operator=(const CandleRoute &) = delete;

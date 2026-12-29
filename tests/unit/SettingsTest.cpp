@@ -158,7 +158,9 @@ TEST(stream_valid_settings_parse)
     CHECK(2 == r.settings.common.instanceId);
     CHECK(r.settings.balanceStream);
     CHECK(65'536 == r.settings.eventWindow);
-    CHECK(1'048'576 == r.settings.wsQueueBytes);
+    CHECK(2048 == r.settings.wsQueueMessages && 2'097'152 == r.settings.wsQueueBytes);
+    CHECK(67'108'864 == r.settings.wsQueueTotalBytes);
+    onlyProblem(st(with(streamEnv(), { { "STREAM_WS_QUEUE_TOTAL_BYTES", "2097151" } })), "STREAM_WS_QUEUE_TOTAL_BYTES");
 }
 
 TEST(gateway_empty_environment_lists_every_required_key_in_one_pass)
@@ -519,7 +521,7 @@ TEST(describe_names_the_interfaces_from_the_code_constants)
     CHECK_MSG(std::string::npos != stJson.find("],\"provides\":{\"gateway-api\":" + api + "},\"requires\":{\"money-wire\":[" +
         m + "," + m + "]}}"), stJson);
     // the numbers behind them, as the decoders and paths use them
-    CHECK(14 == wire::MONEY_SCHEMA_VERSION && 2 == history::MONEY_READ_CONTRACT_VERSION && 2 == api::GATEWAY_API_VERSION);
+    CHECK(15 == wire::MONEY_SCHEMA_VERSION && 2 == history::MONEY_READ_CONTRACT_VERSION && 2 == api::GATEWAY_API_VERSION);
     CHECK("/api/v2" == api::API_BASE && "/ws/v2" == api::USER_STREAM_PATH);
     CHECK("gateway_balance_movements_v2" == history::MOVEMENTS_RELATION);
 }
@@ -842,7 +844,8 @@ TEST(every_setting_is_recorded_with_its_source)
              "STREAM_MAX_CONNECTIONS", "STREAM_AUTH_MODES", "STREAM_PG_AUTH_POOL", "STREAM_BALANCE_STREAM",
              "STREAM_EVENT_WINDOW", "STREAM_REPLAY_PAGE", "STREAM_GAP_BUFFER_EVENTS", "STREAM_QUERY_RATE",
              "STREAM_QUERY_BURST", "STREAM_USER_LINGER_MS", "STREAM_HEAD_PROBE_MS", "STREAM_READY_STALE_MS",
-             "STREAM_HEARTBEAT_MS", "STREAM_WS_QUEUE_MESSAGES", "STREAM_WS_QUEUE_BYTES", "STREAM_WS_AUTH_TIMEOUT_MS",
+             "STREAM_HEARTBEAT_MS", "STREAM_WS_QUEUE_MESSAGES", "STREAM_WS_QUEUE_BYTES",
+             "STREAM_WS_QUEUE_TOTAL_BYTES", "STREAM_WS_AUTH_TIMEOUT_MS",
              "STREAM_WS_PING_MS", "STREAM_WS_IDLE_MS", "STREAM_DUTY_WATCHDOG_MS", "STREAM_STOP_TIMEOUT_MS",
              "STREAM_RECONNECT_DELAY_MS", "STREAM_REGISTER_RESEND_MS", "STREAM_MAX_PENDING_HEADERS",
              "STREAM_SOURCE_MAX_CONNECTIONS",

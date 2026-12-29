@@ -3,10 +3,10 @@
     "aeron-protocol": [1, 1],
     "cluster-auth": [2, 2],
     "engine-http": [1, 1],
-    "me-journal": [2, 2],
+    "me-journal": [2, 3],
     "money-read-db": [2, 2],
-    "money-wire": [14, 14],
+    "money-wire": [15, 15],
     "order-journal": [2, 2],
-    "order-wire": [14, 14]
+    "order-wire": [15, 15]
   }
 }

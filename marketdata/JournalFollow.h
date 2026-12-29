@@ -16,6 +16,7 @@
 #include "gateway/common/Status.h"
 
 #include "MarketDataSettings.h"
+#include "ServedMarkets.h"
 #include "TradePath.h"
 
 // JournalFollow - the trade path's reader on md-duty: the ME journal (schema 4) through the archives of
@@ -33,6 +34,16 @@
 // JOURNAL_PREFIX_PURGED if every one begins above the next record, else GAP (every mark is dropped and every source
 // read again from its chain start each MD_GAP_RESCAN_MS until one delivers the record).
 //
+// A recording may only speak for the records no newer recording of that archive starts at or before (each recording's
+// channel names its first record, FollowSettings::authoritative): an engine member that lost the end of its log writes
+// those journalSeqs again, and the trades its older recording still holds from there on never happened. While an archive
+// cannot say which recording speaks (its newest one stopped, a name missing, unreadable or contradicted, two running, two
+// genesis epochs) it gives no record: the source is left without a mark, the next one is read, and it is asked again
+// after MD_SOURCE_BACKOFF_MS. That is not a GAP: it says nothing about which records the archive holds.
+//
+// A trade this service stored before the engine lost it stays in the history: the records of the newer recording up to
+// the cursor are skipped without a comparison. It is found when its trade id comes again (MdHalt::HISTORY_CONFLICT).
+//
 // journal_fresh is the follower's own stall verdicts (FollowPolicy::stallVerdicts, checkedClean): the last source check
 // of the attached follower passed within two MD_SOURCE_PROBE_MS and no stall verdict came after it, and the oldest
 // pending record waited less than MD_HISTORY_STALE_MS. The head of a recording is never the measure (a dead recording's
@@ -40,8 +51,9 @@
 //
 // Test-only controls (never in a published build): MD_NC_NO_SCHEMA_CHECK (a frame the gate refused for its schema is
 // decoded as a trade anyway), MD_NC_NO_PARTIAL_FLAG (an empty history that starts above journalSeq 1 records 1 as its
-// first record), and those of TradePath.cpp (MD_NC_NO_EPOCH_CHECK, MD_NC_NO_PREFIX_CHECK, MD_NC_NO_MARKET_CHECK,
-// MD_NC_NO_LIVE_EMIT_CURSOR).
+// first record), MD_NC_READ_TO_THE_END (every recording is read to its end), MD_NC_STAY_ON_A_WAITING_SOURCE (a source
+// that gives no record for now is not left), and those of TradePath.cpp (MD_NC_NO_EPOCH_CHECK, MD_NC_NO_PREFIX_CHECK,
+// MD_NC_NO_MARKET_CHECK, MD_NC_NO_LIVE_EMIT_CURSOR).
 
 namespace openexchange { namespace gateway { namespace marketdata {
 
@@ -60,7 +72,7 @@ struct TradeView
     std::string phase = "IDLE";
     bool attached = false;
     bool fresh = false;
-    std::vector<std::string> marks;    // per source: NONE, BELOW_RANGE, HOLE, SCHEMA, and the back-off left
+    std::vector<std::string> marks;    // per source: NONE, BELOW_RANGE, HOLE, SCHEMA or WAITING <why>, and the back-off left
     std::uint64_t switches = 0;
     std::uint64_t holes = 0;
     std::uint64_t belowRange = 0;
@@ -92,7 +104,11 @@ private:
 // Everything the trade path shares across threads, owned by main for the process's life.
 struct TradeShared
 {
-    explicit TradeShared(std::size_t pendingCapacity) : ledger(pendingCapacity) {}
+    TradeShared(std::size_t pendingCapacity, const std::vector<int> &expectedMarkets) :
+        served(expectedMarkets), ledger(pendingCapacity)
+    {
+    }
+    ServedMarkets served;
     TradeLedger ledger;
     TradeViewBox view;
     cluster_tools::archive::ArchiveMetrics archiveMetrics;
@@ -101,10 +117,10 @@ struct TradeShared
 class JournalFollow
 {
 public:
-    // `invoker` runs while an archive control call waits (the ME session's keepalive). `egressSchemaRefusals` reads the
-    // book side's count of egress frames of another order schema (a nonzero count is SOURCE_SCHEMA).
+    // `egressSchemaRefusals` reads the book side's count of egress frames of another order schema (a nonzero count is
+    // SOURCE_SCHEMA).
     JournalFollow(const DutyContext &context, const MarketDataSettings &settings, TradeShared &shared,
-        std::function<void()> invoker, std::function<std::uint64_t()> egressSchemaRefusals, LiveTrades *live);
+        std::function<std::uint64_t()> egressSchemaRefusals, LiveTrades *live);
     ~JournalFollow();
 
     int doWork(std::int64_t nowNs);

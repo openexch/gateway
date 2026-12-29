@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string_view>
 
 #include "cluster_tools/adapters/sbe/ForwarderCodec.h"
+#include "cluster_tools/build_info.h"
 
 #include "TradeCore.h"
 
@@ -14,8 +16,11 @@ namespace codec = cluster_tools::sbe_adapter::forwarder_codec;
 
 namespace {
 
-constexpr int MAX_MARKET_ID = static_cast<int>(MD_MARKET_SLOTS);
-constexpr std::size_t STAMPS_END = codec::MESSAGE_HEADER_LENGTH + 28; // through askVersion
+constexpr int MAX_MARKET_ID = MARKET_ID_MAX_SERVED;
+static_assert(std::string_view(MARKET_DATA_ORDER_SCHEMA_SHA256) == cluster_tools::build_info::MATCH_SCHEMA_SHA256,
+    "the cluster_tools package was made from another order schema than this file reads: check the offsets below, then "
+    "write tests/golden/match_frames.inc again");
+constexpr std::size_t STAMPS_END = codec::MESSAGE_HEADER_LENGTH + 28; // through sentAtUs
 
 std::int64_t readI64(const std::uint8_t *p)
 {
@@ -60,51 +65,52 @@ BookStamps readBookStamps(const std::uint8_t *payload, std::size_t length) noexc
         return s;
     }
     const std::uint8_t *block = payload + codec::MESSAGE_HEADER_LENGTH;
-    s.sentAtUs = readI64(block + 4);
-    s.bidVersion = readI64(block + 12);
-    s.askVersion = readI64(block + 20);
+    s.sentAtUs = readI64(block + 20);
     return s;
 }
 
-BookCore::BookCore(BookCoreSettings settings, MdStats &stats, std::function<std::int64_t()> wallClockUs) :
-    m_settings(std::move(settings)), m_stats(stats), m_wallClockUs(std::move(wallClockUs))
+BookCore::BookCore(BookCoreSettings settings, ServedMarkets &served, MdStats &stats,
+    std::function<std::int64_t()> wallClockUs) :
+    m_settings(std::move(settings)), m_served(served), m_stats(stats), m_wallClockUs(std::move(wallClockUs))
 {
     for (const int id : m_settings.expectedMarkets)
     {
-        if (id >= 1 && id <= MAX_MARKET_ID)
+        if (ServedMarkets::valid(id))
         {
             market(id).status.expected = true;
         }
     }
 }
 
-bool BookCore::expected(std::int64_t marketId) const noexcept
+bool BookCore::served(std::int64_t marketId) const noexcept
 {
-    if (marketId < 1 || marketId > MAX_MARKET_ID)
-    {
-        return false;
-    }
-#ifdef MD_NC_NO_EXPECTED_SET_CHECK
-    return true; // control build only (never published): every supported ID is served
+#ifdef MD_NC_NO_SERVED_SET_CHECK
+    return ServedMarkets::valid(marketId); // control build only (never published): served before anything of it arrived
 #else
-    return market(static_cast<int>(marketId)).status.expected;
+    return m_served.has(marketId);
 #endif
+}
+
+MdMarketStatus BookCore::statusOf(int marketId) const noexcept
+{
+    MdMarketStatus s = market(marketId).status;
+    s.added = !s.expected && served(marketId);
+    s.inDoubt = market(marketId).unreadableSeen != m_unreadable;
+    return s;
 }
 
 MdBookState BookCore::bookState(int marketId, std::int64_t nowNs) const noexcept
 {
-    MdMarketStatus s = market(marketId).status;
-#ifdef MD_NC_NO_EXPECTED_SET_CHECK
-    s.expected = true;
-#endif
-    return mdBookState(s, m_lastMeFrameNs, nowNs, m_settings.bounds);
+    return mdBookState(statusOf(marketId), nowNs, m_settings.bounds);
 }
 
-void BookCore::refreshLadderFacts(int marketId)
+void BookCore::refreshLadderFacts(int marketId, std::int64_t nowNs)
 {
     const fwd::BookLadder &l = market(marketId).ladder;
     MdMarketStatus &s = market(marketId).status;
-    s.ladderOk = fwd::LadderState::OK == l.state();
+    s.lastFullBookNs = l.hasSnapshot() ? nowNs - l.snapshotAgeNs(nowNs) : -1; // the ladder keeps the one clock of its book
+    s.everSnapshot = s.everSnapshot || l.hasSnapshot();
+    s.ladderOk = l.hasSnapshot() && fwd::LadderState::BROKEN != l.state();
     s.empty = 0 == l.bidCount() && 0 == l.askCount();
 }
 
@@ -113,35 +119,47 @@ void BookCore::onSessionUp(std::int64_t)
     m_sessionUp = true;
 }
 
+void BookCore::onSessionLeader(std::int64_t)
+{
+    m_stats.sessionsEnded.fetch_add(1, std::memory_order_relaxed);
+    m_lastHeartbeatNs = -1; // the new leader proves itself with a frame of its own
+    m_lastMeFrameNs = -1;
+}
+
 void BookCore::onSessionEnd(std::int64_t nowNs)
 {
     m_stats.sessionsEnded.fetch_add(1, std::memory_order_relaxed);
     m_sessionUp = false;
     m_lastHeartbeatNs = -1;
     m_lastMeFrameNs = -1;
+    m_unknownStreamVersion = -1; // the next session's stream speaks for itself
+    resetBooks(nowNs);
+}
+
+void BookCore::resetBooks(std::int64_t nowNs)
+{
+    m_lastStreamNs = -1;
     for (int id = 1; id <= MAX_MARKET_ID; ++id)
     {
         Market &m = market(id);
         m.ladder.reset(nowNs);
-        m.status.snapshot = false;
-        m.status.lastBookFrameNs = -1;
-        refreshLadderFacts(id);
-        if (expected(id) && Sent::STALE_EMPTY != m.sent)
+        refreshLadderFacts(id, nowNs);
+        if (served(id) && Sent::STALE_EMPTY != m.sent)
         {
             emitStale(id, nowNs);
         }
     }
 }
 
-void BookCore::onEgress(const std::uint8_t *payload, std::size_t length, std::int64_t frameTerm, std::int64_t sessionTerm,
-    std::int64_t nowNs)
+std::int64_t BookCore::onEgress(const std::uint8_t *payload, std::size_t length, std::int64_t frameTerm,
+    std::int64_t sessionTerm, std::int64_t nowNs)
 {
     m_stats.lastEgressNs.store(nowNs, std::memory_order_relaxed);
     codec::Header h;
     if (!codec::readHeader(payload, length, h) || codec::MATCH_SCHEMA_ID != h.schemaId)
     {
-        m_stats.dropped[MdStats::DROPPED_TEMPLATES.size()].fetch_add(1, std::memory_order_relaxed);
-        return;
+        m_stats.dropped.fetch_add(1, std::memory_order_relaxed);
+        return 0;
     }
     if (frameTerm >= sessionTerm)
     {
@@ -154,43 +172,101 @@ void BookCore::onEgress(const std::uint8_t *payload, std::size_t length, std::in
         m_lastMeFrameNs = nowNs; // any frame of this session's term is the ME alive (heartbeats stop under traffic)
     }
 #endif
-#ifdef MD_NC_DECODE_TRADE_EGRESS
-    // control build only (never published): a 26 TradeExecutionBatch is taken into the book decode
-    const bool book = codec::T_BOOK_SNAPSHOT == h.templateId || codec::T_BOOK_DELTA == h.templateId || 26 == h.templateId;
-#else
-    const bool book = codec::T_BOOK_SNAPSHOT == h.templateId || codec::T_BOOK_DELTA == h.templateId;
-#endif
-    if (!book && codec::T_CLUSTER_HEARTBEAT != h.templateId)
+    if (codec::T_CLUSTER_HEARTBEAT != h.templateId)
     {
-        // counted and dropped before any field is read: 24 and 26 carry user and order ids
-        std::size_t slot = MdStats::DROPPED_TEMPLATES.size();
-        for (std::size_t i = 0; i < MdStats::DROPPED_TEMPLATES.size(); ++i)
+#ifdef MD_NC_BOOK_FROM_SESSION
+        // control build only (never published): a book frame on the session egress is taken too
+        if (codec::T_BOOK_SNAPSHOT == h.templateId && codec::decodeBookSnapshot(payload, length, h, m_frame))
         {
-            slot = MdStats::DROPPED_TEMPLATES[i] == h.templateId ? i : slot;
+            onBookFrame(m_frame, payload, length, nowNs);
         }
-        m_stats.dropped[slot].fetch_add(1, std::memory_order_relaxed);
-        return;
+#endif
+        // counted and dropped before any field is read
+        m_stats.dropped.fetch_add(1, std::memory_order_relaxed);
+        return 0;
     }
     if (codec::MATCH_VERSION != h.version)
     {
         m_stats.schemaRefused.fetch_add(1, std::memory_order_relaxed); // never decoded by guess
+        return 0;
+    }
+    std::int64_t epoch = 0;
+    if (codec::decodeHeartbeatEpoch(payload, length, h, epoch))
+    {
+        m_stats.heartbeats.fetch_add(1, std::memory_order_relaxed);
+        m_lastHeartbeatNs = nowNs;
+        m_lastMeFrameNs = nowNs; // a heartbeat of any term is the ME alive
+        m_meEpoch = epoch;
+    }
+    if (0 == epoch || frameTerm < sessionTerm)
+    {
+        return 0;
+    }
+    if (epoch != m_bookEpoch)
+    {
+        m_bookEpoch = epoch; // another genesis: what the old exchange sent says nothing about this one
+        m_bookSeen = false;
+    }
+    return epoch;
+}
+
+void BookCore::onMarketDataTerm(std::int64_t nowNs)
+{
+#ifndef MD_NC_NO_TERM_RESET
+    for (Market &m : m_markets)
+    {
+        m.ladder.reset(nowNs); // always: the new sender's versions may start below the ones held
+    }
+    if (m_lastStreamNs >= 0) // else no book was shown, and nobody is told so twice
+    {
+        m_stats.termResets.fetch_add(1, std::memory_order_relaxed);
+        resetBooks(nowNs);
+    }
+#else
+    (void)nowNs;
+#endif
+}
+
+void BookCore::unreadable()
+{
+#ifndef MD_NC_UNREADABLE_ONLY_COUNTED
+    m_unreadable++;
+#endif
+}
+
+void BookCore::onMarketDataRefused(std::int32_t version)
+{
+    unreadable();
+    if (version < 0)
+    {
+        m_stats.streamDropped.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    if (codec::T_CLUSTER_HEARTBEAT == h.templateId)
+    m_unknownStreamVersion = version;
+    m_stats.schemaRefused.fetch_add(1, std::memory_order_relaxed); // never decoded by guess, its term included
+}
+
+void BookCore::onMarketData(const std::uint8_t *payload, std::size_t length, std::int64_t nowNs)
+{
+    codec::Header h;
+    if (!codec::readHeader(payload, length, h))
     {
-        std::int64_t epoch = 0;
-        if (codec::decodeHeartbeatEpoch(payload, length, h, epoch))
-        {
-            m_stats.heartbeats.fetch_add(1, std::memory_order_relaxed);
-            m_lastHeartbeatNs = nowNs;
-            m_lastMeFrameNs = nowNs; // a heartbeat of any term, as before
-            m_meEpoch = epoch;
-        }
+        unreadable();
+        m_stats.streamDropped.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    if (frameTerm < sessionTerm)
+    m_unknownStreamVersion = -1;
+    m_lastStreamNs = nowNs;
+    m_stats.lastStreamNs.store(nowNs, std::memory_order_relaxed);
+    if (codec::T_LAST_TRADE == h.templateId)
     {
-        m_stats.staleTerm.fetch_add(1, std::memory_order_relaxed);
+        m_stats.lastTrades.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (codec::T_BOOK_SNAPSHOT != h.templateId && codec::T_BOOK_DELTA != h.templateId)
+    {
+        unreadable();
+        m_stats.streamDropped.fetch_add(1, std::memory_order_relaxed); // no field of it read
         return;
     }
     if (codec::T_BOOK_SNAPSHOT == h.templateId)
@@ -208,20 +284,27 @@ void BookCore::onBookFrame(const fwd::BookFrame &f, const std::uint8_t *payload,
 {
     if (!f.marketReadable)
     {
+        unreadable();
         m_stats.malformedNoMarket.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    if (!expected(f.marketId))
+    if (!ServedMarkets::valid(f.marketId))
     {
+        if (fwd::Malformed::NONE != f.malformed)
+        {
+            unreadable(); // what it names cannot be believed either
+        }
         m_stats.foreignMarket.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     const int id = f.marketId;
+    m_served.add(id); // a market the ME added while this process runs
+    m_bookSeen = true;
     Market &m = market(id);
     const fwd::LadderOutcome outcome = m.ladder.apply(f, nowNs);
     (f.snapshot ? m_stats.snapshots : m_stats.deltas).fetch_add(1, std::memory_order_relaxed);
     noteInput(id, nowNs);
-    refreshLadderFacts(id);
+    refreshLadderFacts(id, nowNs);
 #ifdef MD_NC_NO_CHAIN_CHECK
     // control build only (never published): every decoded delta is sent, whatever the ladder made of it
     if (!f.snapshot && fwd::LadderOutcome::DELTA_APPLIED != outcome)
@@ -237,15 +320,14 @@ void BookCore::onBookFrame(const fwd::BookFrame &f, const std::uint8_t *payload,
     switch (outcome)
     {
         case fwd::LadderOutcome::SNAPSHOT_APPLIED:
-            m.status.snapshot = true;
-            m.status.lastBookFrameNs = nowNs;
+        case fwd::LadderOutcome::UNVERSIONED: // version 0 and no level: a listed market no command has touched
+            m.unreadableSeen = m_unreadable;
             m.stamps = readBookStamps(payload, length);
             emit(id, make(renderBookSnapshot(id, &m.ladder, m.ladder.version(),
                 m.stamps.sentAtUs, false), FrameType::BOOK_SNAPSHOT));
             m.sent = Sent::FRESH;
             return;
         case fwd::LadderOutcome::DELTA_APPLIED:
-            m.status.lastBookFrameNs = nowNs;
             m.stamps = readBookStamps(payload, length);
             emit(id, make(renderBookDelta(id, f, m.stamps), FrameType::BOOK_DELTA));
             m.sent = Sent::FRESH;
@@ -254,16 +336,11 @@ void BookCore::onBookFrame(const fwd::BookFrame &f, const std::uint8_t *payload,
             m_stats.breaks.fetch_add(1, std::memory_order_relaxed);
             emitStale(id, nowNs);
             return;
-        case fwd::LadderOutcome::UNVERSIONED:
-            m.status.snapshot = false; // no versioned state: as if no snapshot arrived
-            m.status.lastBookFrameNs = -1;
-            if (Sent::STALE_EMPTY != m.sent)
-            {
-                emitStale(id, nowNs);
-            }
-            return;
         case fwd::LadderOutcome::IGNORED:
             return; // a delta without a chain is never sent
+        case fwd::LadderOutcome::OLD:
+            m_stats.oldFrames.fetch_add(1, std::memory_order_relaxed);
+            return; // from before the book held: nothing changed, nobody is told
     }
 }
 
@@ -329,14 +406,14 @@ int BookCore::doWork(std::int64_t nowNs)
     std::int64_t stale = 0;
     for (int id = 1; id <= MAX_MARKET_ID; ++id)
     {
-        if (!expected(id))
+        if (!served(id))
         {
             continue;
         }
         Market &m = market(id);
-        refreshLadderFacts(id);
+        refreshLadderFacts(id, nowNs);
         const bool fresh = MdBookState::FRESH == bookState(id, nowNs);
-        stale += fresh ? 0 : 1;
+        stale += !fresh && mdBookRequired(statusOf(id)) ? 1 : 0;
         if (!fresh && Sent::FRESH == m.sent)
         {
             emitStale(id, nowNs);
@@ -433,7 +510,9 @@ void BookCore::subscribe(std::uint64_t connId, std::int64_t marketId, std::int64
         return;
     }
     Conn &conn = it->second;
-    if (!expected(marketId))
+    // an id 1..64 nothing arrived for yet is taken too, and stays outside the served set: its initial state is the empty
+    // book marked stale, and its first frame reaches this subscription
+    if (!ServedMarkets::valid(marketId))
     {
         send(conn, make(renderError("UNKNOWN_MARKET", "market " + std::to_string(marketId) + " is not served here"),
             FrameType::ERROR));
@@ -544,11 +623,12 @@ void BookCore::fillStatus(Status &s) const
     s.mdSessionUp = m_sessionUp;
     s.mdLastHeartbeatNs = m_lastHeartbeatNs;
     s.mdLastMeFrameNs = m_lastMeFrameNs;
-    s.mdUnknownVersion = m_unknownVersion;
+    s.mdLastStreamNs = m_lastStreamNs;
+    s.mdUnknownVersion = m_unknownVersion >= 0 ? m_unknownVersion : m_unknownStreamVersion;
     s.mdMeEpoch = m_meEpoch;
     for (std::size_t i = 0; i < m_markets.size(); ++i)
     {
-        s.mdMarkets[i] = m_markets[i].status;
+        s.mdMarkets[i] = statusOf(static_cast<int>(i) + 1);
     }
 }
 

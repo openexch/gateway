@@ -79,7 +79,6 @@ public:
     {
         projector::HistoryWorkSettings w;
         w.batchEvents = s.batchEvents;
-        w.batchMs = s.batchMs;
         w.statementTimeoutMs = s.pgStatementTimeoutMs;
         return std::make_unique<projector::HistoryWork>(*parts.exchange, w, stats);
     }
@@ -98,6 +97,7 @@ public:
             m_stop = true;
         }
         m_wake.notify_all();
+        m_work->wake();
         m_poller.stop();
         if (!m_thread.joinable())
         {
@@ -179,7 +179,7 @@ public:
         {
             out += (i ? "," : "") + q(f.sourceStates[i]);
         }
-        out += "],\"loginRefused\":";
+        out += "],\"conflictedSources\":" + std::to_string(f.conflictedSources) + ",\"loginRefused\":";
         if (f.loginRefusedBy.empty())
         {
             out += "null";
@@ -254,6 +254,9 @@ public:
             "(not compared: no stored bytes).", std::to_string(m_stats.prunedSkips.load(std::memory_order_relaxed)));
         line("counter", "payload_conflicts_total", "Records that differ from the stored bytes of their sequence.",
             std::to_string(m_stats.payloadConflicts.load(std::memory_order_relaxed)));
+        line("gauge", "conflicted_sources", "Sources left because a record of theirs differs from the stored bytes. Above 0 "
+            "the history may hold records the core lost, also while no halt is set (a source is still to be read).",
+            std::to_string(f.conflictedSources));
         line("counter", "source_switches_total", "Sources left.", std::to_string(f.switches));
         line("counter", "holes_total", "Holes seen on memo-free reads.", std::to_string(f.holes));
         line("counter", "below_range_total", "Memo-free reads that began above the cursor.", std::to_string(f.belowRange));
@@ -516,7 +519,7 @@ private:
                     }
                 }
             }
-            else if (m_work && m_work->due(now))
+            else if (m_work->due(now))
             {
                 step = "batch";
                 bool beat = false;
@@ -540,8 +543,9 @@ private:
             }
             else
             {
-                const std::int64_t untilRenew = lastConfirmNs + renewNs - now;
-                waitMs(std::min<std::int64_t>(untilRenew, m_settings.batchMs * 1'000'000LL) / 1'000'000LL + 1);
+                // idle: the next record wakes this thread and is written at once; what arrives during that transaction
+                // is the next batch
+                m_work->waitForWork((lastConfirmNs + renewNs - now) / 1'000'000LL + 1);
                 continue;
             }
             const std::int64_t after = nowNs();

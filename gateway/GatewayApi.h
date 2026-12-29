@@ -100,11 +100,11 @@ struct ApiDeps
 // The idempotence window against the request deadline. A request still unanswered at GATEWAY_REQUEST_TIMEOUT_MS is
 // OUTCOME_UNKNOWN; offered again with the same id (register funding's second attempt, a client retry with its key) it
 // reaches the core up to two request timeouts after the first offer, and replays the stored decision only while the
-// core still remembers that id (idempotencyWindowMs, the request TTL of the core's limits). So the window must be above
-// twice the timeout.
-inline bool reofferFitsWindow(std::int64_t idempotencyWindowMs, std::int64_t requestTimeoutMs) noexcept
+// core still remembers that id (the request TTLs of the core's limits: one for orders, one for deposits and withdrawals). So
+// each window must be above twice the timeout.
+inline bool reofferFitsWindow(std::int64_t windowMs, std::int64_t requestTimeoutMs) noexcept
 {
-    return idempotencyWindowMs / 2 > requestTimeoutMs;
+    return windowMs / 2 > requestTimeoutMs;
 }
 
 // The window is the core's setting and the gateway learns it from the config read, after it started: a window too
@@ -123,12 +123,14 @@ public:
             return std::nullopt;
         }
         m_checkedVersion = config.head.configVersion;
-        if (reofferFitsWindow(config.idempotencyWindowMs(), m_requestTimeoutMs))
+        const bool orders = reofferFitsWindow(config.idempotencyWindowMs(), m_requestTimeoutMs);
+        if (orders && reofferFitsWindow(config.moneyIdempotencyWindowMs(), m_requestTimeoutMs))
         {
             return std::nullopt;
         }
-        return "core config version " + std::to_string(config.head.configVersion) + ": idempotencyWindowMs " +
-            std::to_string(config.idempotencyWindowMs()) + " is not above twice GATEWAY_REQUEST_TIMEOUT_MS (" +
+        return "core config version " + std::to_string(config.head.configVersion) +
+            (orders ? ": moneyIdempotencyWindowMs " + std::to_string(config.moneyIdempotencyWindowMs()) :
+                      ": idempotencyWindowMs " + std::to_string(config.idempotencyWindowMs())) + " is not above twice GATEWAY_REQUEST_TIMEOUT_MS (" +
             std::to_string(m_requestTimeoutMs) + " ms): a re-offer can reach the core after it forgot the request id";
     }
 
@@ -210,6 +212,7 @@ private:
     // Counts and logs a NOT_OWNER answer of the core, whatever the client is told; any other outcome is ignored. Called
     // once per answer.
     void noteNotOwner(const session::Outcome &o);
+    bool takesOnlyCancels() const;
     std::shared_ptr<const session::CoreConfig> loadedConfig(const Ex &ex, const char *route);
     void readOpenOrders(std::int64_t userId, std::shared_ptr<OpenOrders> state,
         std::function<void(std::shared_ptr<OpenOrders>)> done);
@@ -226,6 +229,7 @@ private:
     void getOrder(const Ex &ex, std::int64_t orderId);
     void amendOrder(const Ex &ex, std::int64_t orderId);
     void cancelOrder(const Ex &ex, std::int64_t orderId);
+    void sendCancel(const Ex &ex, const wire::CancelOrder &c);
     void bulkCancel(const Ex &ex);
     void balances(const Ex &ex);
     void balanceMovements(const Ex &ex);
@@ -297,6 +301,7 @@ private:
     std::atomic<std::uint64_t> m_notOwnerCredential{ 0 };
     pg::WarnLimiter m_notOwnerOrderLog;
     pg::WarnLimiter m_notOwnerCredentialLog;
+    pg::WarnLimiter m_unknownReasonLog;
     std::atomic<std::uint64_t> m_authRateLimited{ 0 };
     std::atomic<std::uint64_t> m_edgeRateLimited{ 0 };
     std::atomic<std::uint64_t> m_hashBusy{ 0 };

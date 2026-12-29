@@ -22,7 +22,7 @@
 //
 //   BOOK_SNAPSHOT  {"type","marketId","bids":[level],"asks":[level],"bookVersion","timestamp"[,"stale":true]}
 //   level          {"price","quantity","orderCount"}
-//   BOOK_DELTA     {"type","marketId","changes":[change],"bidVersion","askVersion","bookVersion","fromVersion","timestamp"}
+//   BOOK_DELTA     {"type","marketId","changes":[change],"bookVersion","fromVersion","timestamp"}
 //   change         {"price","quantity","orderCount","side":"BID"|"ASK","updateType":"NEW_LEVEL"|"UPDATE_LEVEL"|"DELETE_LEVEL"}
 //   SUBSCRIPTION_CONFIRMED {"type","status":"subscribed","marketId"}
 //   PONG           {"type","timestamp"}
@@ -45,13 +45,11 @@
 
 namespace openexchange { namespace gateway { namespace marketdata {
 
-// The ME frame fields the ladder does not keep (the 22 / 25 root block): the ME's sentAtUs (order schema 14, epoch
-// microseconds, rendered as the frame's timestamp) and the two side versions.
+// The ME frame field the ladder does not keep (the 22 / 25 root block): the ME's sentAtUs (epoch microseconds, rendered as
+// the frame's timestamp).
 struct BookStamps
 {
     std::int64_t sentAtUs = 0;
-    std::int64_t bidVersion = 0;
-    std::int64_t askVersion = 0;
 };
 
 // `ladder` null or not OK: no level is listed (the levels of a ladder that cannot prove its state are never sent).

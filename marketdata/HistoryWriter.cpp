@@ -81,7 +81,7 @@ bool HistoryWriter::open()
         // the live path's start, on the connection that holds the writer lock: nothing committed since md_state
         MarketSeed seed;
         const std::int64_t nowUs = arrivalClockUs ? arrivalClockUs() : 0;
-        if (!readSeed(m_conn, m_settings.pg.statementTimeoutMs, m_settings.markets, m_settings.recentTrades,
+        if (!readSeed(m_conn, m_settings.pg.statementTimeoutMs, m_served.ids(), m_settings.recentTrades,
                 m_settings.candleHistory, nowUs, seed, error))
         {
             m_conn.close();
@@ -90,6 +90,10 @@ bool HistoryWriter::open()
         }
         stderrLine(Priority::INFO, "oe-marketdata: market history: %s; writer lock held; md_state: %s\n", detail.c_str(),
             stateText(state).c_str());
+        for (const MarketSeed::Market &m : seed.markets)
+        {
+            m_served.add(m.marketId);
+        }
         m_ledger.publishState(state, std::move(seed));
         m_statePublished = true;
     }
@@ -191,7 +195,7 @@ void HistoryWriter::run()
                 {
                     break;
                 }
-                m_ledger.waitForWork(SIZE_MAX, m_settings.retryMs);
+                m_ledger.pause(m_settings.retryMs);
                 continue;
             }
             if (m_lastOpen.lastSeq != m_ledger.committedSeq())
@@ -215,19 +219,16 @@ void HistoryWriter::run()
                 m_ledger.recoveries.fetch_add(1, std::memory_order_relaxed);
                 m_ledger.writable.store(true, std::memory_order_release);
             }
-            m_ledger.waitForWork(batchMax, m_settings.commitIntervalMs);
+            m_ledger.waitForWork(m_settings.retryMs);
             continue;
         }
+#ifdef MD_NC_COMMIT_WINDOW
         if (batch.entries < batchMax)
         {
-            // a short batch waits out the commit interval (more may come); a full one goes at once
-            m_ledger.waitForWork(batchMax, m_settings.commitIntervalMs);
-            if (m_stop.load(std::memory_order_acquire))
-            {
-                break;
-            }
+            m_ledger.pause(50); // a short batch waits for more
             m_ledger.nextBatch(batchMax, batch);
         }
+#endif
         std::string error;
         const std::int64_t arrival = arrivalClockUs ? arrivalClockUs() : 0; // microseconds, as the trades' times
         const Commit c = commitBatch(m_conn, m_settings.pg.statementTimeoutMs, batch, arrival, error, pauseHook(batch));
@@ -249,11 +250,20 @@ void HistoryWriter::run()
                                                                                     : std::string(ANOTHER_WRITER_TEXT) +
                         " (" + error + ")");
                 break;
+            case Commit::CONFLICT:
+                // the trade path halts by name and stays up; nothing is committed after it, the lock is kept
+                m_ledger.setError(error);
+                m_ledger.setConflict(error);
+                while (!m_stop.load(std::memory_order_acquire))
+                {
+                    m_ledger.pause(m_settings.retryMs);
+                }
+                break;
             case Commit::FAILED:
                 failed("commit of journalSeq " + std::to_string(batch.fromSeq + 1) + ".." + std::to_string(batch.toSeq) +
                     ": " + error);
                 m_conn.close(); // the next round reconnects and checks the cursor
-                m_ledger.waitForWork(SIZE_MAX, m_settings.retryMs);
+                m_ledger.pause(m_settings.retryMs);
                 break;
             case Commit::UNCERTAIN:
                 failed("commit of journalSeq " + std::to_string(batch.fromSeq + 1) + ".." + std::to_string(batch.toSeq) +

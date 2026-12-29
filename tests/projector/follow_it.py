@@ -17,8 +17,13 @@ Cases (one per run, each starts its own cluster):
                overlap compared from the chain start) through a slow writer: the compares count as delivery, BEHIND
                does not leave the source, applied_seq reaches the head
   regenesis    same-archive re-genesis: every member's cluster state wiped with its archive kept, a new genesis; an
-               empty database holds only the new genesis's records (the old recordings counted as foreign); a
-               projection of the old genesis halts EPOCH_MISMATCH, and after --rebuild holds only the new genesis
+               empty database holds only the new genesis's records (every archive still lists the old recording); a
+               projection of the old genesis halts EPOCH_MISMATCH, and after --rebuild holds only the new genesis.
+               The new recording starts at 1 like the old one, so its name alone keeps a reader off the old one. The
+               epoch check is what keeps it out where the new genesis's recording starts higher: a member comes back
+               from a snapshot without its earlier recording of the new genesis, and an empty projection reads that
+               member alone. It meets the old recording, counts it as foreign and takes nothing from it. The control
+               oe-projector-nc-epoch-from-first-record builds its projection from it
   successor    one source only: its member killed and restarted while the projector holds a live replay of its recording
                (which then reads ACTIVE with no stop position), twice: the projector finds the successor recording and
                reaches the head again. It passes without the timed re-list (the successor is also found on reconnect;
@@ -110,6 +115,7 @@ LINGER_BOUND_S = 15           # receiver loss, publication linger and polling ma
 LEASE_MS = 3000
 MARK_FILE_STALE_S = 12        # a killed member's archive mark file reads alive for 10 s
 POLL_MS = 300
+LOG_PERIOD_S = 1              # the process writes its duty's log lines about once a second, /health is ahead of them
 
 FAILED = []
 STARTED = []  # every projector and helper process a case started: stopped in main's finally, whatever the case raised
@@ -256,6 +262,11 @@ class Cluster:
             if self.procs[i].poll() is None and self.role(i) == "LEADER":
                 return i
         return None
+
+    def rejoined(self, i):
+        """A restarted member is back when it follows AND is ready. The role alone says FOLLOWER while the member still
+        catches up; if the leader dies then and this member wins, the core keeps its start check open for an operator."""
+        return self.role(i) == "FOLLOWER" and http(self.node_port(i), "/ready")[0] == 200
 
     def replays_active(self, i):
         status, body = http(self.node_port(i), "/metrics")
@@ -448,15 +459,29 @@ class Projector:
         """The log of the running process (after its last start)."""
         return self.log_text().split("---- start\n")[-1]
 
+    def logs(self, text, timeout=10):
+        """The running process logs `text`: waited for, its lines come later than the state in /health."""
+        return wait_for(lambda: text in self.run_log(), timeout)
+
+    def settled_log(self):
+        """The running process's log with every line of what it did before this call: for a line that must not be there,
+        or a number of lines."""
+        time.sleep(2 * LOG_PERIOD_S + 0.5)
+        return self.run_log()
+
 
 def caught_up(pj, timeout=CATCHUP_BOUND_S, at_least=1):
-    """applied_seq reaches the core's head (as the projector's own head probe reads it), the head at least `at_least`."""
+    """applied_seq reaches the core's head (as the projector's own head probe reads it), the head at least `at_least`.
+    The state returned is the one that was judged, not a later one."""
+    f = {}
+
     def done():
+        nonlocal f
         f = pj.follow()
         return f.get("headSeq", -1) >= at_least and f.get("appliedSeq") == f.get("headSeq")
     t0 = time.monotonic()
     ok = wait_for(done, timeout)
-    return ok, time.monotonic() - t0, pj.follow()
+    return ok, time.monotonic() - t0, f
 
 
 def dense(pg, db):
@@ -474,12 +499,13 @@ def genesis(args, genesis_id=GENESIS):
         rc1 = rc1 or rc
     rc2, _ = probe(args, "risk", version=1, market=1, min_qty=1, max_qty=10**6 * FP, collar_bps=5000, per_sec=1000,
                    max_open=5000, slippage_bps=100)
+    limits = session_it.core_limits(args)
     args.matching = session_it.Matching(args, args.driver_dir, args.ingress, args.work)
     STARTED.append(args.matching.p)
     bound = args.matching.bind(genesis_id)
     rc3, _ = probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
     rc4, _ = probe(args, "deposit", user=1001, asset=0, amount=10**7 * FP, rh=9, rl=1)
-    return bound and rc1 == rc2 == rc3 == rc4 == 0
+    return bound and limits and rc1 == rc2 == rc3 == rc4 == 0
 
 
 def trade(args, trade_id, taker, taker_user, maker, maker_user, qty, taker_is_buy):
@@ -515,9 +541,9 @@ def member_of(cluster, endpoint):
 
 def switches_accounted(pj, tag):
     """A switch is one detach of the attached source, counted once: every switch is followed by an attach, so the
-    switches of a run never outnumber its attaches."""
+    switches of a run never outnumber its attaches. Stops the projector: its log is whole only then."""
     switches = pj.follow().get("counts", {}).get("switches", 0)
-    time.sleep(1)  # the log is written behind the counters
+    pj.stop()
     attaches = pj.run_log().count("pj-duty: attaching source ")
     if switches > attaches:
         return check(False, f"{tag}: one switch counted twice ({switches} switches, {attaches} attaches)")
@@ -525,7 +551,7 @@ def switches_accounted(pj, tag):
 
 
 def halts_logged(pj):
-    return re.findall(r"halt (GAP|PAYLOAD_CONFLICT|SCHEMA|MTU|EPOCH_MISMATCH): ", pj.run_log())
+    return re.findall(r"halt (GAP|PAYLOAD_CONFLICT|SCHEMA|MTU|EPOCH_MISMATCH): ", pj.settled_log())
 
 
 # ---------------------------------------------------------------------------------------------------------------- cases
@@ -565,8 +591,13 @@ def case_follow(args, cluster, pg, orders):
         src, end, seq = line.split()
         memos[src] = (int(end), int(seq))
     pj.start()
-    check(wait_for(lambda: pj.follow().get("phase") == "FOLLOWING", 30), "attached after the restart", json.dumps(pj.follow()))
-    f = pj.follow()
+    f = {}
+
+    def following():
+        nonlocal f
+        f = pj.follow()
+        return f.get("phase") == "FOLLOWING"
+    check(wait_for(following, 30), "attached after the restart", json.dumps(f))
     attached = f.get("endpoint")
     check(attached in memos and f.get("lastAttachFromMemo") and f.get("lastAttachFrom") == memos[attached][0],
           f"the first replay position after the restart equals the stored memo of the source attached (memos {memos}; "
@@ -592,26 +623,33 @@ def case_follow(args, cluster, pg, orders):
         check(ok and f.get("counts", {}).get("switches", 0) > switches and member_of(cluster, f.get("endpoint")) != m,
               f"switch {n}: another source, caught up ({took:.1f} s)", json.dumps(f))
         cluster.start(m)
-        check(wait_for(lambda: cluster.role(m) == "FOLLOWER", 90, 0.5), f"switch {n}: member {m} rejoined")
+        check(wait_for(lambda: cluster.rejoined(m), 90, 0.5), f"switch {n}: member {m} rejoined")
     # the leader killed: an election; history continues
     leader = cluster.leader()
     print(f"kill -9 the leader, member {leader}", flush=True)
     cluster.kill(leader)
     time.sleep(3)
+    check(wait_for(lambda: cluster.leader() is not None, 60, 0.5), "after the leader's death: another leader")
+    check(wait_for(lambda: (orders.status() or {}).get("registered"), 60, 0.5),
+          "after the leader's death: the order session registered")
     acked, want = created(pj, orders, 10)
     ok, took, f = caught_up(pj, CATCHUP_BOUND_S + 30, at_least=want)
     check(acked and ok, f"after the leader's death: caught up ({took:.1f} s)", json.dumps(f))
     cluster.start(leader)
-    check(wait_for(lambda: cluster.role(leader) == "FOLLOWER", 90, 0.5), f"member {leader} rejoined")
+    check(wait_for(lambda: cluster.rejoined(leader), 90, 0.5), f"member {leader} rejoined")
     # the whole core restarted: the new leader started from its own disk, so it takes orders only after the matching
-    # side has answered its start check
-    answered = args.matching.count("HEAD ")
+    # side has answered its start check and an operator has passed it
+    answered, waits = args.matching.count("HEAD "), args.matching.count("OPERATOR ")
     print("kill -9 every member", flush=True)
     for m in range(3):
         cluster.kill(m)
     cluster.start()
     check(wait_for(lambda: cluster.leader() is not None, 120, 0.5), "whole core restarted: a leader")
     check(wait_for(lambda: args.matching.count("HEAD ") > answered, 60), "whole core restarted: the start check answered")
+    check(wait_for(lambda: args.matching.count("OPERATOR ") > waits, 60),
+          "whole core restarted: only the operator's part of the start check is open")
+    check(orders.create(1) == 0, "whole core restarted: no order is taken before the operator")
+    check(args.matching.operator_passes(), "whole core restarted: the operator passes the start check")
     check(wait_for(lambda: orders.create(1) == 1, 60, 1), "whole core restarted: an order is taken again")
     acked, want = created(pj, orders, 10)
     ok, took, f = caught_up(pj, CATCHUP_BOUND_S + 30, at_least=want)
@@ -639,7 +677,7 @@ def case_successor(args, cluster, pg, orders):
         cluster.kill(m)
         time.sleep(2)
         cluster.start(m)
-        check(wait_for(lambda: cluster.role(m) == "FOLLOWER", 90, 0.5), f"round {n}: member {m} rejoined")
+        check(wait_for(lambda: cluster.rejoined(m), 90, 0.5), f"round {n}: member {m} rejoined")
         acked, want = created(pj, orders, 10)
         check(acked, f"round {n}: orders acked")
         ok, took, f = caught_up(pj, CATCHUP_BOUND_S + 30, at_least=want)
@@ -658,6 +696,8 @@ def case_successor(args, cluster, pg, orders):
 
 def case_replays(args, cluster, pg, orders):
     url = pg.fresh("pj_replays")
+    wait_for(lambda: all((cluster.replays_active(i) or 0) >= 0 and cluster.replays_active(i) is not None
+                         for i in range(3)), 30)
     baseline = {i: cluster.replays_active(i) for i in range(3)}
     print(f"replay-count baseline {baseline}", flush=True)
     check(all(v is not None and v >= 0 for v in baseline.values()), "every member serves its replay count",
@@ -669,7 +709,7 @@ def case_replays(args, cluster, pg, orders):
           "writer: replaysOpen 1 and sessionOpen true from the real attach", json.dumps(a.follow()))
     f = a.follow()
     m = member_of(cluster, f.get("endpoint"))
-    check(m is not None and cluster.replays_active(m) == baseline[m] + 1,
+    check(m is not None and wait_for(lambda: cluster.replays_active(m) == baseline[m] + 1, 10),
           f"member {m} counts the projector's replay", str(cluster.replays_active(m)))
     b = Projector(args, cluster, url, 4, "b").start()
     check(wait_for(lambda: (b.health() or {}).get("projector", {}).get("role") == "standby", 20), "a second copy is a standby")
@@ -740,7 +780,8 @@ def case_replays(args, cluster, pg, orders):
               json.dumps(a.follow()))
         m = member_of(cluster, a.follow().get("endpoint"))
         rows = pg.sql("pj_replays", "SELECT count(*) FROM oe_projection_replay")
-        check(m is not None and rows == "1" and cluster.replays_active(m) == base[m] + 1,
+        check(m is not None and rows == "1" and
+              wait_for(lambda: cluster.replays_active(m) == base[m] + 1, 10),
               f"kill {n}: the open replay on member {m} is recorded ({rows} row) and counted by the member",
               str(cluster.replays_active(m) if m is not None else None))
         t0 = time.monotonic()
@@ -831,6 +872,28 @@ def payload_epochs(pg, db):
     return out
 
 
+def aeron_tool(args, tool, directory, *command):
+    r = subprocess.run(["java"] + JAVA_OPTS + ["-cp", args.core_jar, tool, directory, *command], capture_output=True,
+                       text=True, timeout=60)
+    if r.returncode != 0:
+        raise RuntimeError(f"{tool} {' '.join(command)}: exit {r.returncode} {(r.stdout + r.stderr)[-600:]}")
+    return r.stdout
+
+
+def order_recordings(args, i):
+    """[(recordingId, name)] of the order journal in member i's archive, oldest first (valid recordings only)."""
+    out = aeron_tool(args, "io.aeron.archive.ArchiveTool", os.path.join(args.work, f"core{i}", "archive"), "describe")
+    return [(int(m[1]), m[2]) for m in
+            re.finditer(r"recordingId=(\d+)\|.*?\|streamId=4102\|.*?alias=(coj\.v1\.s\d+\.g\d+)", out)]
+
+
+def own_snapshot(args, i):
+    """Member i has written a whole snapshot of its own: the consensus module's entry is the last one of it."""
+    out = aeron_tool(args, "io.aeron.cluster.ClusterTool", os.path.join(args.work, f"core{i}", "cluster"),
+                     "recording-log")
+    return re.search(r"serviceId=-1, type=SNAPSHOT, isValid=true", out) is not None
+
+
 def case_regenesis(args, cluster, pg, orders):
     old, new = GENESIS, GENESIS + 1
     url_old = pg.fresh("pj_regen_old")
@@ -862,10 +925,15 @@ def case_regenesis(args, cluster, pg, orders):
         if set(epochs) - {new}:
             check(False, f"projection built from a previous genesis (payload epochs {epochs}, state {state})",
                   json.dumps(f))
-        check(ok and epochs == {new: 5} and state == f"{new} 5" and
-              f.get("counts", {}).get("foreignEpochRecordings", 0) >= 1,
-              f"an empty database holds only genesis {new} (payload epochs {epochs}, state {state}, foreign recordings "
-              f"{f.get('counts', {}).get('foreignEpochRecordings')})", json.dumps(f))
+        held = {}
+
+        def both_held():
+            held.update({i: order_recordings(args, i) for i in range(3)})
+            return all([name for _, name in r] == ["coj.v1.s1.g0", "coj.v1.s1.g0"] for r in held.values())
+        check(wait_for(both_held, 20, 0.5),
+              f"every archive lists the recording of genesis {old} before the one of genesis {new} ({held})")
+        check(ok and epochs == {new: 5} and state == f"{new} 5",
+              f"an empty database holds only genesis {new} (payload epochs {epochs}, state {state})", json.dumps(f))
         pj.stop()
         # the projection of the old genesis: EPOCH_MISMATCH; --rebuild is its exit
         pj = Projector(args, cluster, url_old, 15, "o2").start()
@@ -884,15 +952,66 @@ def case_regenesis(args, cluster, pg, orders):
                   json.dumps(f))
         check(ok and epochs == {new: 5}, f"after --rebuild: only genesis {new} ({epochs})", json.dumps(f))
         pj.stop()
+        met_old_recording(args, cluster, pg, o2, old, new)
     finally:
         o2.quit()
 
+
+
+def met_old_recording(args, cluster, pg, orders, old, new):
+    """One member back from a snapshot at journalSeq 5 of the new genesis, its earlier recording of that genesis gone:
+    its archive holds the old genesis's recording, then one of the new genesis that starts at 6. An empty projection
+    that reads this member alone meets the old recording for 1..5."""
+    leader = cluster.leader()
+    m = next(i for i in range(3) if i != leader)
+    out = aeron_tool(args, "io.aeron.cluster.ClusterTool", os.path.join(args.work, f"core{leader}", "cluster"),
+                     "snapshot")
+    check("SNAPSHOT" in out, "a snapshot taken", out[-300:])
+    check(wait_for(lambda: cluster.role(m) == "FOLLOWER", 30, 0.5), f"member {m} still follows")
+    # the tool answers for the leader; a member killed before its own snapshot is whole replays the log from the start
+    check(wait_for(lambda: own_snapshot(args, m), 30, 0.2), f"member {m} has the snapshot too")
+    cluster.kill(m)
+    before = order_recordings(args, m)
+    aeron_tool(args, "io.aeron.archive.ArchiveTool", os.path.join(args.work, f"core{m}", "archive"), "mark-invalid",
+               str(before[-1][0]))
+    cluster.start(m)
+    check(wait_for(lambda: cluster.rejoined(m), 90, 0.5), f"member {m} is back from the snapshot")
+    check(orders.create(3) == 3, f"genesis {new}: 3 more orders acked")
+    names = []
+
+    def restarted():
+        names[:] = [name for _, name in order_recordings(args, m)]
+        return len(names) == 2
+    wait_for(restarted, 20, 0.5)
+    check(names == ["coj.v1.s1.g0", f"coj.v1.s6.g{new}"],
+          f"member {m}: the recording of genesis {old}, then one of genesis {new} from 6 ({names})")
+    url = pg.fresh("pj_regen_met")
+    pj = Projector(args, cluster, url, 17, "met", archives=[m]).start()
+
+    def rows():
+        try:
+            return payload_epochs(pg, "pj_regen_met")
+        except RuntimeError:
+            return {}  # the schema is not there yet
+    met = wait_for(lambda: rows() or pj.follow().get("counts", {}).get("foreignEpochRecordings", 0) >= 1, 30)
+    time.sleep(3)  # a reader that takes the old recording has it whole by then
+    epochs, f = rows(), pj.follow()
+    state = pg.sql("pj_regen_met", "SELECT coalesce(epoch::text, 'null') || ' ' || applied_seq FROM oe_projection_state")
+    if set(epochs) - {new}:
+        check(False, f"projection built from a previous genesis (payload epochs {epochs}, state {state})", json.dumps(f))
+    foreign = f.get("counts", {}).get("foreignEpochRecordings", 0)
+    check(bool(met) and epochs == {} and state.endswith(" 0") and foreign >= 1,
+          f"the recording of genesis {old} met and nothing taken from it (payload epochs {epochs}, state {state}, "
+          f"foreign recordings {foreign})", json.dumps(f))
+    pj.stop()
 
 
 def case_epoch(args, cluster, pg, orders):
     # before the genesis is recorded: no genesisId on the cluster, nothing written
     url = pg.fresh("pj_epoch")
     pj = Projector(args, cluster, url, 5, "e").start()
+    check(wait_for(lambda: pg.sql("pj_epoch", "SELECT to_regclass('oe_projection_state') IS NOT NULL") == "t", 30),
+          "the projection schema applied")
     time.sleep(8)
     epoch = pg.sql("pj_epoch", "SELECT coalesce(epoch::text, 'null') || ' ' || applied_seq FROM oe_projection_state")
     rows = pg.sql("pj_epoch", "SELECT count(*) FROM oe_order_events")
@@ -918,8 +1037,14 @@ def case_epoch(args, cluster, pg, orders):
     pj2.start()
     halted = wait_for(lambda: ((pj2.health() or {}).get("projector", {}).get("halt") or {}).get("reason") ==
                       "EPOCH_MISMATCH", 30)
+    reason = ""
+
+    def recorded():  # the writer puts the halt into the state row after /health has it
+        nonlocal reason
+        reason = pg.sql("pj_epoch_other", "SELECT coalesce(halt_reason, '') FROM oe_projection_state")
+        return reason == "EPOCH_MISMATCH"
+    wait_for(recorded, 10)
     rows = pg.sql("pj_epoch_other", "SELECT count(*) FROM oe_order_events")
-    reason = pg.sql("pj_epoch_other", "SELECT coalesce(halt_reason, '') FROM oe_projection_state")
     if rows != "0":
         check(False, "rows of two genesis ids in one projection", rows)
     check(halted and rows == "0" and reason == "EPOCH_MISMATCH" and not pj2.ready(),
@@ -933,13 +1058,13 @@ def case_mtu(args, cluster, pg, orders):
     pj = Projector(args, cluster, url, 7, "m", extra={"HISTORY_PROJECTOR_JOURNAL_MTU": str(JOURNAL_MTU * 2)}).start()
     check(orders.create(5) == 5, "5 orders acked")
     halted = wait_for(lambda: ((pj.health() or {}).get("projector", {}).get("halt") or {}).get("reason") == "MTU", 60)
+    check(halted, "every source refused: halt MTU", json.dumps(pj.follow()))
+    check(halted and pj.logs("replay MTU differs from the recording"),
+          "the log says: replay MTU differs from the recording")
     rows = pg.sql("pj_mtu", "SELECT count(*) FROM oe_order_events")
-    text = pj.log_text()
-    f = pj.follow()
-    check(halted and rows == "0" and "replay MTU differs from the recording" in text and not pj.ready() and
-          f.get("counts", {}).get("mtuRefusals", 0) >= 3,
-          f"every source refused: replay MTU differs from the recording; nothing read ({rows} rows), not ready",
-          json.dumps(f))
+    f, ready = pj.follow(), pj.ready()
+    check(rows == "0" and not ready and f.get("counts", {}).get("mtuRefusals", 0) >= 3,
+          f"three refusals, nothing read ({rows} rows), not ready (ready {ready})", json.dumps(f))
     if rows != "0":
         check(False, "replay opened with a different MTU")
     pj.stop()
@@ -966,12 +1091,12 @@ def case_archive_login(args, cluster, pg, orders):
     check(metric is not None and metric >= count, "key missing: the counter of /metrics counts them", f"{count} {metric}")
     status, _ = http(pj.admin, "/health")
     check(status == 200 and not pj.ready() and pj.follow().get("appliedSeq") == 0, "key missing: up, not ready, nothing read")
-    time.sleep(1)  # the log is written behind the counters
-    lines = [x for x in pj.run_log().splitlines() if setting in x]
+    log = pj.settled_log()
+    lines = [x for x in log.splitlines() if setting in x]
     print("\n".join(lines), flush=True)
     check(len(lines) == 3 and all(any(m in x for x in lines) for m in members),
           "key missing: one line per member, not one per try", lines)
-    check("left: CONNECT_FAILED" not in pj.run_log(), "key missing: no line that reads like an unreachable source")
+    check("left: CONNECT_FAILED" not in log, "key missing: no line that reads like an unreachable source")
 
     cluster.extra.pop(setting)  # the members' profile lists the key again
     for i in range(3):
@@ -988,7 +1113,16 @@ def case_archive_login(args, cluster, pg, orders):
     check(wait_for(pj.ready, 30), "key listed: ready")
     check(login_state(pj)[0] is None and login_state(pj)[1] == down, "key listed: no refusal", login_state(pj))
 
-    m = member_of(cluster, pj.follow().get("endpoint"))
+    # one member goes: the other two must be back in the cluster by then, or it loses its majority
+    check(wait_for(lambda: all(cluster.role(i) in ("LEADER", "FOLLOWER") for i in range(3)), 90, 0.5),
+          "key listed: every member is back")
+    m = None
+
+    def attached():
+        nonlocal m
+        m = member_of(cluster, pj.follow().get("endpoint"))
+        return m is not None
+    check(wait_for(attached, 30), "key listed: a member's archive is read")
     cluster.kill(m)
     check(wait_for(lambda: member_of(cluster, pj.follow().get("endpoint")) not in (None, m), 60),
           f"member {m} down: another source is read")
@@ -1004,11 +1138,18 @@ def case_replay_cap(args, cluster, pg, orders):
     a = Projector(args, cluster, pg.fresh("pj_cap_a"), 8, "a", archives=[m]).start()
     check(orders.create(5) == 5, "5 orders acked")
     ok, took, f = caught_up(a)
-    check(ok and cluster.replays_active(m) == 1, f"projector a holds the one reader slot of member {m}", json.dumps(f))
+    check(ok and wait_for(lambda: cluster.replays_active(m) == 1, 10),
+          f"projector a holds the one reader slot of member {m}", json.dumps(f))
     # b sees the member's budget used up on its node: it does not ask
     b = Projector(args, cluster, pg.fresh("pj_cap_b"), 9, "b", archives=[m]).start()
     time.sleep(8)
-    fb = b.follow()
+    fb = {}
+
+    def budget_seen():
+        nonlocal fb
+        fb = b.follow()
+        return "budget-full" in " ".join(fb.get("sources", []))
+    wait_for(budget_seen, 20)
     check(fb.get("replaysOpen") == 0 and "budget-full" in " ".join(fb.get("sources", [])) and
           fb.get("counts", {}).get("refusedReplays", 0) == 0,
           "b: the member's reader budget is full, no replay asked", json.dumps(fb))
@@ -1078,7 +1219,7 @@ def case_above_one(args, cluster, pg, orders):
     pj = Projector(args, cluster, url, 18, "w", extra=faults(f"{f1}:below=11")).start()
     ok, took, f = caught_up(pj, 45, at_least=30)
     first = pg.sql("pj_above", "SELECT coalesce(min(journal_seq), 0) FROM oe_order_events")
-    refused = "not the next record" in pj.run_log()
+    refused = "not the next record" in pj.settled_log()
     if first not in ("0", "1") or refused:
         check(False, f"projection started above 1 (first row {first}, the writer refused an APPLY above its cursor: "
                      f"{refused})", json.dumps(f))
@@ -1150,7 +1291,7 @@ def case_writer_reset(args, cluster, pg, orders):
     pj = Projector(args, cluster, url, 20, "r", archives=[m],
                    extra={"PROJ_TC_RELOAD_AT": "20", "HISTORY_PROJECTOR_SOURCE_BEHIND_MS": "30000"}).start()
     ok, took, f = caught_up(pj, 15, at_least=20)
-    fired = "test fault: the batch applying journalSeq 20 fails once" in pj.run_log()
+    fired = pj.logs("test fault: the batch applying journalSeq 20 fails once")
     check(fired, "the writer failed the batch with journalSeq 20 once and started a generation")
     if not ok:
         check(False, f"the source stayed attached and idle after a writer reset (applied {f.get('appliedSeq')}, head "
@@ -1170,6 +1311,11 @@ def beat_row(pg, db):
                      "FROM oe_projection_state")
     beat, applied, age, halt = row.split("|")
     return (None if beat == "-" else beat), int(applied), (None if age == "-" else int(age)), (None if halt == "-" else halt)
+
+
+def young_beat(pg, db):
+    age = beat_row(pg, db)[2]
+    return age is not None and age < 1500
 
 
 def stop_members(cluster, sig):
@@ -1229,7 +1375,8 @@ def case_beat(args, cluster, pg, orders):
             below += 1
             if beat is not None and early is None:
                 early = (beat, applied, head)
-            if pj.ready():
+            # below the head after the answer too, so it was below it at the answer
+            if pj.ready() and beat_row(pg, db)[1] < head:
                 early = early or ("ready", applied, head)
         samples += 1
         if head > 0 and applied >= head:
@@ -1295,7 +1442,7 @@ def case_beat(args, cluster, pg, orders):
         stop_members(cluster, signal.SIGCONT)
     check(not_ready, "probe unanswered: not ready")
     check(wait_for(lambda: cluster.leader() is not None, 60, 0.5), "the cluster answers again")
-    check(wait_for(lambda: beat_row(pg, db)[2] is not None and beat_row(pg, db)[2] < 1500, 30, 0.3),
+    check(wait_for(lambda: young_beat(pg, db), 30, 0.3),
           "beats again after the freeze")
     # 5. session down: two members killed (no quorum: no leader, the session cannot stay registered) until the session
     # has read down for 2 s; the member the projector reads stays up. Then both restart and the cluster elects again.
@@ -1331,7 +1478,7 @@ def case_beat(args, cluster, pg, orders):
     else:
         check(not down_ready, f"session down: no beat, not ready (beat_at {first})")
     check(wait_for(lambda: cluster.leader() is not None, 120, 0.5), "the cluster elects again")
-    check(wait_for(lambda: beat_row(pg, db)[2] is not None and beat_row(pg, db)[2] < 1500, 90, 0.3),
+    check(wait_for(lambda: young_beat(pg, db), 90, 0.3),
           "beats again after the session came back", json.dumps(pj.follow()))
     # 6. halt: the same projection under a copy whose journal MTU differs (every source refused: halt MTU) while the
     # cluster answers its probes and the cursor is at the head
@@ -1439,7 +1586,7 @@ def case_halt_restart(args, cluster, pg, orders):
     want = base + 10
     drop = base + 5
     c = Projector(args, cluster, url, 37, "halt-c", extra=faults(f"0:drop={drop};1:drop={drop};2:drop={drop}")).start()
-    halted = wait_for(lambda: beat_row(pg, db)[3] == "GAP" and beat_row(pg, db)[1] == drop - 1, 60, 0.3)
+    halted = wait_for(lambda: beat_row(pg, db)[1::2] == (drop - 1, "GAP"), 60, 0.3)
     d = Projector(args, cluster, url, 38, "halt-d").start()
     standby = wait_for(lambda: "standby: another copy holds the writer lease" in d.run_log(), 20, 0.3)
     if not halted or not standby:

@@ -21,16 +21,17 @@
 #include "CandleRoute.h"
 #include "HistoryWriter.h"
 #include "JournalFollow.h"
+#include "MarketDataFeed.h"
 #include "MarketDataSettings.h"
 #include "MdWsServer.h"
 #include "TradeCore.h"
 
-// oe-marketdata - the public market data of the exchange: the order books from the ME's egress over one GATEWAY-class
-// ME session of its own, served on a public WebSocket with no auth, and the trade path: the ME journal's trades read
-// through the members' archives (JournalFollow) into the market history database (HistoryWriter). Stateless on the
-// book side (a restart starts with empty ladders that heal on the ME's next snapshot); the trade path's only cursor is
-// md_state.last_journal_seq. The tape, the 1m candles and the tickers are memory state (TradeCore), started from the
-// relations and moved by the live trades; GET /api/candles answers from the relations only (CandleRoute). Threads: main
+// oe-marketdata - the public market data of the exchange: the order books from the ME's market data stream, which comes
+// with one GATEWAY-class ME session of its own (same address and port, another stream id), served on a public WebSocket
+// with no auth, and the trade path: the ME journal's trades read through the members' archives (JournalFollow) into the
+// market history database (HistoryWriter). Stateless on the book side (a restart starts with empty ladders that heal
+// on the ME's next snapshot); the trade path's only cursor is md_state.last_journal_seq.
+// The tape, the 1m candles and the tickers are memory state (TradeCore), started from the relations and moved by the live trades; GET /api/candles answers from the relations only (CandleRoute). Threads: main
 // (the supervisor), md-duty (the ME session, BookCore: every ladder and subscription, TradeCore and the journal
 // follower), md-pg (the market history writer), md-rest (the candle route's reads), md-io-<n> (the public sockets,
 // client frames, writes), md-admin. Exit codes: ExitCodes.h (75 also: the market history writer lock is held, or the market
@@ -51,16 +52,15 @@ using MeClient = cl::ClusterClient<at::AeronTransport>;
 // Commands taken from the I/O side per duty cycle and egress fragments polled per cycle: batching steps, not capacities.
 constexpr int COMMANDS_PER_CYCLE = 512;
 constexpr int EGRESS_PER_CYCLE = 256;
+constexpr int MARKET_DATA_PER_CYCLE = 256;
+// The ME greets every session with a heartbeat within one flush (250 ms). A leader just cut off from its cluster still
+// opens sessions, and its service never hears of them: such a session stays mute and is given up after this long.
+constexpr std::int64_t FIRST_EGRESS_MS = 5'000;
 
 std::int64_t wallClockUs()
 {
     return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch())
         .count();
-}
-
-std::int64_t monoNs()
-{
-    return rt::Supervisor::monotonicNs();
 }
 
 TradeCoreSettings tradeCoreSettings(const MarketDataSettings &s)
@@ -92,12 +92,14 @@ public:
         m_settings(s),
         m_commands(commands),
         m_log(context.log),
+        m_mdStats(stats),
         m_trades(trades),
         m_transport(context.aeron),
         m_client(m_transport, meClientSettings(s)),
-        m_core(coreSettings(s), stats, &wallClockUs),
-        m_tradeCore(tradeCoreSettings(s), &wallClockUs, &monoNs),
-        m_follow(context, s, trades, [this] { m_client.doWork(); },
+        m_core(coreSettings(s), trades.served, stats, &wallClockUs),
+        m_feed(m_client, m_core, stats, s.bookStaleMs),
+        m_tradeCore(tradeCoreSettings(s), &wallClockUs),
+        m_follow(context, s, trades,
             [&stats] { return stats.schemaRefused.load(std::memory_order_relaxed); }, &m_tradeCore)
     {
         m_core.attachTrades(&m_tradeCore);
@@ -133,9 +135,10 @@ public:
                 [this, now](const cl::EgressMessage &m) {
                     m_lastEgressNs = now;
                     m_haveEgress = true;
-                    m_core.onEgress(m.payload, m.length, m.leadershipTermId, m_client.leadershipTermId(), now);
+                    m_feed.onEgress(m.payload, m.length, m.leadershipTermId, now);
                 },
                 EGRESS_PER_CYCLE);
+            work += m_feed.poll(MARKET_DATA_PER_CYCLE, now); // after the session, which names leader and epoch
         }
         work += m_core.doWork(now);
         work += m_follow.doWork(now);
@@ -159,6 +162,19 @@ public:
     }
 
 private:
+    // The market history holds a trade of the ME's present genesis: some book was touched, also when this process has
+    // seen none yet.
+    bool tradedInThisEpoch() const
+    {
+        const std::int64_t epoch = m_core.meEpoch();
+        if (0 == epoch || !m_tradeCore.anyTrade())
+        {
+            return false;
+        }
+        const TradeView v = m_trades.view.get();
+        return v.epoch && *v.epoch == epoch;
+    }
+
     enum class Link : std::uint8_t
     {
         DOWN,
@@ -209,6 +225,7 @@ private:
                 {
                     m_link = Link::UP;
                     m_term = m_client.leadershipTermId();
+                    m_lastEgressNs = now;
                     m_haveEgress = false;
                     m_core.onSessionUp(now);
                     log(rt::LogLevel::INFO, "ME session " + std::to_string(m_client.clusterSessionId()) + " open, term " +
@@ -231,12 +248,17 @@ private:
         }
         if (m_client.leadershipTermId() != m_term)
         {
-            // a new ME leader: the ladders reset and heal on its next snapshot
+            // a new ME leader: the stream's reader empties the ladders, unless the stream brought the term already
             log(rt::LogLevel::INFO, "ME new leader term " + std::to_string(m_client.leadershipTermId()) + " (was " +
                 std::to_string(m_term) + "): every book waits for the next snapshot");
             m_term = m_client.leadershipTermId();
-            m_core.onSessionEnd(now);
-            m_core.onSessionUp(now);
+            m_core.onSessionLeader(now);
+            return 1;
+        }
+        if (!m_haveEgress && now - m_lastEgressNs >= FIRST_EGRESS_MS * 1'000'000LL)
+        {
+            m_client.close();
+            down(now, "no egress within " + std::to_string(FIRST_EGRESS_MS) + " ms of the open");
             return 1;
         }
         if (m_haveEgress && now - m_lastEgressNs >= m_settings.egressStaleMs * 1'000'000LL)
@@ -245,16 +267,37 @@ private:
             down(now, "no egress for " + std::to_string(m_settings.egressStaleMs) + " ms");
             return 1;
         }
+        if (m_feed.takeBehind(now))
+        {
+            m_client.close();
+            down(now, "opened by a leader whose term has ended");
+            return 1;
+        }
+        const std::uint64_t failures = m_client.counters().marketDataSubscriptionFailures;
+        if (failures != m_subscribeFailures)
+        {
+            m_subscribeFailures = failures;
+            m_mdStats.streamSubscribeFailures.store(failures, std::memory_order_relaxed);
+            log(rt::LogLevel::WARN, m_client.marketDataError() + " (" + std::to_string(failures) +
+                "): no books until it stands, the client tries again");
+        }
+        if (m_feed.renewSilent(now, [this] { return tradedInThisEpoch(); }))
+        {
+            log(rt::LogLevel::WARN, "the market data stream is silent: subscribing again, the ME session stays");
+            return 1;
+        }
         return 0;
     }
 
     const MarketDataSettings &m_settings;
     MdCommandRing &m_commands;
     rt::LogRing *m_log;
+    MdStats &m_mdStats;
     TradeShared &m_trades;
     at::AeronTransport m_transport;
     MeClient m_client;
     BookCore m_core;
+    MarketDataFeed<MeClient> m_feed;
     TradeCore m_tradeCore;
     JournalFollow m_follow;
     Link m_link = Link::DOWN;
@@ -262,6 +305,7 @@ private:
     std::int64_t m_term = -1;
     std::int64_t m_lastEgressNs = 0;
     bool m_haveEgress = false;
+    std::uint64_t m_subscribeFailures = 0; // the client's count when it was last logged
 };
 
 // The public side: the WebSocket listener.
@@ -278,7 +322,6 @@ public:
         rest.pg.passwordFile = s.pgPasswordFile;
         rest.pg.statementTimeoutMs = s.pgStatementTimeoutMs;
         rest.corsOrigins = s.corsOrigins;
-        rest.expectedMarkets = s.expectedMarkets;
         rest.limitMax = s.candlesLimitMax;
         rest.queue = static_cast<std::size_t>(s.candlesQueue);
         m_candles = std::make_unique<CandleRoute>(rest);
@@ -403,23 +446,37 @@ public:
             "\n" + p + "book_frames_total{template=\"25\"} " + std::to_string(s.deltas.load()) + "\n";
         line("counter", "book_breaks_total", "Chain breaks of a ladder (the book is stale until the next snapshot).",
             std::to_string(s.breaks.load()));
-        line("gauge", "books_stale", "Expected markets whose book is not fresh.", std::to_string(s.booksStale.load()));
+        line("gauge", "books_stale", "Markets book_fresh is judged on whose book is not fresh.", std::to_string(s.booksStale.load()));
         const std::int64_t last = s.lastEgressNs.load();
         line("gauge", "egress_age_ms", "Age of the last ME egress message (-1 = none yet).",
             last < 0 ? std::string("-1") : std::to_string((rt::Supervisor::monotonicNs() - last) / 1'000'000LL));
-        out += "# HELP " + p + "egress_dropped_templates_total ME egress frames dropped unread after the message header, "
-            "by template.\n# TYPE " + p + "egress_dropped_templates_total counter\n";
-        for (std::size_t i = 0; i <= MdStats::DROPPED_TEMPLATES.size(); ++i)
-        {
-            out += p + "egress_dropped_templates_total{template=\"" +
-                (i < MdStats::DROPPED_TEMPLATES.size() ? std::to_string(MdStats::DROPPED_TEMPLATES[i]) : std::string("other")) +
-                "\"} " + std::to_string(s.dropped[i].load()) + "\n";
-        }
+        line("counter", "egress_dropped_templates_total",
+            "ME session egress frames that are no heartbeat, dropped unread after the message header.",
+            std::to_string(s.dropped.load()));
         line("counter", "egress_schema_refused_total", "Order-schema frames of another version, refused undecoded.",
             std::to_string(s.schemaRefused.load()));
-        line("counter", "egress_stale_term_total", "Book frames of an ended ME leader term, dropped.",
+        line("counter", "egress_stale_term_total", "Market data frames of an ended ME leader term, dropped.",
             std::to_string(s.staleTerm.load()));
-        line("counter", "foreign_market_frames_total", "Book frames of a market outside MD_EXPECTED_MARKETS, dropped.",
+        line("counter", "market_data_other_epoch_total", "Market data frames of another ME epoch, dropped.",
+            std::to_string(s.otherEpoch.load()));
+        line("counter", "market_data_dropped_total", "Market data frames of an unknown template or shape, dropped.",
+            std::to_string(s.streamDropped.load()));
+        line("counter", "market_data_old_frames_total", "Book frames from before the version of the book held, dropped.",
+            std::to_string(s.oldFrames.load()));
+        line("counter", "market_data_last_trades_total", "LastTrade frames received (not used: trades come from the ME journal).",
+            std::to_string(s.lastTrades.load()));
+        line("counter", "market_data_term_resets_total", "New ME leader terms that emptied the books.",
+            std::to_string(s.termResets.load()));
+        line("counter", "market_data_reconnects_total", "ME sessions reopened because a leader whose term has ended had opened them.",
+            std::to_string(s.streamReconnects.load()));
+        line("counter", "market_data_renewals_total", "New subscriptions to a silent market data stream, the ME session kept.",
+            std::to_string(s.streamRenewals.load()));
+        line("counter", "market_data_subscription_failures_total", "Market data subscriptions refused, failed or not answered; tried again.",
+            std::to_string(s.streamSubscribeFailures.load()));
+        const std::int64_t lastData = s.lastStreamNs.load();
+        line("gauge", "market_data_age_ms", "Age of the last accepted market data frame (-1 = none yet).",
+            lastData < 0 ? std::string("-1") : std::to_string((rt::Supervisor::monotonicNs() - lastData) / 1'000'000LL));
+        line("counter", "foreign_market_frames_total", "Book frames of a market id outside 1..64, dropped.",
             std::to_string(s.foreignMarket.load()));
         line("counter", "book_malformed_total", "Book frames without a readable market, dropped.",
             std::to_string(s.malformedNoMarket.load()));
@@ -519,8 +576,6 @@ HistoryWriterSettings writerSettings(const MarketDataSettings &s)
     w.pg.statementTimeoutMs = s.pgStatementTimeoutMs;
     w.retryMs = s.pgRetryMs;
     w.commitBatch = s.commitBatch;
-    w.commitIntervalMs = s.commitIntervalMs;
-    w.markets = s.expectedMarkets;
     w.recentTrades = s.recentTrades;
     w.candleHistory = s.candleHistory;
     return w;
@@ -547,8 +602,8 @@ int marketDataMain()
     const MarketDataSettings &s = parsed.settings;
     // the market history first: the legacy guard (78), the writer lock (75) and the schema (78) are settled before any
     // listener binds; an unreachable database only delays the trade path (the book path does not wait for it)
-    TradeShared trades(static_cast<std::size_t>(s.pendingTrades));
-    HistoryWriter writer(writerSettings(s), trades.ledger);
+    TradeShared trades(static_cast<std::size_t>(s.pendingTrades), s.expectedMarkets);
+    HistoryWriter writer(writerSettings(s), trades.ledger, trades.served);
     writer.arrivalClockUs = &wallClockUs;
     if (const int code = writer.startCheck(); 0 != code)
     {

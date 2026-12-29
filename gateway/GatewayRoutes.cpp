@@ -54,8 +54,13 @@
 //
 // Cancel re-offer: an unkeyed cancel the session offered more than once (the session or leader changed while it was in
 // flight) that is answered UNKNOWN_ORDER or NOT_OPEN is 200 {orderId, status NOT_OPEN, duplicate true, reoffered
-// true}: the order is not open, and whether this request closed it is not known. A single-offer cancel keeps 404 and
-// 409. NOT_OWNER to a cancel or an amend is answered as UNKNOWN_ORDER (rest::clientReason).
+// true}: the order is not open, and whether this request closed it is not known. One that is answered with a refusal of
+// the moment (503: the exchange is paused or closed) is 504 OUTCOME_UNKNOWN: an earlier offer may have been applied
+// before the refusal began. A single-offer cancel keeps 404, 409 and 503. NOT_OWNER to a cancel or an amend is answered
+// as UNKNOWN_ORDER (rest::clientReason).
+//
+// A cancel is never refused because the exchange is full: when the core has no room to remember the key of a keyed one,
+// the gateway sends it once more without the key.
 //
 // Read cache: an identical open-orders or balances read of one user inside GATEWAY_QUERY_MIN_INTERVAL_MS is answered
 // from the last answer (its asOf says how old); the user's cached answers are dropped when this gateway completes a
@@ -69,8 +74,8 @@
 // was acked.
 //
 // Test-only controls (never in a published build): GW_NC_NO_CANCEL_REOFFER_RULE (a re-offered cancel answered by
-// its reject), GW_NC_NO_ASSET_CHECK (deposit sends any assetId), GW_NC_RANDOM_FUNDING_ID (a fresh random funding id
-// per attempt).
+// its reject), GW_NC_FULL_REFUSES_CANCEL (a keyed cancel at a full exchange answered by its reject),
+// GW_NC_NO_ASSET_CHECK (deposit sends any assetId), GW_NC_RANDOM_FUNDING_ID (a fresh random funding id per attempt).
 
 #include <pthread.h>
 
@@ -267,6 +272,18 @@ const char *gateName(wire::money::GateState::Value v)
 }
 
 
+// The core refused this cancel for what holds at the moment (503), not for the order: a second offer that meets such a
+// refusal says nothing about the first one. Any other refusal would have met the first offer too.
+bool refusedForNow(const wire::OrderReject &reject)
+{
+#ifdef GW_NC_REFUSED_AFTER_REOFFER
+    (void)reject; // test-only control: the refusal of the last offer told as the answer to all of them
+    return false;
+#else
+    return 503 == rest::mapOrderReject(reject.reason, wire::tid::CANCEL_ORDER).status;
+#endif
+}
+
 std::string idJson(std::int64_t v)
 {
     return api::quote(std::to_string(v));
@@ -339,9 +356,20 @@ std::shared_ptr<const session::CoreConfig> GatewayApi::loadedConfig(const Ex &ex
     return config;
 }
 
+namespace {
+constexpr std::int64_t LOG_INTERVAL_NS = 60'000'000'000;
+}
+
+// The gate as this instance last read it is closed so that only cancels are taken. For the words of an answer only: what
+// the exchange takes is decided by the core, never here.
+bool GatewayApi::takesOnlyCancels() const
+{
+    const auto config = m_deps.config();
+    return config && 0 != (config->global.reasons & (1u << wire::money::GateReason::CANCELS_ONLY));
+}
+
 void GatewayApi::noteNotOwner(const session::Outcome &o)
 {
-    constexpr std::int64_t LOG_INTERVAL_NS = 60'000'000'000;
     const auto *r = session::OutcomeKind::REPLY == o.kind ? std::get_if<wire::OrderReject>(&o.reply) : nullptr;
     if (nullptr == r || wire::money::CoreRejectReason::NOT_OWNER != r->reason)
     {
@@ -380,11 +408,14 @@ ApiResponse GatewayApi::failure(const session::Outcome &o, Asked asked)
             if (Asked::KEYED == asked || Asked::KEYED_FAUCET == asked)
             {
                 const auto config = m_deps.config();
-                const std::int64_t window = config ? config->idempotencyWindowMs() : 0;
+                const bool money = Asked::KEYED_FAUCET == asked;
+                const std::int64_t window = !config ? 0 :
+                    money ? config->moneyIdempotencyWindowMs() : config->idempotencyWindowMs();
                 detail = "the command may have been applied: retry with the same Idempotency-Key inside the idempotence "
-                    "window (idempotencyWindowMs " + std::to_string(window) + ", also in /api/v2/status); after the "
+                    "window (" + std::string(money ? "moneyIdempotencyWindowMs " : "idempotencyWindowMs ") +
+                    std::to_string(window) + ", also in /api/v2/status); after the "
                     "window the same key is a new request";
-                if (Asked::KEYED_FAUCET == asked)
+                if (money)
                 {
                     detail += ". The retry also takes a token of the faucet rate (GATEWAY_FAUCET_RATE): a 429 before it "
                         "carries Retry-After, wait that long and retry with the same key";
@@ -411,24 +442,30 @@ ApiResponse GatewayApi::failure(const session::Outcome &o, Asked asked)
             break;
     }
     rest::Mapping m;
-    std::string reason;
+    std::string reason;      // for the client
+    std::string coreReason;  // for the log
+    bool onlyCancels = false;
     bool logged = false; // by noteNotOwner
     if (const auto *r = std::get_if<wire::OrderReject>(&o.reply))
     {
         const std::uint16_t templateId = 0 != r->refTemplateId ? r->refTemplateId : o.templateId;
         m = rest::mapOrderReject(r->reason, templateId);
         reason = rest::reasonName(rest::clientReason(r->reason, templateId));
+        coreReason = wire::logName(r->reason);
+        onlyCancels = wire::money::CoreRejectReason::GATE_CLOSED == r->reason && takesOnlyCancels();
         logged = wire::money::CoreRejectReason::NOT_OWNER == r->reason;
     }
     else if (const auto *d = std::get_if<wire::DepositReject>(&o.reply))
     {
         m = rest::mapMoneyReject(d->reason);
         reason = rest::reasonName(d->reason);
+        coreReason = wire::logName(d->reason);
     }
     else if (const auto *w = std::get_if<wire::WithdrawReject>(&o.reply))
     {
         m = rest::mapMoneyReject(w->reason);
         reason = rest::reasonName(w->reason);
+        coreReason = wire::logName(w->reason);
     }
     else
     {
@@ -439,11 +476,18 @@ ApiResponse GatewayApi::failure(const session::Outcome &o, Asked asked)
     if (m.critical && !logged)
     {
         frontLog(FrontLevel::CRITICAL, "the core answered %s to %s: this gateway's core credential may not send it (a "
-            "deployment error)", reason.c_str(), wire::templateName(o.templateId));
+            "deployment error)", coreReason.c_str(), wire::templateName(o.templateId));
+    }
+    std::uint64_t held = 0;
+    if (m.unknown && m_unknownReasonLog.take(LOG_INTERVAL_NS, held))
+    {
+        frontLog(FrontLevel::ERROR, "the core refused %s with %s, which this build does not know: the core is newer than "
+            "this build (%llu more since the last line)", wire::templateName(o.templateId), coreReason.c_str(),
+            static_cast<unsigned long long>(held));
     }
     if (m.defect)
     {
-        frontLog(FrontLevel::ERROR, "the core answered %s to %s: a reason that cannot reach a gateway", reason.c_str(),
+        frontLog(FrontLevel::ERROR, "the core answered %s to %s: a reason that cannot reach a gateway", coreReason.c_str(),
             wire::templateName(o.templateId));
         api::ErrorSpec s;
         s.status = 500;
@@ -455,10 +499,14 @@ ApiResponse GatewayApi::failure(const session::Outcome &o, Asked asked)
     api::ErrorSpec s;
     s.status = m.status;
     s.code = m.code;
-    s.text = 404 == m.status ? "not found" : 409 == m.status ? "conflict" : 422 == m.status ? "rejected by the core"
-        : 429 == m.status ? "too many requests" : 503 == m.status ? rest::unavailableText(m.code) : 403 == m.status
+    s.text = nullptr != m.text ? m.text : 404 == m.status ? "not found" : 409 == m.status ? "conflict" : 422 == m.status ? "rejected by the core"
+        : 429 == m.status ? "too many requests" : 503 == m.status ? rest::unavailableText(m) : 403 == m.status
         ? "forbidden" : "invalid request";
     s.reason = reason;
+    if (onlyCancels)
+    {
+        s.detail = "only cancels are taken now: open orders can be cancelled, new orders and amends are refused";
+    }
     s.keyFinal = m.keyFinal && Asked::READ != asked && Asked::UNKEYED_CANCEL != asked; // no key, nothing to replay
     s.retryAfterMs = m.retryAfterMs;
     s.retryHint = m.retryHint;
@@ -573,13 +621,15 @@ void GatewayApi::status(const Ex &ex)
     std::string out = "{\"ready\":" + std::string(ready ? "true" : "false");
     if (!loaded)
     {
-        out += ",\"configVersion\":null,\"behaviorVersion\":null,\"idempotencyWindowMs\":null,\"admission\":[]}";
+        out += ",\"configVersion\":null,\"behaviorVersion\":null,\"idempotencyWindowMs\":null,"
+            "\"moneyIdempotencyWindowMs\":null,\"admission\":[]}";
         finish(ex, route, api::jsonBody(200, std::move(out)));
         return;
     }
     out += ",\"configVersion\":" + std::to_string(config->head.configVersion) + ",\"behaviorVersion\":" +
         std::to_string(config->head.behaviorVersion) + ",\"idempotencyWindowMs\":" +
-        std::to_string(config->idempotencyWindowMs()) + ",\"admission\":[";
+        std::to_string(config->idempotencyWindowMs()) + ",\"moneyIdempotencyWindowMs\":" +
+        std::to_string(config->moneyIdempotencyWindowMs()) + ",\"admission\":[";
     auto gate = [](std::int32_t marketId, const session::GateView &g) {
         return "{\"marketId\":" + idJson(marketId) + ",\"gate\":" + (g.known() ? api::quote(gateName(g.state))
             : std::string("null")) + ",\"reasons\":" + rest::gateReasonsJson(g.reasons) + ",\"circuitBreaker\":" +
@@ -923,51 +973,76 @@ void GatewayApi::cancelOrder(const Ex &ex, std::int64_t orderId)
         finish(ex, route, std::move(*refused));
         return;
     }
-    const bool keyed = rest::KeyStatus::OK == key.status;
     wire::CancelOrder c;
     c.orderId = orderId;
     c.requestIdHigh = key.high;
     c.requestIdLow = key.low;
-    withPrincipal(ex, route, [this, ex, c, keyed](const Principal &p) mutable {
+    withPrincipal(ex, route, [this, ex, c](const Principal &p) mutable {
         if (!takePrincipal(ex, route, p.userId, 1))
         {
             return;
         }
         c.userId = p.userId;
-        const std::int64_t userId = p.userId;
-        const std::int64_t orderId = c.orderId;
-        ask(ex, route, false, session::Command{ c }, [this, ex, userId, orderId, keyed](const session::Outcome &o) {
-            dropCache(userId);
-            const bool reoffered = o.offers > 1;
-            if (session::OutcomeKind::REPLY == o.kind)
+        sendCancel(ex, c);
+    });
+}
+
+void GatewayApi::sendCancel(const Ex &ex, const wire::CancelOrder &c)
+{
+    static const char *route = "orders_cancel";
+    const bool keyed = 0 != c.requestIdHigh || 0 != c.requestIdLow;
+    const std::int64_t userId = c.userId;
+    const std::int64_t orderId = c.orderId;
+    ask(ex, route, false, session::Command{ c }, [this, ex, c, userId, orderId, keyed](const session::Outcome &o) {
+        dropCache(userId);
+        const bool reoffered = o.offers > 1;
+        if (session::OutcomeKind::REPLY == o.kind)
+        {
+#ifndef GW_NC_FULL_REFUSES_CANCEL
+            const auto *full = std::get_if<wire::OrderReject>(&o.reply);
+            if (keyed && nullptr != full && wire::money::CoreRejectReason::TOO_MANY_PENDING_REQUESTS == full->reason)
             {
-                if (const auto *ack = std::get_if<wire::OrderAck>(&o.reply))
-                {
-                    finishCore(ex, route, OrderRoute::CANCEL, o, api::jsonBody(200, "{\"orderId\":" +
-                        idJson(ack->orderId) + ",\"status\":" + api::quote(rest::nameOf(ack->status)) +
-                        ",\"duplicate\":" + (ack->duplicate ? "true" : "false") +
-                        (reoffered ? ",\"reoffered\":true" : "") + "}"));
-                    return;
-                }
-#ifndef GW_NC_NO_CANCEL_REOFFER_RULE
-                const auto *reject = std::get_if<wire::OrderReject>(&o.reply);
-                if (!keyed && reoffered && nullptr != reject &&
-                    (wire::money::CoreRejectReason::UNKNOWN_ORDER == rest::clientReason(reject->reason, wire::tid::CANCEL_ORDER) ||
-                        wire::money::CoreRejectReason::NOT_OPEN == reject->reason))
-                {
-                    // offered more than once: the first offer may have closed the order
-                    m_cancelReoffered.fetch_add(1, std::memory_order_relaxed);
-                    noteNotOwner(o);
-                    finishCore(ex, route, OrderRoute::CANCEL, o, api::jsonBody(200, "{\"orderId\":" + idJson(orderId) +
-                        ",\"status\":\"NOT_OPEN\",\"duplicate\":true,\"reoffered\":true}"));
-                    return;
-                }
-#else
-                (void)keyed; // test-only control: the re-offer rule off
-#endif
+                // no room to remember the key and nothing recorded: a cancel needs no key, so it goes without one
+                wire::CancelOrder plain = c;
+                plain.requestIdHigh = 0;
+                plain.requestIdLow = 0;
+                sendCancel(ex, plain);
+                return;
             }
-            finishCore(ex, route, OrderRoute::CANCEL, o, failure(o, keyed ? Asked::KEYED : Asked::UNKEYED_CANCEL));
-        });
+#endif
+            if (const auto *ack = std::get_if<wire::OrderAck>(&o.reply))
+            {
+                finishCore(ex, route, OrderRoute::CANCEL, o, api::jsonBody(200, "{\"orderId\":" +
+                    idJson(ack->orderId) + ",\"status\":" + api::quote(rest::nameOf(ack->status)) +
+                    ",\"duplicate\":" + (ack->duplicate ? "true" : "false") +
+                    (reoffered ? ",\"reoffered\":true" : "") + "}"));
+                return;
+            }
+#ifndef GW_NC_NO_CANCEL_REOFFER_RULE
+            const auto *reject = std::get_if<wire::OrderReject>(&o.reply);
+            if (!keyed && reoffered && nullptr != reject &&
+                (wire::money::CoreRejectReason::UNKNOWN_ORDER == rest::clientReason(reject->reason, wire::tid::CANCEL_ORDER) ||
+                    wire::money::CoreRejectReason::NOT_OPEN == reject->reason))
+            {
+                // offered more than once: the first offer may have closed the order
+                m_cancelReoffered.fetch_add(1, std::memory_order_relaxed);
+                noteNotOwner(o);
+                finishCore(ex, route, OrderRoute::CANCEL, o, api::jsonBody(200, "{\"orderId\":" + idJson(orderId) +
+                    ",\"status\":\"NOT_OPEN\",\"duplicate\":true,\"reoffered\":true}"));
+                return;
+            }
+            if (!keyed && reoffered && nullptr != reject && refusedForNow(*reject))
+            {
+                session::Outcome unknown = o;
+                unknown.kind = session::OutcomeKind::OUTCOME_UNKNOWN;
+                finishCore(ex, route, OrderRoute::CANCEL, unknown, failure(unknown, Asked::UNKEYED_CANCEL));
+                return;
+            }
+#else
+            (void)keyed; // test-only control: the re-offer rule off
+#endif
+        }
+        finishCore(ex, route, OrderRoute::CANCEL, o, failure(o, keyed ? Asked::KEYED : Asked::UNKEYED_CANCEL));
     });
 }
 
@@ -1138,8 +1213,15 @@ void GatewayApi::bulkCancel(const Ex &ex)
                                 settle(i, head + "\"NOT_FOUND\"" + tail, false);
                                 return;
                             }
-                            settle(i, head + "\"FAILED\",\"code\":\"REJECTED\",\"reason\":" +
-                                api::quote(rest::reasonName(r->reason)) + tail, false);
+                            if (reoffered && refusedForNow(*r))
+                            {
+                                settle(i, head + "\"OUTCOME_UNKNOWN\",\"code\":\"OUTCOME_UNKNOWN\"" + tail, false);
+                                return;
+                            }
+                            const rest::Mapping m = rest::mapOrderReject(r->reason, wire::tid::CANCEL_ORDER);
+                            settle(i, head + "\"FAILED\",\"code\":" + api::quote(503 == m.status ? m.code
+                                : api::code::REJECTED) + ",\"reason\":" + api::quote(rest::reasonName(r->reason)) + tail,
+                                false);
                             return;
                         }
                     }
@@ -1993,7 +2075,7 @@ void GatewayApi::fundOne(std::int64_t userId, std::int32_t assetId, std::int64_t
                 // after the first was offered, so the window must be longer than that; otherwise a re-send of an
                 // applied deposit would credit twice, and funded stays false instead.
                 const auto config = m_deps.config();
-                const std::int64_t window = config ? config->idempotencyWindowMs() : 0;
+                const std::int64_t window = config ? config->moneyIdempotencyWindowMs() : 0;
                 if (reofferFitsWindow(window, m_s.requestTimeoutMs))
                 {
                     fundOne(userId, assetId, amount, attempt + 1, done);

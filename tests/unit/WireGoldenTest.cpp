@@ -9,6 +9,7 @@
 //   - every template of the gateway's encode, decode and ignore sets has a golden case (a self-contained check: it runs
 //     every case itself, so it passes or fails the same alone or after the others).
 // A mismatch prints "golden mismatch <template>".
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -20,6 +21,7 @@
 #include "Check.h"
 #include "WireTestValues.h"
 #include "cluster_tools/client/CoreSessionRegistrar.h"
+#include "com_openexchange_core_infrastructure_generated/StartCheckState.h"
 #include "gateway/common/OrderEntry.h"
 #include "gateway/common/Wire.h"
 
@@ -241,8 +243,7 @@ TEST(wire_golden_corpus_is_the_pinned_core)
             " (tests/golden/regen.sh)");
     CHECK(GW_MONEY_SCHEMA_ID == MONEY_SCHEMA_ID);
     CHECK(GW_MONEY_SCHEMA_VERSION == MONEY_SCHEMA_VERSION);
-    CHECK(14 == MONEY_SCHEMA_VERSION);
-    CHECK(14 == MONEY_GENERATION_LOWEST_VERSION);
+    CHECK(15 == MONEY_SCHEMA_VERSION);
 }
 
 namespace {
@@ -400,7 +401,8 @@ void replyCases()
         "CoreConfigReport,CoreConfigMarket,CoreConfigMarket,CoreConfigAsset,CoreConfigAsset", [](const Recorder &r) {
             const int t = 118;
             CoreConfigHead head{ v(t, 0, 1), static_cast<std::uint32_t>(i(t, 0, 2)), 4,
-                static_cast<std::uint32_t>(i(t, 0, 4)), v(t, 0, 5), i(t, 0, 6), i(t, 0, 7),
+                static_cast<std::uint32_t>(i(t, 0, 4)), v(t, 0, 5), v(t, 0, 6), i(t, 0, 7),
+                i(t, 0, 13), i(t, 0, 14), i(t, 0, 15),
                 money::GateState::SUSPENDED, (1u << 0) | (1u << 5), v(t, 0, 10), v(t, 0, 11),
                 static_cast<std::uint16_t>(i(t, 0, 12) & 0xFFFF), 2, 2 };
             bool ok = r.configHead == head && 2 == r.markets.size() && 2 == r.assets.size();
@@ -470,12 +472,19 @@ void ignoredCases()
     // CoreEventPublisher.onOrderFault: BROADCAST on CH_CONTROL, which oe-gateway and oe-stream both subscribe to
     ignoredCase(tid::ORDER_FAULT, JAVA_ORDER_FAULT);
     // CH_SETTLEMENTS broadcasts: the core opens a session with every legacy channel until its RegisterSession lands
-    ignoredCase(tid::SETTLEMENT_APPLIED, JAVA_SETTLEMENT_APPLIED);
     ignoredCase(tid::SETTLE_FAULT, JAVA_SETTLE_FAULT);
-    ignoredCase(tid::SETTLEMENT_APPLIED_BATCH, JAVA_SETTLEMENT_APPLIED_BATCH);
     // the reference price answer (to the price sender only) and the start check broadcast on CH_CONTROL
     ignoredCase(tid::REFERENCE_PRICE_ACK, JAVA_REFERENCE_PRICE_ACK);
     ignoredCase(tid::START_CHECK_STATE, JAVA_START_CHECK_STATE);
+    // its open parts are not read either: only the operator's, and one of a later schema
+    for (const std::uint8_t parts : { 0x04, 0x80 })
+    {
+        std::vector<std::uint8_t> frame = JAVA_START_CHECK_STATE;
+        frame[money::MessageHeader::encodedLength() + money::StartCheckState::openPartsEncodingOffset()] = parts;
+        ignoredCase(tid::START_CHECK_STATE, frame);
+    }
+    // the broadcast on CH_CONTROL when the exchange pauses, goes on or closes
+    ignoredCase(tid::EXCHANGE_HOLD_STATE, JAVA_EXCHANGE_HOLD_STATE);
 }
 
 // Writes a little-endian int64 at a byte offset of a frame.
@@ -516,13 +525,13 @@ bool decodeOnce(const std::vector<std::uint8_t> &frame, Recorder &recorder)
 }
 
 // v9 genesisId: OrderEventsEnd (116) field 6 at block offset 36 of 44, CoreConfigReport (118) field 11 at block offset
-// 49 of 59, right after asOfLogPosition. The golden frames carry the Java encoder's value at exactly that offset, and a
+// 65 of 75, right after asOfLogPosition. The golden frames carry the Java encoder's value at exactly that offset, and a
 // value written there by hand (0, the "no CoreConfig recorded" value, and a negative one) is the value decoded.
 TEST(wire_decodes_genesis_id_from_v9_frames)
 {
     constexpr std::size_t HEADER = 8;
     CHECK(44 == getBlockLength(JAVA_ORDER_EVENTS_END));
-    CHECK(59 == getBlockLength(JAVA_CORE_CONFIG_REPORT));
+    CHECK(75 == getBlockLength(JAVA_CORE_CONFIG_REPORT));
     {
         Recorder r;
         CHECK(decodeOnce(JAVA_ORDER_EVENTS_END, r));
@@ -546,22 +555,22 @@ TEST(wire_decodes_genesis_id_from_v9_frames)
         CHECK(v(116, 0, 5) == a.eventsEnd.nextFromSeq);
 
         std::vector<std::uint8_t> report = JAVA_CORE_CONFIG_REPORT;
-        putI64(report, HEADER + 49, value);
+        putI64(report, HEADER + 65, value);
         Recorder b;
         CHECK(decodeOnce(report, b));
-        CHECK_MSG(value == b.configHead.genesisId, "CoreConfigReport genesisId at offset 49: " + std::to_string(value));
+        CHECK_MSG(value == b.configHead.genesisId, "CoreConfigReport genesisId at offset 65: " + std::to_string(value));
         CHECK(v(118, 0, 10) == b.configHead.asOfLogPosition && 2 == b.markets.size() && 2 == b.assets.size());
     }
 }
 
-// v10 maxWireVersion: CoreConfigReport (118) field 12, uint16 at block offset 57 of 59, right after genesisId. The
+// v10 maxWireVersion: CoreConfigReport (118) field 12, uint16 at block offset 73 of 75, right after genesisId. The
 // golden carries the Java encoder's value there, and a value written there by hand (0, "no CoreConfig recorded", the
 // core's floor 12 and its highest valid ceiling 65534) is the value decoded, with genesisId and the groups untouched.
 TEST(wire_decodes_max_wire_version_from_v12_frames)
 {
     constexpr std::size_t HEADER = 8;
-    CHECK(59 == getBlockLength(JAVA_CORE_CONFIG_REPORT));
-    CHECK(14 == getU16(JAVA_CORE_CONFIG_REPORT, 6));
+    CHECK(75 == getBlockLength(JAVA_CORE_CONFIG_REPORT));
+    CHECK(15 == getU16(JAVA_CORE_CONFIG_REPORT, 6));
     {
         Recorder r;
         CHECK(decodeOnce(JAVA_CORE_CONFIG_REPORT, r));
@@ -572,11 +581,11 @@ TEST(wire_decodes_max_wire_version_from_v12_frames)
     for (const std::uint16_t value : { std::uint16_t{ 0 }, std::uint16_t{ 12 }, std::uint16_t{ 65534 } })
     {
         std::vector<std::uint8_t> report = JAVA_CORE_CONFIG_REPORT;
-        putU16(report, HEADER + 57, value);
+        putU16(report, HEADER + 73, value);
         Recorder b;
         CHECK(decodeOnce(report, b));
         CHECK_MSG(value == b.configHead.maxWireVersion,
-            "CoreConfigReport maxWireVersion at offset 57: " + std::to_string(value));
+            "CoreConfigReport maxWireVersion at offset 73: " + std::to_string(value));
         CHECK(v(118, 0, 11) == b.configHead.genesisId && 2 == b.markets.size() && 2 == b.assets.size());
     }
 }
@@ -610,6 +619,12 @@ TEST(wire_golden_covers_every_template)
     registerSessionCases();
     replyCases();
     ignoredCases();
+    // what only an operator may send is not among the commands of a gateway: SetAccountLock and AdminCancelOrder
+    for (const std::uint16_t id : { 79, 90 })
+    {
+        CHECK_MSG(std::find(ENCODED_TEMPLATES.begin(), ENCODED_TEMPLATES.end(), id) == ENCODED_TEMPLATES.end(),
+            std::to_string(id));
+    }
     for (const std::uint16_t id : ENCODED_TEMPLATES)
     {
         CHECK_MSG(covered().count(id), std::string("no golden case for encoded template ") + templateName(id));

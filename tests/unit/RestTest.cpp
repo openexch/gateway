@@ -227,13 +227,17 @@ TEST(rest_status_table)
         { R::STOP_WOULD_TRIGGER_IMMEDIATELY, 422, "REJECTED", true, false },
         { R::INVALID, 422, "REJECTED", true, false }, // on a create or an amend: the late, stored INVALID
         { R::RATE_LIMIT, 429, "RATE_LIMITED", true, true },
-        { R::TOO_MANY_PENDING_REQUESTS, 429, "RATE_LIMITED", false, true },
+        { R::TOO_MANY_PENDING_REQUESTS, 503, "EXCHANGE_FULL", false, true }, // a bound of the exchange, not of the user
+        { R::TOO_MANY_OPEN_ORDERS, 503, "EXCHANGE_FULL", false, false },
         { R::GATE_CLOSED, 503, "ADMISSION_CLOSED", false, true },
         { R::CIRCUIT_BREAKER, 503, "ADMISSION_CLOSED", true, true },
         { R::START_CHECK, 503, "START_CHECK", false, true }, // nothing recorded: send the same request again
         { R::CORE_BEHIND, 503, "CORE_BEHIND", false, false },
         { R::MATCH_BEHIND, 503, "MATCH_BEHIND", false, false },
         { R::NO_MATCHING, 503, "NO_MATCHING", false, true }, // nothing recorded: send the same request again
+        { R::EXCHANGE_HELD, 503, "EXCHANGE_PAUSED", false, false },
+        { R::EXCHANGE_SEALED, 503, "EXCHANGE_CLOSED", false, false },
+        { R::ACCOUNT_LOCKED, 403, "ACCOUNT_LOCKED", false, false },
     };
     std::set<int> covered;
     for (const Row &r : rows)
@@ -273,31 +277,27 @@ TEST(rest_status_table)
         {
             continue;
         }
-        const char *name = nullptr;
-        try
+        const auto value = static_cast<R::Value>(v);
+        const rest::Mapping m = rest::mapOrderReject(value, wire::tid::CREATE_ORDER);
+        if (!wire::named(value))
         {
-            name = R::c_str(static_cast<R::Value>(v));
+            // refused for a reason this build does not know: order entry reads as closed, the same key may be used again
+            CHECK_MSG(503 == m.status && std::string("ADMISSION_CLOSED") == m.code && m.unknown && !m.defect &&
+                    m.retryAfterMs < 0 && std::string("OTHER") == rest::reasonName(value), wire::logName(value));
+#ifndef GW_NC_KEYFINAL_INVERTED
+            CHECK(!m.keyFinal);
+#endif
+            continue;
         }
-        catch (...)
-        {
-            continue; // not a value of the schema
-        }
-        const rest::Mapping m = rest::mapOrderReject(static_cast<R::Value>(v), wire::tid::CREATE_ORDER);
-        CHECK_MSG(m.defect && 500 == m.status, name);
-        CHECK(rest::reasonName(static_cast<R::Value>(v)) == name);
+        CHECK_MSG(m.defect && 500 == m.status, R::c_str(value));
     }
-    // a reason of a newer core: 500 like any other this build has no answer for, and a text that names the number
-    const auto unknown = static_cast<R::Value>(200);
-    CHECK(rest::mapOrderReject(unknown, wire::tid::CREATE_ORDER).defect);
-    CHECK(500 == rest::mapOrderReject(unknown, wire::tid::CREATE_ORDER).status);
-    CHECK(rest::reasonName(unknown) == "REASON_200" && rest::reasonName(R::NO_MATCHING) == "NO_MATCHING");
-    CHECK(rest::reasonName(static_cast<money::RejectReason::Value>(77)) == "REASON_77");
-    CHECK(rest::mapMoneyReject(static_cast<money::RejectReason::Value>(77)).defect);
+    CHECK(std::string("NO_MATCHING") == rest::reasonName(R::NO_MATCHING));
 
     using M = money::RejectReason;
     for (const auto &[reason, status, code] : std::initializer_list<std::tuple<M::Value, unsigned, const char *>>{
              { M::INSUFFICIENT_FUNDS, 422, "REJECTED" }, { M::INVALID_AMOUNT, 422, "REJECTED" },
-             { M::BALANCE_OVERFLOW, 422, "REJECTED" }, { M::REQUEST_ID_MISMATCH, 409, "CONFLICT" } })
+             { M::BALANCE_OVERFLOW, 422, "REJECTED" }, { M::REQUEST_ID_MISMATCH, 409, "CONFLICT" },
+             { M::ACCOUNT_LOCKED, 403, "ACCOUNT_LOCKED" } })
     {
         const rest::Mapping m = rest::mapMoneyReject(reason);
         CHECK_MSG(m.status == status && std::string(m.code) == code && !m.defect, M::c_str(reason));
@@ -307,9 +307,37 @@ TEST(rest_status_table)
         }
     }
     CHECK(rest::mapMoneyReject(M::UNKNOWN_HOLD).defect);
+    for (const auto &[reason, code, retryAfter] : std::initializer_list<std::tuple<M::Value, const char *, bool>>{
+             { M::TOO_MANY_PENDING_REQUESTS, "EXCHANGE_FULL", true }, { M::TOO_MANY_USERS, "EXCHANGE_FULL", false },
+             { M::LIMITS_MISSING, "ADMISSION_CLOSED", false } })
+    {
+        const rest::Mapping m = rest::mapMoneyReject(reason);
+        CHECK_MSG(503 == m.status && std::string(m.code) == code && !m.defect && !m.unknown &&
+                (m.retryAfterMs >= 0) == retryAfter, M::c_str(reason));
+#ifndef GW_NC_KEYFINAL_INVERTED
+        CHECK(!m.keyFinal);
+#endif
+    }
+    {
+        const rest::Mapping m = rest::mapMoneyReject(static_cast<M::Value>(200));
+        CHECK(503 == m.status && std::string("ADMISSION_CLOSED") == m.code && m.unknown && !m.defect &&
+            std::string("OTHER") == rest::reasonName(static_cast<M::Value>(200)));
+    }
+    // the names a client reads; every other reason keeps the schema's
+    CHECK(std::string("EXCHANGE_PAUSED") == rest::reasonName(R::EXCHANGE_HELD) &&
+        std::string("EXCHANGE_CLOSED") == rest::reasonName(R::EXCHANGE_SEALED) &&
+        std::string("EXCHANGE_PAUSED") == rest::reasonName(M::EXCHANGE_HELD) &&
+        std::string("EXCHANGE_CLOSED") == rest::reasonName(M::EXCHANGE_SEALED) &&
+        std::string("GATE_CLOSED") == rest::reasonName(R::GATE_CLOSED));
+    CHECK("[\"ADMIN\",\"CANCELS_ONLY\"]" == rest::gateReasonsJson(1u | 1u << money::GateReason::CANCELS_ONLY) &&
+        "[\"EXCHANGE_PAUSED\"]" == rest::gateReasonsJson(1u << money::GateReason::EXCHANGE_HELD) &&
+        "[\"EXCHANGE_CLOSED\"]" == rest::gateReasonsJson(1u << money::GateReason::EXCHANGE_SEALED) &&
+        "[\"OTHER\"]" == rest::gateReasonsJson(3u << 30) && "[\"ADMIN\",\"OTHER\"]" == rest::gateReasonsJson(1u | 1u << 31) &&
+        "[]" == rest::gateReasonsJson(0));
     // a withdrawal the core did not take: nothing recorded for its key; only the start check ends by itself
     for (const auto &[reason, code, retryAfter] : std::initializer_list<std::tuple<M::Value, const char *, bool>>{
-             { M::START_CHECK, "START_CHECK", true }, { M::CORE_BEHIND, "CORE_BEHIND", false } })
+             { M::START_CHECK, "START_CHECK", true }, { M::CORE_BEHIND, "CORE_BEHIND", false },
+             { M::EXCHANGE_HELD, "EXCHANGE_PAUSED", false }, { M::EXCHANGE_SEALED, "EXCHANGE_CLOSED", false } })
     {
         const rest::Mapping m = rest::mapMoneyReject(reason);
         CHECK_MSG(503 == m.status && std::string(m.code) == code && !m.defect && (m.retryAfterMs >= 0) == retryAfter,
@@ -343,5 +371,5 @@ TEST(rest_a_rejected_order_reads_its_reasons)
         != std::string::npos && text.find(R"("remaining":"0")") != std::string::npos, text);
     e.reason = static_cast<money::CoreRejectReason::Value>(200);
     text = rest::orderJson(e);
-    CHECK_MSG(text.find(R"("status":"REJECTED","reason":"REASON_200","meReason":19,)") != std::string::npos, text);
+    CHECK_MSG(text.find(R"("status":"REJECTED","reason":"OTHER","meReason":19,)") != std::string::npos, text);
 }

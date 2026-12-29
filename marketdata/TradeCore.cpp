@@ -16,9 +16,8 @@ Frame make(std::string text, FrameType type)
 
 }
 
-TradeCore::TradeCore(TradeCoreSettings settings, std::function<std::int64_t()> wallClockUs,
-    std::function<std::int64_t()> monoNs) :
-    m_settings(std::move(settings)), m_wallClockUs(std::move(wallClockUs)), m_monoNs(std::move(monoNs))
+TradeCore::TradeCore(TradeCoreSettings settings, std::function<std::int64_t()> wallClockUs) :
+    m_settings(std::move(settings)), m_wallClockUs(std::move(wallClockUs))
 {
 }
 
@@ -38,7 +37,6 @@ void TradeCore::onTradePathStart(MarketSeed seed)
 {
     m_markets.clear();
     m_buffer.clear();
-    m_firstBufferedNs = -1;
     m_maxTradeUs = 0;
     for (const int id : m_settings.expectedMarkets)
     {
@@ -46,11 +44,8 @@ void TradeCore::onTradePathStart(MarketSeed seed)
     }
     for (MarketSeed::Market &s : seed.markets)
     {
-        Market *m = market(s.marketId);
-        if (nullptr == m)
-        {
-            continue;
-        }
+        m_anyTrade = m_anyTrade || !s.tape.empty() || !s.candles1m.empty();
+        Market *m = &m_markets[s.marketId]; // an expected market, or another one the market history holds
         for (const TradeRow &t : s.tape)
         {
             m->tape.push_back(t);
@@ -83,15 +78,12 @@ void TradeCore::onTradePathStart(MarketSeed seed)
 
 void TradeCore::onLiveTrade(const TradeRow &trade)
 {
-    if (!m_started || nullptr == market(trade.marketId))
+    if (!m_started)
     {
-        return; // never before the start; a market outside the set never reaches here (UNKNOWN_MARKET halts first)
-    }
-    if (m_buffer.empty())
-    {
-        m_firstBufferedNs = m_monoNs();
+        return; // never before the start; a market id outside 1..64 never reaches here (UNKNOWN_MARKET halts first)
     }
     m_buffer.push_back(trade);
+    m_anyTrade = true;
 }
 
 bool TradeCore::takeStart() noexcept
@@ -168,10 +160,17 @@ void TradeCore::prune(Market &m, std::int64_t asOfUs)
 std::vector<std::pair<int, Frame>> TradeCore::flushDue(std::int64_t nowNs)
 {
     std::vector<std::pair<int, Frame>> out;
-    if (m_buffer.empty() || nowNs - m_firstBufferedNs < m_settings.flushMs * 1'000'000LL)
+#ifdef MD_NC_FLUSH_WINDOW_FIRST
+    if (!m_buffer.empty() && m_nextFlushNs < nowNs - m_settings.flushMs * 1'000'000LL)
+    {
+        m_nextFlushNs = nowNs + m_settings.flushMs * 1'000'000LL; // the first trade waits a window too
+    }
+#endif
+    if (m_buffer.empty() || nowNs < m_nextFlushNs)
     {
         return out;
     }
+    m_nextFlushNs = nowNs + m_settings.flushMs * 1'000'000LL;
     const std::int64_t wallUs = m_wallClockUs(); // the envelope's sending time (epoch microseconds)
     std::map<int, std::vector<TradeRow>> byMarket;
     for (const TradeRow &t : m_buffer)
@@ -180,12 +179,11 @@ std::vector<std::pair<int, Frame>> TradeCore::flushDue(std::int64_t nowNs)
         m_maxTradeUs = std::max(m_maxTradeUs, t.executedAtUs);
     }
     m_buffer.clear();
-    m_firstBufferedNs = -1;
     const std::int64_t at = std::max(wallUs, m_maxTradeUs);
     for (auto &kv : byMarket)
     {
         const int id = kv.first;
-        Market &m = *market(id);
+        Market &m = m_markets[id]; // the first trades of a market the ME added make it here
         const std::vector<TradeRow> &trades = kv.second;
         for (const TradeRow &t : trades)
         {

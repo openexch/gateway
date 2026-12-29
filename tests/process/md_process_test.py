@@ -275,8 +275,14 @@ def expect_serving(ctx, proc, env, mode):
           f"no ME: the book is stale and empty: {frames[1]}")
     check(frames[2]["type"] == "ERROR" and frames[2]["code"] == "HISTORY_UNAVAILABLE", f"history: {frames[2]}")
     ws.send({"action": "subscribe", "marketId": 4})
+    frames = [ws.recv(), ws.recv(), ws.recv()]
+    check(frames[0] == {"type": "SUBSCRIPTION_CONFIRMED", "status": "subscribed", "marketId": 4} and
+          frames[1]["type"] == "BOOK_SNAPSHOT" and frames[1]["stale"] is True and frames[1]["bids"] == [],
+          f"market 4, nothing arrived of it: an empty stale book: {frames}")
+    check(set(json.loads(http(admin, "/health")[1])["books"]) == {"1", "2", "3"}, "a subscription put market 4 on /health")
+    ws.send({"action": "subscribe", "marketId": 65})
     err = ws.recv()
-    check(err["type"] == "ERROR" and err["code"] == "UNKNOWN_MARKET", f"market 4 outside the set: {err}")
+    check(err["type"] == "ERROR" and err["code"] == "UNKNOWN_MARKET", f"market 65 outside 1..64: {err}")
     ws.send({"action": "unsubscribe", "marketId": 2})
     err = ws.recv()
     check(err["type"] == "ERROR" and err["code"] == "BAD_REQUEST", f"unknown action: {err}")
@@ -292,7 +298,7 @@ def expect_serving(ctx, proc, env, mode):
     status, _ = http(public, "/api/candles", "OPTIONS")
     check(status == 403, f"a preflight with MD_CORS_ORIGINS=none: {status}")
     _, body = http(admin, "/metrics")
-    check('md_ws_frames_sent_total{type="SUBSCRIPTION_CONFIRMED"} 1' in body, "frames sent not counted")
+    check('md_ws_frames_sent_total{type="SUBSCRIPTION_CONFIRMED"} 2' in body, "frames sent not counted")
     check('md_requests_total{route="candles",code="503"} 1' in body and
           'md_requests_total{route="preflight",code="403"} 1' in body, "candle requests not counted")
     # idle past the driver timeout: the liveness checks must not read an idle process as dead

@@ -31,8 +31,8 @@ namespace money = wire::money;
 inline constexpr std::int64_t SCALE = 100'000'000; // 10^8: the money scale on the wire
 
 // Times. Every absolute time of the API is a JSON integer of epoch microseconds, the engines' own unit (money schema
-// 11, the order journal 2, the ME journal 2): the edge renders the engines' values as they are and passes a sent time
-// (GTD expiresAt) through unchanged. Durations and settings keep their own units (*Ms, *_MS). A sent time must lie in
+// 11, the order journal 2, the ME journal 2 and 3): the edge renders the engines' values as they are and passes a sent
+// time (GTD expiresAt) through unchanged. Durations and settings keep their own units (*Ms, *_MS). A sent time must lie in
 // [MIN_API_TIME_US, MAX_API_TIME_US]: below is seconds or milliseconds (10^15 us is 2001-09-09), above is nanoseconds
 // or a value a JavaScript number cannot hold exactly (2^53 - 1). createShapeProblem holds the rule for every entry path.
 inline constexpr std::int64_t MIN_API_TIME_US = 1'000'000'000'000'000;
@@ -96,18 +96,17 @@ std::string orderJson(const wire::OrderEvent &e);
 // the live stream (an event carries no maker flag).
 std::string fillJson(const wire::OrderEvent &e);
 const char *nameOf(money::EventKind::Value v);
-// The schema's name of a reject reason, REASON_<n> for a value this build's schema does not name. Never throws on a
-// value (the codecs' own c_str does).
-std::string reasonName(money::CoreRejectReason::Value reason);
-std::string reasonName(money::RejectReason::Value reason);
 // FILLED, CANCELLED, REJECTED, EXPIRED: the core keeps no such order (it left the open-order set)
 bool terminal(money::OrderStatus::Value v);
-// The GateReasons bits as a JSON array of the schema's names ("BIT_<n>" for a bit this build does not name).
+// The reasons a client reads: the schema's names, except where a name says something only the operator knows
+// (EXCHANGE_HELD reads EXCHANGE_PAUSED, EXCHANGE_SEALED reads EXCHANGE_CLOSED), and "OTHER" for a reason this build does
+// not know.
+const char *reasonName(money::CoreRejectReason::Value reason) noexcept;
+const char *reasonName(money::RejectReason::Value reason) noexcept;
+// The GateReasons bits as a JSON array of the same names (one "OTHER", however many bits this build does not know).
 std::string gateReasonsJson(std::uint32_t bits);
 // Who halted a market: "NONE" while it is not halted, else "OPERATOR" or "AUTOMATIC".
 std::string haltedByJson(money::HaltedBy::Value haltedBy);
-// The client text of a 503 answer to a core reject.
-const char *unavailableText(std::string_view code) noexcept;
 
 // ---- the status table: core reject -> HTTP status, code, keyFinal
 
@@ -118,10 +117,12 @@ struct Mapping
 {
     unsigned status = 500;
     const char *code = "INTERNAL";
+    const char *text = nullptr;     // the client text where the status alone does not say enough
     bool keyFinal = false;          // a retry with the same Idempotency-Key replays this answer
     std::int64_t retryAfterMs = -1; // >= 0: send Retry-After
     bool retryHint = false;         // and name the milliseconds in the body (START_CHECK)
     bool critical = false;          // a deployment error: logged CRITICAL
+    bool unknown = false;           // a reason this build does not know: refused, told so in general words
     bool defect = false;            // cannot reach a gateway (or a gateway defect): 500, logged ERROR
 };
 
@@ -130,6 +131,8 @@ struct Mapping
 // (createShapeProblem, and the amend's own shape), so an INVALID that still arrives is the one the core remembers
 // (the position overflow of a create, the leg quantity of an amend). INVALID on a query or a cancel is a gateway defect.
 Mapping mapOrderReject(money::CoreRejectReason::Value reason, std::uint16_t refTemplateId);
+// The client text of a 503 answer to a core reject.
+const char *unavailableText(const Mapping &m) noexcept;
 // NOT_OWNER has two causes the reply does not tell apart: the order is another user's, or the core credential of this
 // gateway may not act for the user. A command that names an order (cancel, amend) is answered as for an unknown order;
 // for any other only the credential can be the cause: 403, critical.

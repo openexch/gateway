@@ -1,5 +1,7 @@
 #include "MarketHistory.h"
 
+#include "ServedMarkets.h"
+
 #include <algorithm>
 #include <fstream>
 #include <map>
@@ -143,6 +145,7 @@ const char *nameOf(Commit c) noexcept
     {
         case Commit::COMMITTED: return "committed";
         case Commit::ANOTHER_WRITER: return "another-writer";
+        case Commit::CONFLICT: return "conflict";
         case Commit::FAILED: return "failed";
         case Commit::UNCERTAIN: break;
     }
@@ -315,6 +318,69 @@ StartVerdict startHistory(PgConn &conn, std::int64_t timeoutMs, MdState &state, 
     return StartVerdict::READY;
 }
 
+namespace {
+
+TradeRow tradeOf(PGresult *r, int i)
+{
+    TradeRow t;
+    t.marketId = std::stoi(PQgetvalue(r, i, 0));
+    t.tradeId = std::stoll(PQgetvalue(r, i, 1));
+    t.price = std::stoll(PQgetvalue(r, i, 2));
+    t.quantity = std::stoll(PQgetvalue(r, i, 3));
+    t.takerIsBuy = 't' == PQgetvalue(r, i, 4)[0];
+    t.executedAtUs = std::stoll(PQgetvalue(r, i, 5));
+    t.journalSeq = std::stoll(PQgetvalue(r, i, 6));
+    return t;
+}
+
+std::string contentOf(const TradeRow &t)
+{
+    return "price " + n64(t.price) + " quantity " + n64(t.quantity) + (t.takerIsBuy ? " taker buy" : " taker sell") +
+        " at " + n64(t.executedAtUs) + " us";
+}
+
+// The first trade of `trades` whose id is stored with other content (its journalSeq included), named in `out`; empty:
+// every stored one is the same trade. False: the read failed.
+bool firstConflict(PgConn &conn, std::int64_t timeoutMs, const std::vector<TradeRow> &trades, std::string &out,
+    std::string &error)
+{
+    Result r;
+    if (Exec::OK != conn.exec("SELECT s.market_id, s.trade_id, s.price, s.quantity, s.taker_is_buy, s.executed_at_us, "
+            "s.journal_seq FROM md_trades s JOIN unnest($1::int[], $2::bigint[]) AS b(market_id, trade_id) "
+            "USING (market_id, trade_id)",
+            { arrayOf(trades, [](const TradeRow &x) { return std::to_string(x.marketId); }),
+                arrayOf(trades, [](const TradeRow &x) { return n64(x.tradeId); }) }, timeoutMs, r, error, false))
+    {
+        return false;
+    }
+    std::map<std::pair<std::int32_t, std::int64_t>, TradeRow> stored;
+    for (int i = 0; i < PQntuples(r.get()); ++i)
+    {
+        const TradeRow t = tradeOf(r.get(), i);
+        stored[{ t.marketId, t.tradeId }] = t;
+    }
+    out.clear();
+    for (const TradeRow &t : trades) // in journal order
+    {
+        const auto at = stored.find({ t.marketId, t.tradeId });
+        if (stored.end() == at || (at->second.journalSeq == t.journalSeq && at->second.price == t.price &&
+                at->second.quantity == t.quantity && at->second.takerIsBuy == t.takerIsBuy &&
+                at->second.executedAtUs == t.executedAtUs))
+        {
+            continue;
+        }
+        out = "journalSeq " + n64(t.journalSeq) + " is trade " + n64(t.tradeId) + " of market " +
+            std::to_string(t.marketId) + " (" + contentOf(t) + "), stored already from journalSeq " +
+            n64(at->second.journalSeq) + " (" + contentOf(at->second) + "): the engine lost the end of its log and gave "
+            "the id again, so the history holds trades that never happened; the console's marketdata-reset builds it "
+            "again from the journal";
+        return true;
+    }
+    return true;
+}
+
+}
+
 Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &b, std::int64_t arrivalUs,
     std::string &error, const std::function<void()> &beforeCommit)
 {
@@ -376,6 +442,26 @@ Commit commitBatch(PgConn &conn, std::int64_t timeoutMs, const CommitBatch &b, s
                 arrayOf(t, [](const TradeRow &x) { return n64(x.executedAtUs); }),
                 arrayOf(t, [](const TradeRow &x) { return n64(x.journalSeq); }) },
             timeoutMs, r, error, false);
+#ifndef MD_NC_CONFLICT_IS_ANOTHER_WRITER
+        if (Exec::UNIQUE == e)
+        {
+            const std::string refused = error;
+            rollback(conn, timeoutMs);
+            std::string conflict;
+            if (!firstConflict(conn, timeoutMs, t, conflict, error))
+            {
+                error = "md_trades: " + refused + "; the stored trades could not be read: " + error;
+                return Commit::FAILED;
+            }
+            if (!conflict.empty())
+            {
+                error = conflict;
+                return Commit::CONFLICT;
+            }
+            error = std::string(ANOTHER_WRITER_TEXT) + " (a record of this batch is stored already: " + refused + ")";
+            return Commit::ANOTHER_WRITER;
+        }
+#endif
         if (Exec::OK != e)
         {
             return stepFailed(e, "md_trades");
@@ -453,15 +539,7 @@ bool readRecentTrades(PgConn &conn, std::int64_t timeoutMs, std::int32_t marketI
     out.clear();
     for (int i = PQntuples(r.get()) - 1; i >= 0; --i)
     {
-        TradeRow t;
-        t.marketId = std::stoi(PQgetvalue(r.get(), i, 0));
-        t.tradeId = std::stoll(PQgetvalue(r.get(), i, 1));
-        t.price = std::stoll(PQgetvalue(r.get(), i, 2));
-        t.quantity = std::stoll(PQgetvalue(r.get(), i, 3));
-        t.takerIsBuy = 't' == PQgetvalue(r.get(), i, 4)[0];
-        t.executedAtUs = std::stoll(PQgetvalue(r.get(), i, 5));
-        t.journalSeq = std::stoll(PQgetvalue(r.get(), i, 6));
-        out.push_back(t);
+        out.push_back(tradeOf(r.get(), i));
     }
     return true;
 }
@@ -506,7 +584,22 @@ bool readSeed(PgConn &conn, std::int64_t timeoutMs, const std::vector<int> &mark
     std::int64_t candleHistory, std::int64_t nowUs, MarketSeed &out, std::string &error)
 {
     out = MarketSeed{};
-    for (const int id : markets)
+    // the asked ones and the stored ones, ascending: one index probe per supported id, never a scan of the tape
+    Result stored;
+    if (Exec::OK != conn.exec("SELECT m FROM generate_series(1, $1::int) AS m WHERE m = ANY($2::int[]) OR "
+            "EXISTS (SELECT 1 FROM md_trades t WHERE t.market_id = m) OR "
+            "EXISTS (SELECT 1 FROM md_candles c WHERE c.market_id = m) ORDER BY m",
+            { std::to_string(MARKET_ID_MAX_SERVED), arrayOf(markets, [](int id) { return std::to_string(id); }) },
+            timeoutMs, stored, error, false))
+    {
+        return false;
+    }
+    std::vector<int> ids;
+    for (int i = 0; i < PQntuples(stored.get()); ++i)
+    {
+        ids.push_back(std::stoi(PQgetvalue(stored.get(), i, 0)));
+    }
+    for (const int id : ids)
     {
         MarketSeed::Market m;
         m.marketId = id;

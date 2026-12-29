@@ -30,7 +30,9 @@ Condition gateOpen(const Status &s)
     Condition c{ condition::GATE_OPEN, s.gateOpen || (checking && s.startCheckMs < START_CHECK_QUIET_MS) };
     if (!c.ok && checking)
     {
-        c.detail = "the core has been checking itself after a leader change for " + std::to_string(s.startCheckMs) + " ms";
+        // the gate does not say which of the two it is
+        c.detail = "the core has been checking itself after a restart or a leader change, or waiting for an operator to "
+            "open it, for " + std::to_string(s.startCheckMs) + " ms";
     }
     return c;
 }
@@ -103,7 +105,7 @@ const char *nameOf(MdBookState state) noexcept
 {
     switch (state)
     {
-        case MdBookState::NOT_EXPECTED: return "not_expected";
+        case MdBookState::NOT_SERVED: return "not_served";
         case MdBookState::FRESH: return "fresh";
         case MdBookState::NO_SNAPSHOT: return "no_snapshot";
         case MdBookState::BROKEN: return "broken";
@@ -117,14 +119,18 @@ bool mdEgressFresh(std::int64_t lastMeFrameNs, std::int64_t nowNs, const MarketD
     return lastMeFrameNs >= 0 && nowNs - lastMeFrameNs < bounds.egressStaleMs * 1'000'000LL;
 }
 
-MdBookState mdBookState(const MdMarketStatus &m, std::int64_t lastMeFrameNs, std::int64_t nowNs,
-    const MarketDataReadyBounds &bounds) noexcept
+bool mdBookRequired(const MdMarketStatus &m) noexcept
 {
-    if (!m.expected)
+    return m.expected || (m.added && m.everSnapshot);
+}
+
+MdBookState mdBookState(const MdMarketStatus &m, std::int64_t nowNs, const MarketDataReadyBounds &bounds) noexcept
+{
+    if (!m.expected && !m.added)
     {
-        return MdBookState::NOT_EXPECTED;
+        return MdBookState::NOT_SERVED;
     }
-    if (!m.snapshot)
+    if (m.lastFullBookNs < 0)
     {
         return MdBookState::NO_SNAPSHOT;
     }
@@ -132,12 +138,13 @@ MdBookState mdBookState(const MdMarketStatus &m, std::int64_t lastMeFrameNs, std
     {
         return MdBookState::BROKEN;
     }
-    const bool recentFrame = m.lastBookFrameNs >= 0 && nowNs - m.lastBookFrameNs < bounds.bookStaleMs * 1'000'000LL;
-    if (recentFrame || (m.empty && mdEgressFresh(lastMeFrameNs, nowNs, bounds)))
+#ifdef MD_NC_EMPTY_NEVER_STALE
+    if (m.empty)
     {
-        return MdBookState::FRESH;
+        return MdBookState::FRESH; // control build only (never published): an empty book needs no frame of its own
     }
-    return MdBookState::STALE;
+#endif
+    return nowNs - m.lastFullBookNs < bounds.bookStaleMs * 1'000'000LL ? MdBookState::FRESH : MdBookState::STALE;
 }
 
 namespace {
@@ -147,30 +154,43 @@ bool mdSession(const Status &s, std::int64_t nowNs, const MarketDataReadyBounds 
     return s.mdSessionUp && mdEgressFresh(s.mdLastMeFrameNs, nowNs, bounds);
 }
 
-bool mdBooksFresh(const Status &s, std::int64_t nowNs, const MarketDataReadyBounds &bounds)
+Condition booksFresh(const Status &s, std::int64_t nowNs, const MarketDataReadyBounds &bounds)
 {
+    Condition c{ condition::BOOK_FRESH, false };
     bool any = false;
-    for (const MdMarketStatus &m : s.mdMarkets)
+    int doubted = 0;
+    for (std::size_t i = 0; i < s.mdMarkets.size(); ++i)
     {
+        const MdMarketStatus &m = s.mdMarkets[i];
 #ifdef MD_NC_SEEN_MARKETS
         // control build only (never published): judged on the markets seen so far
         any = true;
-        if (!m.snapshot)
+        if (m.lastFullBookNs < 0)
         {
             continue;
         }
 #endif
-        if (!m.expected)
+        if (!mdBookRequired(m))
         {
             continue;
         }
         any = true;
-        if (MdBookState::FRESH != mdBookState(m, s.mdLastMeFrameNs, nowNs, bounds))
+        if (MdBookState::FRESH != mdBookState(m, nowNs, bounds))
         {
-            return false;
+            return c;
+        }
+        if (0 == doubted && m.inDoubt)
+        {
+            doubted = static_cast<int>(i) + 1;
         }
     }
-    return any; // an empty expected set is refused by the settings; never ready on it
+    c.ok = any && 0 == doubted; // an empty expected set is refused by the settings; never ready on it
+    if (0 != doubted)
+    {
+        c.detail = "a market data frame could not be read, and market " + std::to_string(doubted) +
+            " has had no full book since";
+    }
+    return c;
 }
 
 }
@@ -185,7 +205,7 @@ std::vector<Condition> marketDataReadyConditions(const Status &s, std::int64_t n
         { condition::DRIVER_CONNECTED, s.driverConnected },
         { condition::ME_SESSION, mdSession(s, nowNs, bounds) },
         matchVersion(s),
-        { condition::BOOK_FRESH, mdBooksFresh(s, nowNs, bounds) },
+        booksFresh(s, nowNs, bounds),
         { condition::JOURNAL_ATTACHED, s.mdJournalAttached },
         { condition::JOURNAL_FRESH, s.mdJournalFresh },
         { condition::HISTORY_WRITABLE, s.mdHistoryWritable },
@@ -203,7 +223,7 @@ std::vector<Condition> marketDataBookConditions(const Status &s, std::int64_t no
     return {
         { condition::ME_SESSION, mdSession(s, nowNs, bounds) },
         matchVersion(s),
-        { condition::BOOK_FRESH, mdBooksFresh(s, nowNs, bounds) },
+        booksFresh(s, nowNs, bounds),
         { condition::CLIENTS_SERVED, s.mdClientsServed },
     };
 }
@@ -238,7 +258,7 @@ std::vector<Condition> marketDataEdgeConditions(const Status &s, std::int64_t no
 {
 #ifdef GW_NC_EDGE_BOOK
     return { { condition::DRIVER_CONNECTED, s.driverConnected }, { condition::ME_SESSION, mdSession(s, nowNs, bounds) },
-        { condition::BOOK_FRESH, mdBooksFresh(s, nowNs, bounds) } };
+        booksFresh(s, nowNs, bounds) };
 #else
     return { { condition::DRIVER_CONNECTED, s.driverConnected }, { condition::ME_SESSION, mdSession(s, nowNs, bounds) },
         matchVersion(s) };

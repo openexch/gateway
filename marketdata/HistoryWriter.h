@@ -11,19 +11,21 @@
 #include "gateway/common/PgConn.h"
 
 #include "MarketHistory.h"
+#include "ServedMarkets.h"
 #include "TradePath.h"
 
 // HistoryWriter - md-pg, the market history writer thread of oe-marketdata: the only code that writes the md_*
-// relations. It commits the pending list (TradeLedger) in journal order, at most MD_COMMIT_BATCH entries a transaction,
-// at least every MD_COMMIT_INTERVAL_MS while anything is pending (MarketHistory.h: one transaction per batch, the cursor
-// moved from the expected old value).
+// relations. It commits the pending list (TradeLedger) in journal order, at most MD_COMMIT_BATCH entries a transaction:
+// an idle writer commits an entry when it arrives, and what arrives while its transaction runs is the next batch
+// (MarketHistory.h: one transaction per batch, the cursor moved from the expected old value).
 //
 // The start (startCheck, on the main thread before any listener binds): one connect attempt. Reached: the legacy guard
 // (exit 78), the writer lock (held elsewhere: exit 75 with `market history writer lock is held`, before the public
 // port opens), the schema (foreign: exit 78) and md_state are settled on that connection, which the thread keeps.
-// With md_state the writer reads, on the same connection and before it publishes the state, the live path's start
-// (the recent tape and the 1m candles of every expected market); a failed read is a failed open (retried), so the trade
-// path never starts without it.
+// With md_state the writer reads, on the same connection and before it publishes the state, the live path's start: the
+// recent tape and the 1m candles of every served market and of every other market the relations hold. Those are served
+// from then on (ServedMarkets.h): when the database answers here, before the public port opens. A failed read is a
+// failed open (retried), so the trade path never starts without it.
 // Not reached: the market history is down at the start; the cursor is unknown, so the trade path does not start, and
 // the thread retries every MD_PG_RETRY_MS with the same checks (a lock held by then stops the process with 75).
 // While running: a failed transaction (rolled back) or a lost connection clears history_writable and keeps the batch
@@ -42,9 +44,7 @@ struct HistoryWriterSettings
     HistoryOptions pg;
     std::int64_t retryMs = 1000;
     std::int64_t commitBatch = 512;
-    std::int64_t commitIntervalMs = 50;
     // the live path's start, read with md_state (MarketHistory.h readSeed)
-    std::vector<int> markets;
     std::int64_t recentTrades = 50;
     std::int64_t candleHistory = 200;
 };
@@ -52,7 +52,11 @@ struct HistoryWriterSettings
 class HistoryWriter
 {
 public:
-    HistoryWriter(HistoryWriterSettings settings, TradeLedger &ledger) : m_settings(std::move(settings)), m_ledger(ledger) {}
+    // `ledger` and `served` outlive this.
+    HistoryWriter(HistoryWriterSettings settings, TradeLedger &ledger, ServedMarkets &served) :
+        m_settings(std::move(settings)), m_ledger(ledger), m_served(served)
+    {
+    }
     ~HistoryWriter() { stop(2000); }
 
     // One connect attempt and the start checks: 0, or the exit code the process must stop with (75, 78).
@@ -75,6 +79,7 @@ private:
 
     HistoryWriterSettings m_settings;
     TradeLedger &m_ledger;
+    ServedMarkets &m_served;
     PgConn m_conn;
     bool m_statePublished = false;
     MdState m_lastOpen;      // md_state as the last open() read it

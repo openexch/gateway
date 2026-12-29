@@ -29,7 +29,7 @@ constexpr std::size_t OFF_CUM_QUOTE = 216;
 constexpr std::size_t OFF_REPLACE_HIGH = 224;
 constexpr std::size_t OFF_REPLACE_LOW = 232;
 
-// The OrderEvent block (money schema 14) the record is rebuilt into: eventSeq at 0, logPosition at 8, orderId ..
+// The OrderEvent block (money schema 15) the record is rebuilt into: eventSeq at 0, logPosition at 8, orderId ..
 // meReason from 16 (the 151 middle bytes), then liquidity, cumQuoteQty and the replace id.
 constexpr std::size_t EVENT_BODY_OFFSET = 16;
 static_assert(money::OrderEvent::eventSeqEncodingOffset() == 0);
@@ -43,20 +43,6 @@ static_assert(money::OrderEvent::replaceClientOrderIdLowEncodingOffset() == 184)
 static_assert(money::OrderEvent::sbeBlockLength() == 192);
 static_assert(OFF_REPLACE_LOW + 8 == RECORD_LENGTH);
 static_assert(wire::HEADER_LENGTH + RECORD_BLOCK_LENGTH == RECORD_LENGTH);
-
-#ifndef PROJ_NC_NO_ENUM_CHECK
-bool hasName(money::CoreRejectReason::Value reason)
-{
-    try
-    {
-        return nullptr != money::CoreRejectReason::c_str(reason);
-    }
-    catch (const std::exception &)
-    {
-        return false;
-    }
-}
-#endif
 
 std::int64_t le64(const std::uint8_t *at)
 {
@@ -185,16 +171,16 @@ bool decodeRecord(const std::uint8_t *bytes, std::size_t length, JournalRecord &
             (*refused.field ? std::string(" (") + refused.field + " has no name)" : std::string());
         return false;
     }
-    r.event = capture.event;
 #ifndef PROJ_NC_NO_ENUM_CHECK
     // The decoder delivers a reason the schema does not name, for a live reader to show. A row keeps the name for good,
     // and a build that knows the reason would write another one, so nothing is stored under a number.
-    if (!hasName(r.event.reason))
+    if (!wire::named(capture.event.reason))
     {
         why = "order event bad_value (reason has no name)";
         return false;
     }
 #endif
+    r.event = capture.event;
     if (r.event.orderId < 1)
     {
         why = "orderId " + std::to_string(r.event.orderId) + " below 1";

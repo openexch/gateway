@@ -77,6 +77,9 @@ add_test(NAME sbe_schema_ids
         --constant "RECORD_SCHEMA_ID=com.openexchange.core.infrastructure.orderjournal.generated")
 add_test(NAME sbe_schema_ids.negative_controls
     COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/scripts/check-sbe-schema-ids.py" --self-test)
+# The judge of it.core_stall over planted answers: a refusal of an order the core had already made must be red.
+add_test(NAME it_core_stall_judge.negative_controls
+    COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/it/core_stall_it.py" --self-test)
 
 # Control for the codec parity row: the codec built with CreateOrder's price and quantity swapped (GW_NC_SWAPPED_FIELD,
 # test-only, never linked into a binary) must fail the golden case and name the template.
@@ -115,6 +118,28 @@ target_compile_options(gw_wire_nc_no_version_gate PRIVATE ${GW_WARNINGS})
 add_test(NAME wire_nc_no_version_gate COMMAND gw_wire_nc_no_version_gate wire_refuses_every_other_version_by_name)
 set_tests_properties(wire_nc_no_version_gate PROPERTIES PASS_REGULAR_EXPRESSION "expected wrong_version, got none")
 
+# Controls for a reason this build's schema does not name: refused with its whole frame, as before, and a gate whose
+# state field is believed next to such a reason.
+foreach(control
+    "GW_NC_UNKNOWN_REASON_REFUSED|wire_a_reject_reason_without_a_name_is_kept|a refusal with an unknown reason was lost"
+    "GW_NC_UNKNOWN_GATE_REASON_OPEN|wire_a_gate_reason_without_a_name_reads_as_closed|an unknown reason reads as open")
+    string(REPLACE "|" ";" parts "${control}")
+    list(GET parts 0 define)
+    list(GET parts 1 case)
+    list(GET parts 2 text)
+    string(TOLOWER "${define}" target)
+    string(REPLACE "gw_nc_" "gw_wire_nc_" target "${target}")
+    add_executable(${target} unit/TestMain.cpp unit/WireRefusalTest.cpp
+        "${PROJECT_SOURCE_DIR}/common/src/Wire.cpp"
+        "${PROJECT_SOURCE_DIR}/common/src/OrderEntryWire.cpp")
+    target_include_directories(${target} PRIVATE unit golden "${PROJECT_SOURCE_DIR}/common/include")
+    target_compile_definitions(${target} PRIVATE ${GW_WIRE_TEST_DEFINITIONS} ${define})
+    target_link_libraries(${target} PRIVATE cluster_tools::client_core cluster_tools::sbe_codecs)
+    target_compile_options(${target} PRIVATE ${GW_WARNINGS})
+    add_test(NAME ${target} COMMAND ${target} ${case})
+    set_tests_properties(${target} PROPERTIES PASS_REGULAR_EXPRESSION "${text}")
+endforeach()
+
 # Controls for the session rows: each build switches one rule of CoreSession.h off (test-only defines, never in a
 # binary) and runs the case that guards it; the case must fail with the named text.
 set(GW_SESSION_CONTROLS
@@ -122,11 +147,13 @@ set(GW_SESSION_CONTROLS
     "GW_NC_NOT_CONNECTED_FATAL|session_offer_table|request failed during election"
     "GW_NC_NO_REOFFER|session_reoffers_after_a_new_leader|request [0-9]+ unanswered after election"
     "GW_NC_FRESH_KEY|session_ack_loss_same_key|second order for one Idempotency-Key"
+    "GW_NC_TRANSPORT_ERROR_IS_FINAL|session_transport_error_on_a_reoffer_is_unknown|applied create told as failed"
     "GW_NC_LATE_REPLY_BY_KEY|session_504_and_the_late_reply|reply delivered to the wrong request"
     "GW_NC_NO_QUERY_BUDGET|session_query_budget|query rate above the bound"
     "GW_NC_ADMINACK_ANY_VERSION|session_adminack_of_another_version_never_registers|registered on a v7 AdminAck"
     "GW_NC_NO_STORAGE_STARVATION|session_storage_starvation_exits_70|storage starvation retried forever"
-    "GW_NC_OFFER_PAST_DEADLINE|session_nothing_offered_in_its_deadline_cycle|offered in its deadline cycle")
+    "GW_NC_OFFER_PAST_DEADLINE|session_nothing_offered_in_its_deadline_cycle|offered in its deadline cycle"
+    "GW_NC_WALK_THE_TABLE|session_cycle_does_not_grow_with_the_requests_in_flight|a duty cycle walks the requests in flight")
 foreach(control IN LISTS GW_SESSION_CONTROLS)
     string(REPLACE "|" ";" parts "${control}")
     list(GET parts 0 define)
@@ -148,10 +175,12 @@ endforeach()
 #   GW_NC_QUERY_TOKEN        the principal resolver also reads ?token= from the URL
 #   GW_NC_HASH_ON_IO         PBKDF2 runs on the request's I/O strand instead of the hash pool
 #   GW_NC_NO_IDENTITY_CHECK  register writes the row without asking the core
+#   GW_NC_NAGLE              the listener's accepted sockets keep Nagle's algorithm (no TCP_NODELAY)
 set(GW_AUTH_CONTROLS
     "GW_NC_QUERY_TOKEN|unit/AuthTest.cpp|${PROJECT_SOURCE_DIR}/common/src/Authenticator.cpp|auth_token_never_read_from_url|token accepted from URL"
     "GW_NC_HASH_ON_IO|unit/GatewayApiTest.cpp|${PROJECT_SOURCE_DIR}/gateway/GatewayApi.cpp|api_unauthenticated_budget|order request delayed by login burst"
-    "GW_NC_NO_IDENTITY_CHECK|unit/GatewayApiTest.cpp|${PROJECT_SOURCE_DIR}/gateway/GatewayApi.cpp|api_identity_check|new user inherited an existing account")
+    "GW_NC_NO_IDENTITY_CHECK|unit/GatewayApiTest.cpp|${PROJECT_SOURCE_DIR}/gateway/GatewayApi.cpp|api_identity_check|new user inherited an existing account"
+    "GW_NC_NAGLE|unit/GatewayApiTest.cpp|${PROJECT_SOURCE_DIR}/common/src/HttpServer.cpp|http_accepted_socket_no_delay|an accepted HTTP socket waits for the client's ACK")
 foreach(control IN LISTS GW_AUTH_CONTROLS)
     string(REPLACE "|" ";" parts "${control}")
     list(GET parts 0 define)
@@ -164,6 +193,8 @@ foreach(control IN LISTS GW_AUTH_CONTROLS)
     set(extra_sources "")
     if(rule_source MATCHES "GatewayApi.cpp$")
         set(extra_sources "${PROJECT_SOURCE_DIR}/gateway/GatewayRoutes.cpp") # the rest of GatewayApi's members
+    elseif(rule_source MATCHES "HttpServer.cpp$")
+        set(extra_sources "${PROJECT_SOURCE_DIR}/gateway/GatewayApi.cpp" "${PROJECT_SOURCE_DIR}/gateway/GatewayRoutes.cpp")
     endif()
     add_executable(${target} unit/TestMain.cpp ${test_source} ${rule_source} ${extra_sources})
     target_include_directories(${target} PRIVATE unit "${PROJECT_SOURCE_DIR}/gateway")
@@ -203,12 +234,16 @@ endforeach()
 # (test-only defines, never in a binary) and runs the case that guards it; the case must fail with the named text.
 #   GW_NC_KEYFINAL_INVERTED       the status table answers keyFinal inverted for every reason
 #   GW_NC_NO_CANCEL_REOFFER_RULE  a re-offered unkeyed cancel is answered by its UNKNOWN_ORDER or NOT_OPEN reject
+#   GW_NC_REFUSED_AFTER_REOFFER   a re-offered unkeyed cancel is answered by the refusal of a paused or closed exchange
+#   GW_NC_FULL_REFUSES_CANCEL     a keyed cancel at a full exchange is answered by its reject
 #   GW_NC_NO_ASSET_CHECK          a deposit is sent with an assetId the core's asset list does not hold
 #   GW_NC_RANDOM_FUNDING_ID       register funding uses a fresh random requestId per attempt
 #   GW_NC_BODY_USER               a userId in a request body is accepted, and the bulk cancel uses it
 set(GW_REST_CONTROLS
     "GW_NC_KEYFINAL_INVERTED|unit/RestTest.cpp|rest_status_table|keyFinal wrong for [A-Z_]+"
     "GW_NC_NO_CANCEL_REOFFER_RULE|unit/RestRoutesTest.cpp|routes_cancel_reoffer_rule|successful cancel answered NOT_FOUND"
+    "GW_NC_REFUSED_AFTER_REOFFER|unit/RestRoutesTest.cpp|routes_cancel_refused_after_a_reoffer|applied cancel told as refused"
+    "GW_NC_FULL_REFUSES_CANCEL|unit/RestRoutesTest.cpp|routes_full_exchange|a cancel met a full exchange"
     "GW_NC_NO_ASSET_CHECK|unit/RestRoutesTest.cpp|routes_treasury_unknown_asset|request unanswered: decode drop"
     "GW_NC_RANDOM_FUNDING_ID|unit/RestRoutesTest.cpp|routes_register_funding|registration funded twice"
     "GW_NC_BODY_USER|unit/RestRoutesTest.cpp|routes_cancel_owner_binding|cancel of another user's order accepted")
@@ -262,19 +297,41 @@ set_tests_properties(stream PROPERTIES ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:gw_
 #   GW_NC_FILL_ZERO_TRADE       a FILL with tradeId 0 goes out as a fill frame
 #   GW_NC_ANON_USER_BOUND       an anonymous connection is held to the signed-in outbound bound, not its own
 #   GW_NC_CLOSE_WAITS_FOR_READ  a close the server starts releases the connection only through the read loop
+#   GW_NC_RESUME_ABOVE_ONLY     a resume from N sends only what is above N (the fill of event N is lost)
+#   GW_NC_SNAPSHOT_AS_OF_END    a snapshot with folded fills behind it names the end of the span as its position
+#   GW_NC_REPLAY_AT_ONCE        a replay is queued in one go, whatever the bound
+#   GW_NC_NO_TOTAL_BOUND        the outbound queues have no bound together
+#   GW_NC_REPLAY_OVER_A_HOLE    the window serves a resume it no longer covers, without a word
+#   GW_NC_SILENT_OVERRUN        events above the core's ring are lost without a resync
+#   GW_NC_HOLE_KEEPS_BALANCES   lost frames leave the kept balances in place
+#   GW_NC_CLOSE_ON_BUSY_RECHECK  a token recheck without an answer closes the connection
+#   GW_NC_NO_STALE_BOUND        a connection is served however old the last confirmation of its token is
+#   GW_NC_REVOKED_ASKS_AGAIN    a token the store no longer knows is asked for again instead of closed
+#   GW_NC_NAGLE                 an accepted socket keeps Nagle's algorithm (no TCP_NODELAY)
 set(GW_STREAM_CONTROLS
-    "GW_NC_STITCH_INCLUSIVE|stream_stitch_across_pages|duplicate event [0-9]+"
+    "GW_NC_STITCH_INCLUSIVE|stream_stitch_across_pages|fill [0-9]+ delivered twice"
     "GW_NC_SINGLE_PAGE_ASOF|stream_stitch_across_pages|client state differs from oracle"
     "GW_NC_NO_REPLAY|stream_gap_is_replayed|client state differs from oracle"
     "GW_NC_NO_HEARTBEAT|stream_resume_from_heartbeat|quiet user forced to resync"
     "GW_NC_BALANCE_REPLY_LAST|stream_balance_stitch|stale balance after snapshot"
+    "GW_NC_HOLE_KEEPS_BALANCES|stream_hole_reads_the_balances_again|an amount lost in a filled gap stays wrong"
     "GW_NC_NO_RESNAPSHOT_PACING|stream_resnapshot_is_paced|snapshot query rate above the bound"
     "GW_NC_UNBOUNDED_QUEUE|stream_slow_client_bound|queue exceeded bound"
     "GW_NC_COALESCE_FILLS|stream_fills_never_coalesce|fill [0-9]+ missing"
     "GW_NC_ROUTE_BY_FRAME_USER|ws_no_foreign_event|foreign event delivered"
     "GW_NC_FILL_ZERO_TRADE|stream_no_fill_frame_without_a_trade|fill frame with tradeId 0"
     "GW_NC_ANON_USER_BOUND|stream_anonymous_slow_client_bound|a slow anonymous client is closed 4001 at its bound"
-    "GW_NC_CLOSE_WAITS_FOR_READ|ws_server_close_frees_the_slot|a server close held its connection")
+    "GW_NC_RESUME_ABOVE_ONLY|stream_resume_repeats_the_fill|fill [0-9]+ missing"
+    "GW_NC_SNAPSHOT_AS_OF_END|stream_resume_after_a_folded_snapshot|fill [0-9]+ missing"
+    "GW_NC_REPLAY_AT_ONCE|stream_resume_longer_than_the_queue|a long replay closes the connection it serves"
+    "GW_NC_NO_TOTAL_BOUND|stream_queue_total_bound|all queues together exceeded their bound"
+    "GW_NC_REPLAY_OVER_A_HOLE|stream_resume_overtaken_by_the_window|a replay the window has overtaken ends in a resync"
+    "GW_NC_SILENT_OVERRUN|stream_burst_larger_than_the_ring|a resync names the hole"
+    "GW_NC_CLOSE_WAITS_FOR_READ|ws_server_close_frees_the_slot|a server close held its connection"
+    "GW_NC_CLOSE_ON_BUSY_RECHECK|ws_demo_recheck_without_an_answer_keeps_the_connection|a busy token check closed a healthy connection"
+    "GW_NC_NO_STALE_BOUND|ws_demo_stale_bound_closes_the_connection|a token unconfirmed past the stale bound is still served"
+    "GW_NC_REVOKED_ASKS_AGAIN|ws_established_demo_closes_after_revocation|the established demo connection survived token revocation"
+    "GW_NC_NAGLE|ws_accepted_socket_no_delay|an accepted stream socket waits for the client's ACK")
 foreach(control IN LISTS GW_STREAM_CONTROLS)
     string(REPLACE "|" ";" parts "${control}")
     list(GET parts 0 define)
@@ -549,6 +606,7 @@ set(GW_PROJECTOR_PG_CONTROLS
     "PROJ_NC_BEAT_ALWAYS|ProjectionStore.cpp|beat_rule|beat without a fresh head"
     "PROJ_NC_BEAT_NO_EPOCH|ProjectionStore.cpp|beat_rule|beat across genesis ids"
     "PROJ_NC_REBUILD_KEEPS_BEAT|ProjectionStore.cpp|rebuild_reads|rebuilding history served as complete"
+    "PROJ_NC_BATCH_WINDOW|HistoryWork.cpp|write_on_arrival|a record waited for a batch window"
     "PROJ_NC_DROP_ONE|HistoryWork.cpp|projection_dense|journalSeq missing in projection: 2 [(]applied_seq [0-9]+[)]"
     "PROJ_NC_NO_PRUNED_SKIP|HistoryWork.cpp|prune_then_project|conflict at journalSeq 1 [(]stored none stored[)]"
     "PROJ_NC_PRUNED_ANY_MISSING|HistoryWork.cpp|prune_then_project|a missing row of a kept order was not a conflict"
@@ -577,7 +635,7 @@ foreach(entry IN LISTS GW_PROJECTOR_PG_CONTROLS)
     list(APPEND GW_PROJECTOR_PG_CONTROL_TESTS "${target}|${case}|${text}")
 endforeach()
 if(GW_PG_TESTS)
-    foreach(case apply_story fk_order_first_records crash_points overlap_compare dense_apply one_mapping_from_postgres
+    foreach(case apply_story fk_order_first_records crash_points write_on_arrival overlap_compare dense_apply one_mapping_from_postgres
             read_contract_compat reference_equivalence beat_rule rebuild_reads reader_role_prepared projection_dense
             projection_byte_equal prune_story schema_record prune_then_project prune_concurrent_writer)
         add_test(NAME pg.projector.${case} COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/pg/pg_it.py"
@@ -604,16 +662,16 @@ set(GW_MD_TEST_SOURCES "${PROJECT_SOURCE_DIR}/marketdata/MarketDataSettings.cpp"
     "${PROJECT_SOURCE_DIR}/marketdata/TradeCore.cpp" "${PROJECT_SOURCE_DIR}/marketdata/CandleRoute.cpp"
     "${PROJECT_SOURCE_DIR}/marketdata/MarketHistory.cpp" "${PROJECT_SOURCE_DIR}/marketdata/MdWsServer.cpp"
     "${PROJECT_SOURCE_DIR}/marketdata/JournalSources.cpp")
-# gw_md_test(target [defines...]): a define of the readiness rules (MD_NC_READY_LIVENESS, MD_NC_SEEN_MARKETS) also
-# compiles common/src/Readiness.cpp into the target, ahead of gw_common's copy.
+# gw_md_test(target [defines...]): a define of the readiness rules (MD_NC_READY_LIVENESS, MD_NC_SEEN_MARKETS,
+# MD_NC_EMPTY_NEVER_STALE) also compiles common/src/Readiness.cpp into the target, ahead of gw_common's copy.
 function(gw_md_test target)
     set(extra "")
-    if("${ARGN}" MATCHES "MD_NC_READY_LIVENESS|MD_NC_SEEN_MARKETS")
+    if("${ARGN}" MATCHES "MD_NC_READY_LIVENESS|MD_NC_SEEN_MARKETS|MD_NC_EMPTY_NEVER_STALE")
         set(extra "${PROJECT_SOURCE_DIR}/common/src/Readiness.cpp")
     endif()
     add_executable(${target} unit/TestMain.cpp unit/MarketDataTest.cpp unit/MarketDataTradeTest.cpp
         unit/MarketDataLiveTest.cpp unit/MdWsServerTest.cpp ${GW_MD_TEST_SOURCES} ${extra})
-    target_include_directories(${target} PRIVATE unit "${GW_CT_GOLDEN_DIR}" "${PROJECT_SOURCE_DIR}/marketdata")
+    target_include_directories(${target} PRIVATE unit golden "${GW_CT_GOLDEN_DIR}" "${PROJECT_SOURCE_DIR}/marketdata")
     target_compile_definitions(${target} PRIVATE GW_NO_ORDER_ENTRY
         GW_MD_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/marketdata" ${ARGN})
     target_link_libraries(${target} PRIVATE gw_common cluster_tools::forwarder_codec cluster_tools::forwarder_domain
@@ -629,15 +687,16 @@ add_test(NAME marketdata.gw_md_tc_send_drops COMMAND gw_md_tc_send_drops md_ws_c
 # defines, never in a binary) and runs the case that guards it; the case must fail with the named text.
 #   MD_NC_NO_CHAIN_CHECK         every decoded delta is sent, whatever the ladder made of it
 #   MD_NC_DEFAULT_PUBLIC_BIND    MD_PUBLIC_BIND falls back to a default port
-#   MD_NC_NO_EXPECTED_SET_CHECK  every market of the library is served, MD_EXPECTED_MARKETS or not
+#   MD_NC_NO_SERVED_SET_CHECK    every id 1..64 is served, whether anything of it arrived or not
 #   MD_NC_MARKETID_STRING        marketId written as a JSON string
 #   MD_NC_NO_BOOK_VERSION        bookVersion left out of the book frames
 #   MD_NC_NUMBER_PRICE           prices and quantities written as JSON numbers
 #   MD_NC_RENAMED_UPDATE_TYPE    a change's updateType written under another name
+#   MD_NC_NAGLE                  an accepted socket keeps Nagle's algorithm (no TCP_NODELAY)
 # and of the trade path (the pure part; the PostgreSQL and process parts are registered below):
 #   MD_NC_WALLCLOCK_BUCKET       a candle bucket from the time the trade arrived, not from its journal timestamp
 #   MD_NC_QUOTE_64               the quote volume as a 64-bit product
-#   MD_NC_NO_MARKET_CHECK        a trade of a market outside MD_EXPECTED_MARKETS taken like any other
+#   MD_NC_NO_MARKET_CHECK        a trade of a market id outside 1..64 taken like any other
 #   MD_NC_NO_EPOCH_CHECK         a record of another meEpoch taken like any other
 #   MD_NC_NO_PREFIX_CHECK        a jump over the next record taken as if the records in between did not exist
 #   MD_NC_NO_LIVE_EMIT_CURSOR    a trade read again is handed to the live path again
@@ -646,36 +705,61 @@ add_test(NAME marketdata.gw_md_tc_send_drops COMMAND gw_md_tc_send_drops md_ws_c
 #   MD_NC_REST_FROM_MEMORY       GET /api/candles answers a failed history read with 200 and the candles in hand
 # and of the public surface, the clients and readiness:
 #   MD_NC_TAKER_IN_TRADE         the trade entry carries the taker's user id
-#   MD_NC_DECODE_TRADE_EGRESS    a 26 egress frame is taken into the book decode
+#   MD_NC_BOOK_FROM_SESSION      a book frame of the session egress is taken too
 #   MD_NC_NO_QUEUE_BOUND         a client queue without its MD_WS_QUEUE_BYTES bound
 #   MD_NC_READY_LIVENESS         /ready and /ready/book report process liveness
 #   MD_NC_SEEN_MARKETS           book_fresh judged on the markets seen so far
-#   MD_NC_HEARTBEAT_ONLY_LIVENESS  me_session judged on ClusterHeartbeats only (they stop under traffic)
+#   MD_NC_HEARTBEAT_ONLY_LIVENESS  me_session judged on ClusterHeartbeats only
+# and of the market data stream:
+#   MD_NC_NO_STREAM_RULES        the frames reach BookCore past the library's reader (no term, no epoch rule)
+#   MD_NC_NO_TERM_RESET          a new leader's frames go into the old leader's ladders
+#   MD_NC_REMEMBERED_EPOCH       the epoch of an earlier session stands in for the heartbeat of this one
+#   MD_NC_EMPTY_NEVER_STALE      an empty book stays fresh without a frame of its own
+#   MD_NC_EMPTY_IS_LOST          a silent stream is subscribed again although no book was ever sent
+#   MD_NC_SILENCE_ENDS_SESSION   a silent stream costs the ME session
+#   MD_NC_MUTE_IS_EMPTY          a stream that never brought a book is never subscribed again, an expected market or not
+#   MD_NC_UNREADABLE_ONLY_COUNTED  a frame nobody can read moves a counter and not readiness
+#   MD_NC_UNREADABLE_RESETS      the library empties every ladder 30 s after an unreadable frame
 #   MD_TC_SEND_DROPS+MD_NC_NO_CLIENTS_SERVED   a sender that drops its frames, with clients_served not judged
 # Defines joined by '+' go into one build.
 set(GW_MD_CONTROLS
     "MD_NC_TAKER_IN_TRADE|md_live_no_party_fields|user field on the public surface: takerUserId"
-    "MD_NC_DECODE_TRADE_EGRESS|md_egress_templates_dropped_unread|non-market template was decoded: 26"
+    "MD_NC_BOOK_FROM_SESSION|md_egress_templates_dropped_unread|a book frame of the session egress was used"
+    "MD_NC_NO_STREAM_RULES|md_stream_old_term_dropped|a deposed leader's frame reached a book"
+    "MD_NC_NO_STREAM_RULES|md_stream_two_leaders_never_mix|frames of two leaders in one ladder"
+    "MD_NC_NO_STREAM_RULES|md_stream_term_survives_a_new_session|a cut-off leader's book was served"
+    "MD_NC_NO_STREAM_RULES|md_stream_other_epoch_dropped|a frame of another epoch was used"
+    "MD_NC_NO_TERM_RESET|md_stream_higher_term_resets_every_ladder|books of two leaders met in one ladder"
+    "MD_NC_NO_TERM_RESET|md_stream_lower_versions_after_every_reset|a new leader, seen on the stream: a book outlived its sender"
+    "MD_NC_REMEMBERED_EPOCH|md_stream_waits_for_the_heartbeat|a book before the session's heartbeat"
+    "MD_NC_EMPTY_NEVER_STALE|md_readiness_empty_book_goes_stale|a silent empty book is taken for fresh"
+    "MD_NC_EMPTY_IS_LOST|md_stream_empty_exchange_is_no_fault|an empty exchange is taken for a silent stream"
+    "MD_NC_SILENCE_ENDS_SESSION|md_stream_silent_is_not_ready|a silent stream costs the session"
+    "MD_NC_MUTE_IS_EMPTY|md_stream_mute_from_the_start|a mute stream is subscribed again at, 0 times"
+    "MD_NC_UNREADABLE_ONLY_COUNTED|md_unreadable_frame_shows_in_readiness|ready after a short header"
+    "MD_NC_UNREADABLE_RESETS|md_unreadable_frame_keeps_the_books|one unreadable frame emptied the books after 3[0-9] s"
     "MD_NC_NO_QUEUE_BOUND|md_ws_slow_client|client queue grew past its setting"
     "MD_NC_READY_LIVENESS|md_readiness_egress_paused|ready without a fresh book"
     "MD_NC_SEEN_MARKETS|md_readiness_expected_set|ready with no market snapshot"
-    "MD_NC_HEARTBEAT_ONLY_LIVENESS|md_readiness_book_frames_are_liveness|me_session lost under traffic with no heartbeat"
+    "MD_NC_HEARTBEAT_ONLY_LIVENESS|md_readiness_session_and_stream_liveness|me_session lost with a frame of the session"
     "MD_TC_SEND_DROPS+MD_NC_NO_CLIENTS_SERVED|md_ws_clients_served|ready while no frame reaches a client"
     "MD_NC_EMPTY_SERIES|md_live_history_down_at_start|empty series sent without the history"
     "MD_NC_REST_FROM_MEMORY|md_candles_route_history_down|REST candles answered without the history"
     "MD_NC_WALLCLOCK_BUCKET|md_candles_function_of_trade_set|candle bucket depends on arrival time"
     "MD_NC_QUOTE_64|md_candles_function_of_trade_set|quote volume overflow"
-    "MD_NC_NO_MARKET_CHECK|md_trade_take_record|trade stored for a market with no book"
+    "MD_NC_NO_MARKET_CHECK|md_trade_take_record|trade stored for a market id outside 1..64"
     "MD_NC_NO_EPOCH_CHECK|md_trade_forward_rule|trades of two genesis epochs in one history"
     "MD_NC_NO_PREFIX_CHECK|md_trade_forward_rule|trades skipped over a purged prefix"
     "MD_NC_NO_LIVE_EMIT_CURSOR|md_trade_live_emit_cursor|trade [0-9]+ sent twice to one connection"
     "MD_NC_NO_CHAIN_CHECK|md_book_chain_break_marks_stale|book served across a version break"
     "MD_NC_DEFAULT_PUBLIC_BIND|md_settings_required_keys|service started without MD_PUBLIC_BIND"
-    "MD_NC_NO_EXPECTED_SET_CHECK|md_expected_set|book served for a market outside the expected set"
+    "MD_NC_NO_SERVED_SET_CHECK|md_market_joins_on_arrival|market served before anything of it arrived"
     "MD_NC_MARKETID_STRING|md_frame_shapes|marketId is not a JSON number"
     "MD_NC_NO_BOOK_VERSION|md_frame_shapes|book frame without bookVersion"
     "MD_NC_NUMBER_PRICE|md_frame_shapes|price is not a decimal string"
-    "MD_NC_RENAMED_UPDATE_TYPE|md_frame_shapes|simulator cannot decode BOOK_DELTA")
+    "MD_NC_RENAMED_UPDATE_TYPE|md_frame_shapes|simulator cannot decode BOOK_DELTA"
+    "MD_NC_FLUSH_WINDOW_FIRST|md_live_first_trade_at_once|the first trade waited for the flush window"
+    "MD_NC_NAGLE|md_ws_accepted_socket_no_delay|an accepted market data socket waits for the client's ACK")
 foreach(control IN LISTS GW_MD_CONTROLS)
     string(REPLACE "|" ";" parts "${control}")
     list(GET parts 0 define)
@@ -685,15 +769,21 @@ foreach(control IN LISTS GW_MD_CONTROLS)
     string(REPLACE "+" "_" target "${target}")
     string(REGEX REPLACE "^md_" "gw_md_" target "${target}")
     string(REPLACE "+" ";" define "${define}")
-    gw_md_test(${target} ${define})
-    add_test(NAME marketdata.${target} COMMAND ${target} ${case})
-    set_tests_properties(marketdata.${target} PROPERTIES PASS_REGULAR_EXPRESSION "${text}")
+    set(name "marketdata.${target}")
+    if(TARGET ${target}) # one rule, a further case that guards it
+        string(APPEND name ".${case}")
+    else()
+        gw_md_test(${target} ${define})
+    endif()
+    add_test(NAME ${name} COMMAND ${target} ${case})
+    set_tests_properties(${name} PROPERTIES PASS_REGULAR_EXPRESSION "${text}")
 endforeach()
 
 # oe-marketdata's market history against PostgreSQL (tests/pg/MarketHistoryPgTest.cpp through pg_it.py): the start
 # checks, the one-transaction commit with the writer killed, the batch splits, the writer
 # thread through two outages; and the controls (the source named is compiled into the test with the define):
 #   MD_NC_COMMIT_SPLIT     the cursor commits in a transaction of its own before the rows
+#   MD_NC_COMMIT_WINDOW    a short batch waits 50 ms for more before it is committed
 #   MD_NC_NO_WRITER_LOCK   the start takes no writer lock
 #   MD_NC_WALLCLOCK_BUCKET / MD_NC_QUOTE_64   as in the T0 controls, against the stored rows
 #   MD_NC_REST_FROM_MEMORY  GET /api/candles answers a failed read with 200
@@ -703,6 +793,7 @@ target_link_libraries(gw_md_pg_tests PRIVATE cluster_tools::runtime_embedded_dri
 target_compile_options(gw_md_pg_tests PRIVATE ${GW_WARNINGS})
 set(GW_MD_PG_CONTROLS
     "MD_NC_COMMIT_SPLIT|MarketHistory.cpp|md_history_exactly_once|missing trade [0-9]+"
+    "MD_NC_COMMIT_WINDOW|HistoryWriter.cpp|md_writer_commits_on_arrival|a trade waited for a commit window"
     "MD_NC_NO_WRITER_LOCK|MarketHistory.cpp|md_history_start|two market history writers"
     "MD_NC_WALLCLOCK_BUCKET|Candles.cpp|md_candles_batch_splits|candle bucket depends on arrival time"
     "MD_NC_QUOTE_64|Candles.cpp|md_candles_batch_splits|quote volume overflow"
@@ -724,7 +815,7 @@ foreach(entry IN LISTS GW_MD_PG_CONTROLS)
 endforeach()
 if(GW_PG_TESTS)
     foreach(case md_history_start md_history_exactly_once md_history_another_writer md_candles_batch_splits
-            md_writer_outage md_live_start_and_candles_route md_trades_prune)
+            md_writer_commits_on_arrival md_writer_outage md_live_start_and_candles_route md_trades_prune)
         add_test(NAME pg.marketdata.${case} COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/pg/pg_it.py"
             --binary "$<TARGET_FILE:gw_md_pg_tests>" --image "${GW_PG_TEST_IMAGE}" ${case})
         set_tests_properties(pg.marketdata.${case} PROPERTIES TIMEOUT 300 LABELS "pg;marketdata" RUN_SERIAL TRUE)
@@ -821,7 +912,7 @@ if(GW_TEST_BUILDS)
     # +201..205 and its node ports base+90..92. The defaults keep every block below this host's ephemeral range (Linux:
     # 32768 and up), where an outgoing connection or a socket of any process could hold a member's port; a block that
     # reaches it is named by a configure warning (both are settings: a host with other listeners moves them).
-    set(GW_IT_PORT_BASE "9800" CACHE STRING "first port of the T1 port blocks")
+    set(GW_IT_PORT_BASE "9200" CACHE STRING "first port of the T1 port blocks")
     set(GW_IT_PORT_SPAN "300" CACHE STRING "ports per T1 case (a three-member core needs 206)")
     foreach(_setting GW_IT_PORT_BASE GW_IT_PORT_SPAN)
         if(NOT "${${_setting}}" MATCHES "^[0-9]+$")
@@ -928,6 +1019,15 @@ if(GW_TEST_BUILDS)
                     --bin-dir "${PROJECT_BINARY_DIR}/bin" --core-jar "${GW_IT_CORE_JAR}" --probe-jar "${GW_IT_PROBE_JAR}"
                     --mode ${mode} --work "${CMAKE_CURRENT_BINARY_DIR}/it-work/engine.${mode}" --port-base ${_port})
             set_tests_properties(it.engine.${mode} PROPERTIES TIMEOUT 900 LABELS t1 RUN_SERIAL TRUE)
+        endforeach()
+        # orders through the real oe-gateway while the core commits nothing for longer than its session timeout
+        foreach(mode embedded external)
+            gw_it_port(_port it.core_stall.${mode})
+            add_test(NAME it.core_stall.${mode}
+                COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/it/core_stall_it.py"
+                    --bin-dir "${PROJECT_BINARY_DIR}/bin" --core-jar "${GW_IT_CORE_JAR}" --probe-jar "${GW_IT_PROBE_JAR}"
+                    --mode ${mode} --work "${CMAKE_CURRENT_BINARY_DIR}/it-work/core_stall.${mode}" --port-base ${_port})
+            set_tests_properties(it.core_stall.${mode} PROPERTIES TIMEOUT 600 LABELS t1 RUN_SERIAL TRUE)
         endforeach()
         # the auth routes through the real oe-gateway: the core cluster plus a throwaway PostgreSQL container
         if(GW_PG_TESTS)
@@ -1142,8 +1242,11 @@ if(GW_TEST_BUILDS)
     #   MD_NC_NO_PREFIX_CHECK    a jump over the next record taken
     #   MD_NC_NO_PARTIAL_FLAG    a history that starts above journalSeq 1 recorded as starting at 1
     #   MD_NC_NO_SCHEMA_CHECK    a frame the gate refused for its schema decoded as a trade
+    #   MD_NC_READ_TO_THE_END    every recording read to its end, also where a newer one replaced it
+    #   MD_NC_STAY_ON_A_WAITING_SOURCE  a source that gives no record for now not left for the next one
+    #   MD_NC_CONFLICT_IS_ANOTHER_WRITER  a trade id stored with other content reported as another writer (exit 75)
     #   MD_NC_NO_WRITER_LOCK     no writer lock at the start
-    #   MD_NC_NO_MARKET_CHECK    a trade of a market outside MD_EXPECTED_MARKETS stored
+    #   MD_NC_NO_MARKET_CHECK    a trade of a market id outside 1..64 stored
     #   MD_NC_EMPTY_SERIES       empty tape and candle series sent while the history was down at the start
     #   MD_NC_REST_FROM_MEMORY   GET /api/candles answers a failed history read with 200
     foreach(entry "oe-marketdata-tc-commit-pause|MD_TC_COMMIT_PAUSE|HistoryWriter.cpp"
@@ -1152,6 +1255,9 @@ if(GW_TEST_BUILDS)
             "oe-marketdata-nc-no-prefix-check|MD_NC_NO_PREFIX_CHECK|TradePath.cpp"
             "oe-marketdata-nc-no-partial-flag|MD_NC_NO_PARTIAL_FLAG|JournalFollow.cpp"
             "oe-marketdata-nc-no-schema-check|MD_NC_NO_SCHEMA_CHECK|JournalFollow.cpp"
+            "oe-marketdata-nc-read-to-the-end|MD_NC_READ_TO_THE_END|JournalFollow.cpp"
+            "oe-marketdata-nc-stay-on-a-waiting-source|MD_NC_STAY_ON_A_WAITING_SOURCE|JournalFollow.cpp"
+            "oe-marketdata-nc-conflict-is-another-writer|MD_NC_CONFLICT_IS_ANOTHER_WRITER|MarketHistory.cpp"
             "oe-marketdata-nc-no-writer-lock|MD_NC_NO_WRITER_LOCK|MarketHistory.cpp"
             "oe-marketdata-nc-no-market-check|MD_NC_NO_MARKET_CHECK|TradePath.cpp"
             "oe-marketdata-nc-empty-series|MD_NC_EMPTY_SERIES|BookCore.cpp"
@@ -1182,13 +1288,20 @@ if(GW_TEST_BUILDS)
                 "live|oe-marketdata-nc-rest-from-memory|REST candles answered without the history"
                 "exactly_once|oe-marketdata-tc-commit-pause|" "epoch|oe-marketdata|" "purged|oe-marketdata|"
                 "schema|oe-marketdata|" "second_instance|oe-marketdata|" "unknown_market|oe-marketdata|"
+                "added_market|oe-marketdata|" "journal_update|oe-marketdata|" "market_added_v2|oe-marketdata|"
+                "replaced_tail|oe-marketdata|" "newer_while_reading|oe-marketdata|" "source_waits|oe-marketdata|"
+                "stored_tail_lost|oe-marketdata|"
+                "stored_tail_lost|oe-marketdata-nc-conflict-is-another-writer|the service stopped instead of naming"
+                "replaced_tail|oe-marketdata-nc-read-to-the-end|trades that never happened are stored"
+                "newer_while_reading|oe-marketdata-nc-read-to-the-end|trades that never happened are stored"
+                "source_waits|oe-marketdata-nc-stay-on-a-waiting-source|the other source was not read"
                 "exactly_once|oe-marketdata-tc-commit-pause-nc-commit-split|missing trade [0-9]+"
                 "epoch|oe-marketdata-nc-no-epoch-check|trades of two genesis epochs in one history"
                 "purged|oe-marketdata-nc-no-prefix-check|trades skipped over a purged prefix"
                 "purged|oe-marketdata-nc-no-partial-flag|partial history reported as whole"
                 "schema|oe-marketdata-nc-no-schema-check|journal decoded under the wrong schema"
                 "second_instance|oe-marketdata-nc-no-writer-lock|two market history writers"
-                "unknown_market|oe-marketdata-nc-no-market-check|trade stored for a market with no book")
+                "unknown_market|oe-marketdata-nc-no-market-check|trade stored for a market id outside 1..64")
             string(REPLACE "|" ";" parts "${entry}")
             list(GET parts 0 case)
             list(GET parts 1 binary)

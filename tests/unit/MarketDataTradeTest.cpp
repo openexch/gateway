@@ -20,12 +20,12 @@ void put64(std::vector<std::uint8_t> &b, std::size_t at, std::int64_t v)
     std::memcpy(b.data() + at, &v, 8);
 }
 
-// One journal record 1 (schema 4, version 2, block 109): the parties carry marker values.
+// One journal record 1 (schema 4, block 109, the same layout in versions 2 and 3): the parties carry marker values.
 std::vector<std::uint8_t> tradeBytes(std::int64_t seq, std::int64_t epoch, std::int64_t tradeId, std::int32_t market,
-    std::int64_t price, std::int64_t qty, std::uint8_t takerIsBuy, std::int64_t ts)
+    std::int64_t price, std::int64_t qty, std::uint8_t takerIsBuy, std::int64_t ts, std::uint16_t version = 3)
 {
     std::vector<std::uint8_t> b(117, 0);
-    const std::uint16_t header[4] = { 109, 1, 4, 2 };
+    const std::uint16_t header[4] = { 109, 1, 4, version };
     std::memcpy(b.data(), header, 8);
     const std::size_t o = 8;
     put64(b, o + 0, seq);
@@ -140,10 +140,9 @@ TEST(md_trade_forward_rule)
 
 TEST(md_trade_take_record)
 {
-    const std::vector<int> expected = { 1, 2, 3 };
     TradeRow t;
     auto b = tradeBytes(12, 7, 555, 2, 4'000'000'000'000LL, 25'000'000, 1, 1'790'000'000'123'456LL);
-    CHECK(Taken::TRADE == takeRecord(b.data(), b.size(), 1, expected, t));
+    CHECK(Taken::TRADE == takeRecord(b.data(), b.size(), 1, t));
     CHECK(2 == t.marketId && 555 == t.tradeId && 4'000'000'000'000LL == t.price && 25'000'000 == t.quantity);
     CHECK(t.takerIsBuy && 1'790'000'000'123'456LL == t.executedAtUs && 12 == t.journalSeq);
     // the parties are never read: no value of them is anywhere in the row
@@ -151,20 +150,42 @@ TEST(md_trade_take_record)
     {
         CHECK(marker != t.tradeId && marker != t.price && marker != t.quantity && marker != t.executedAtUs);
     }
+    // the same record in either journal version gives the same row; a version outside them does not decode
+    for (const std::uint16_t version : { 2, 3 })
+    {
+        TradeRow v;
+        const auto r = tradeBytes(12, 7, 555, 2, 4'000'000'000'000LL, 25'000'000, 1, 1'790'000'000'123'456LL, version);
+        CHECK(Taken::TRADE == takeRecord(r.data(), r.size(), 1, v));
+        CHECK(v.marketId == t.marketId && v.tradeId == t.tradeId && v.price == t.price && v.quantity == t.quantity &&
+            v.takerIsBuy == t.takerIsBuy && v.executedAtUs == t.executedAtUs && v.journalSeq == t.journalSeq);
+    }
+    for (const std::uint16_t version : { 1, 4 })
+    {
+        const auto r = tradeBytes(12, 7, 555, 2, 1, 1, 1, 1, version);
+        CHECK(Taken::BAD_RECORD == takeRecord(r.data(), r.size(), 1, t));
+    }
     auto seller = tradeBytes(13, 7, 556, 3, 1, 1, 0, 1);
-    CHECK(Taken::TRADE == takeRecord(seller.data(), seller.size(), 1, expected, t) && !t.takerIsBuy);
-    // records 2..5: only the sequence advances (the bytes are not even read)
-    CHECK(Taken::ADVANCE == takeRecord(nullptr, 0, 2, expected, t));
-    CHECK(Taken::ADVANCE == takeRecord(nullptr, 0, 5, expected, t));
-    // a market outside MD_EXPECTED_MARKETS
-    auto four = tradeBytes(14, 7, 557, 4, 1, 1, 1, 1);
-    const Taken unknown = takeRecord(four.data(), four.size(), 1, expected, t);
-    CHECK_MSG(Taken::UNKNOWN_MARKET == unknown, "trade stored for a market with no book");
-    CHECK(4 == t.marketId && 557 == t.tradeId);
+    CHECK(Taken::TRADE == takeRecord(seller.data(), seller.size(), 1, t) && !t.takerIsBuy);
+    // every other record, 6 MarketAdded included: only the sequence advances (the bytes are not even read)
+    for (std::uint16_t other = 2; other <= 6; ++other)
+    {
+        CHECK(Taken::ADVANCE == takeRecord(nullptr, 0, other, t));
+    }
+    // a market the ME added: taken under its own id
+    auto added = tradeBytes(14, 7, 557, 64, 1, 1, 1, 1);
+    CHECK(Taken::TRADE == takeRecord(added.data(), added.size(), 1, t) && 64 == t.marketId && 557 == t.tradeId);
+    // an id outside 1..64
+    for (const int id : { 65, 0, -1 })
+    {
+        auto outside = tradeBytes(14, 7, 558, id, 1, 1, 1, 1);
+        const Taken unknown = takeRecord(outside.data(), outside.size(), 1, t);
+        CHECK_MSG(Taken::UNKNOWN_MARKET == unknown, "trade stored for a market id outside 1..64");
+        CHECK(id == t.marketId && 558 == t.tradeId);
+    }
     // a takerIsBuy byte that is neither 0 nor 1, a record of the wrong length
     auto bad = tradeBytes(15, 7, 558, 1, 1, 1, 2, 1);
-    CHECK(Taken::BAD_RECORD == takeRecord(bad.data(), bad.size(), 1, expected, t));
-    CHECK(Taken::BAD_RECORD == takeRecord(b.data(), b.size() - 1, 1, expected, t));
+    CHECK(Taken::BAD_RECORD == takeRecord(bad.data(), bad.size(), 1, t));
+    CHECK(Taken::BAD_RECORD == takeRecord(b.data(), b.size() - 1, 1, t));
 }
 
 TEST(md_trade_halts)
@@ -187,6 +208,7 @@ TEST(md_trade_halts)
     CHECK(std::string("JOURNAL_PREFIX_PURGED") == nameOf(MdHalt::JOURNAL_PREFIX_PURGED));
     CHECK(std::string("SOURCE_SCHEMA") == nameOf(MdHalt::SOURCE_SCHEMA));
     CHECK(std::string("UNKNOWN_MARKET") == nameOf(MdHalt::UNKNOWN_MARKET));
+    CHECK(std::string("HISTORY_CONFLICT") == nameOf(MdHalt::HISTORY_CONFLICT));
 }
 
 TEST(md_trade_pending_list)
@@ -214,7 +236,7 @@ TEST(md_trade_pending_list)
     CHECK(l.push(entry(14, true)));
     CHECK(3 == l.pending());
     CHECK(!l.push(entry(15, true))); // full: refused, nothing dropped
-    CHECK(!l.push(entry(15, false))); // behind a trade a record 2..5 is a new entry: refused too
+    CHECK(!l.push(entry(15, false))); // behind a trade a record without a trade is a new entry: refused too
     CHECK(3 == l.pending());
     TradeLedger m(3);
     m.publishState(st);

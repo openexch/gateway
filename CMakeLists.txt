@@ -1,7 +1,7 @@
 # openexch/gateway - oe-gateway (REST) and oe-stream (WebSocket user streams), two stateless C++20 processes in front
 # of the core, oe-projector (the history projector: the core's order journal into the history relations the
-# gateway reads, the only binary here that writes a database), and oe-marketdata (the public market data: the ME's
-# books on a public WebSocket), sharing one static library, gw_common.
+# gateway reads), and oe-marketdata (the public market data: the ME's books on a public WebSocket, and the market
+# history it writes), sharing one static library, gw_common. oe-gateway writes the users, oe-stream no database.
 #
 # Build:
 #   scripts/build-cluster-tools.sh <cache-dir> <prefix>     (fetches, verifies and installs the pinned cluster-tools)

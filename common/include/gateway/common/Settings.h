@@ -246,8 +246,9 @@ struct StreamSettings
     std::int64_t headProbeMs = 5000;
     std::int64_t readyStaleMs = 15'000;
     std::int64_t heartbeatMs = 5000;
-    std::int64_t wsQueueMessages = 256;
-    std::int64_t wsQueueBytes = 1'048'576;
+    std::int64_t wsQueueMessages = 2048;
+    std::int64_t wsQueueBytes = 2'097'152;
+    std::int64_t wsQueueTotalBytes = 67'108'864; // every connection's queue together, not below wsQueueBytes
     Rate tokenLookupRate;                 // per source: lookups of demo tokens the cache does not hold
     std::int64_t tokenLookupBurst = 20;
     std::vector<std::string> trustedProxies;

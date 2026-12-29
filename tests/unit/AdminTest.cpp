@@ -118,7 +118,7 @@ TEST(each_gateway_condition_fails_alone)
         { "storage_space", [](Status &s, std::int64_t) { s.storageStarved = true; } },
         { "session_connected", [](Status &s, std::int64_t) { s.connected = false; } },
         { "session_registered", [](Status &s, std::int64_t) { s.registered = false; } },
-        { "core_version", [](Status &s, std::int64_t) { s.coreUnknownVersion = 15; } },
+        { "core_version", [](Status &s, std::int64_t) { s.coreUnknownVersion = 16; } },
         { "config_loaded", [](Status &s, std::int64_t) { s.configLoaded = false; } },
         { "gate_open", [](Status &s, std::int64_t) { s.gateOpen = false; } },
         { "keepalive_fresh", [](Status &s, std::int64_t n) { s.lastKeepaliveOfferNs = n - 3001 * MS; } },
@@ -407,6 +407,27 @@ TEST(edge_names_the_environment)
     CHECK_MSG(has(edge(m).body, "\"environment\":\"demo\""), edge(m).body);
 }
 
+// The version of the core's config each core session serves from: null until a report with a recorded config was read.
+TEST(health_names_the_config_version_served)
+{
+    const std::vector<SettingRecord> settings;
+    for (const Role role : { Role::GATEWAY, Role::STREAM })
+    {
+        AdminView v = view(role, &settings);
+        CHECK_MSG(has(get(v, "/health").body, "\"config\":{\"loaded\":false,\"version\":null,\"asOfLogPosition\":null"),
+            get(v, "/health").body);
+        v.status = allGood(v.nowNs);
+        for (const std::uint32_t version : { 4u, 5u })
+        {
+            v.status.configVersion = version;
+            v.status.configLogPosition = 1000 * version;
+            const std::string want = "\"config\":{\"loaded\":true,\"version\":" + std::to_string(version) +
+                ",\"asOfLogPosition\":" + std::to_string(1000 * version);
+            CHECK_MSG(has(get(v, "/health").body, want), get(v, "/health").body);
+        }
+    }
+}
+
 TEST(edge_conditions_by_role)
 {
     const std::vector<SettingRecord> settings;
@@ -438,9 +459,9 @@ TEST(ready_names_the_unknown_version)
         v.status.leaseHeld = true;
         v.status.lastBeatNs = v.status.lastHeadProbeNs = v.nowNs;
         CHECK_MSG(200 == get(v, "/ready").status, get(v, "/ready").body);
-        v.status.coreUnknownVersion = 15;
+        v.status.coreUnknownVersion = 16;
         const std::string why = "\"failing\":[\"core_version\"],\"reasons\":{\"core_version\":\"the core sends money schema "
-            "version 15, this build reads version 14 only\"}}";
+            "version 16, this build reads version 15 only\"}}";
         const auto r = get(v, "/ready");
         CHECK_MSG(503 == r.status && has(r.body, why), r.body);
         CHECK_MSG(has(get(v, "/health").body, "\"reasons\":{\"core_version\":"), get(v, "/health").body);
@@ -458,10 +479,10 @@ TEST(ready_names_the_unknown_version)
     m.status.mdSessionUp = true;
     m.status.mdLastMeFrameNs = m.nowNs - 100 * MS;
     CHECK(200 == get(m, "/ready/session").status && 200 == edge(m).status);
-    m.status.mdUnknownVersion = 15;
+    m.status.mdUnknownVersion = 16;
     const auto r = get(m, "/ready/session");
     CHECK_MSG(503 == r.status && has(r.body, "\"failing\":[\"match_version\"],\"reasons\":{\"match_version\":\"the matching "
-        "engine sends order schema version 15"), r.body);
+        "engine sends order schema version 16"), r.body);
     CHECK_MSG(503 == edge(m).status && has(edge(m).body, "\"failing\":[\"match_version\"]}"), edge(m).body);
 }
 

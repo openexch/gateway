@@ -1,8 +1,17 @@
 # Open Exchange gateway
 
-`oe-gateway` (REST) and `oe-stream` (WebSocket user streams): two stateless C++20 processes in front of the
-Open Exchange core. Each has its own cluster session and no shared state; run N copies of each. They share
-one static library, `gw_common`.
+Four C++20 processes in front of the Open Exchange core and its matching engine. They share one static library,
+`gw_common`.
+
+| process | what it does | PostgreSQL |
+|---|---|---|
+| `oe-gateway` | REST | writes the users and their tokens (`demo` auth), reads the history |
+| `oe-stream` | WebSocket user streams | none |
+| `oe-projector` | brings the core's order journal into the history that `oe-gateway` reads | writes the order history |
+| `oe-marketdata` | public market data: the matching engine's books on a WebSocket | writes the market history |
+
+`oe-gateway` and `oe-stream` are stateless: each has its own cluster session and no shared state, so run N copies of
+each.
 
 This version has the process shell (settings, both media driver modes, the supervisor, the admin
 endpoints), the wire codec, both core sessions, auth, the REST routes, the user streams and the engine status
@@ -90,9 +99,16 @@ binaries (`<P>` is `GATEWAY` or `STREAM`):
   client; it is refused for `oe-gateway` and `oe-stream` (their public listener is loopback only, so their peer is
   always a proxy) and for `oe-marketdata` when `MD_PUBLIC_BIND` is a loopback address.
 
-Set `MD_EXPECTED_MARKETS` to the comma-separated IDs served by the ME, for example `1,2,3,4,5,6`.
-Each ID must be unique and in 1..64. Every listed book must be fresh for book readiness. Other IDs
-are refused on subscription, and an unexpected trade halts the tape before advancing its cursor.
+Set `MD_EXPECTED_MARKETS` to the comma-separated IDs the ME serves at the start, for example `1,2,3,4,5,6`.
+Each ID must be unique and in 1..64. The list is a minimum: every listed book must be fresh for book readiness, and
+another market in 1..64 is served, without a restart, from the first book frame or trade the ME sends of it (after a
+restart also from its stored trades and candles). Such a market counts for book readiness from its first snapshot on.
+A subscription may name any ID in 1..64: until something of that market arrives, the client gets an empty book with
+`"stale":true`, as for a listed market without a snapshot, and the first frame follows on the same subscription.
+`/api/candles` answers such an ID with an empty list. Neither puts it on `/health` or into readiness. An ID outside 1..64
+is refused on both; its book frames are dropped, and a trade of one halts the tape before advancing its cursor. `/health` lists every served market under
+`books` with its freshness (`state`, `lastFrameAgeMs`), whether it is in the list (`expected`) and whether readiness is
+judged on it (`required`).
 
 `oe-marketdata` holds a GATEWAY-class ME session with `ME_AUTH_CREDENTIAL` (`keyId:GATEWAY:secretHex`) and presents
 the same credential at connect to every archive of `MD_ME_JOURNAL_ARCHIVES`: the ME settlement journal archive admits
@@ -138,9 +154,9 @@ names the version seen under `reasons`.
 public name), nothing else.
 oe-gateway: every `/ready` condition except `gate_open` (the gate is global, so it never tells one backend from
 another; while it is closed the routes answer for themselves and cancels, balances and withdrawals still flow, withdrawals not
-while the core checks itself after a leader change or is behind).
-oe-stream: its `/ready`. oe-marketdata: `driver_connected`, `me_session` and `match_version` (never `book_fresh`: books are empty
-until the first order). `GET` only (405), no query string (400). On `oe-gateway` it is counted in
+while the core checks itself after a restart or a leader change, waits for an operator to open it, or is behind).
+oe-stream: its `/ready`. oe-marketdata: `driver_connected`, `me_session` and `match_version` (never `book_fresh`: a stale book
+is marked in its own frames). `GET` only (405), no query string (400). On `oe-gateway` it is counted in
 `requests_total{route="ready_edge"}` and has its own per-source budget (`GATEWAY_EDGE_READY_SOURCE_RATE` 10/s, burst
 `GATEWAY_EDGE_READY_SOURCE_BURST` 20; a 429 with `Retry-After` past it).
 
@@ -158,12 +174,15 @@ exits 70, so the service manager restarts it.
 
 ## Wire
 
-Both binaries speak exactly the money schema `dependencies.lock` pins (id 2, version 14), through the
+Both binaries speak exactly the money schema `dependencies.lock` pins (id 2, version 15), through the
 cluster-tools codecs. Every egress frame is checked before any field is read. A wrong schema, any other
-version, an unknown template, wrong lengths, trailing bytes and unnamed enum values are refused. Refusals
+version, an unknown template, wrong lengths, trailing bytes and unnamed enum values are refused. The one exception is a
+reason: a gate reason or a reject reason this build does not know keeps its frame. The gate then reads as closed and a
+refusal is answered as one (reason `OTHER`), so a newer core never leaves the gateway showing an open gate or a client
+without an answer. The history projector still refuses an order record with such a reason. Refusals
 are counted in `gateway_decode_refused_total` and logged rate-limited (the first, then every 1000th, with
-the count). Frames the core sends on a subscribed channel that the gateway does not read (`OrderFault`, a
-CONTROL broadcast, and `SettlementApplied`, `SettleFault` and `SettlementAppliedBatch`, which the core can
+the count). Frames the core sends on a subscribed channel that the gateway does not read (`OrderFault` and
+`ExchangeHoldState`, CONTROL broadcasts, and `SettleFault`, which the core can
 broadcast to a new session before its registration sets the channel mask) are counted in `gateway_wire_ignored_total{template}` and never logged. A frame reaches
 its handler only after it decoded completely.
 
@@ -231,7 +250,8 @@ with 400 VALIDATION, naming it.
 Money is a decimal string (at most 8 fraction digits) and ids are decimal strings. Errors are
 `{error, code, reason, detail, keyFinal}`. `keyFinal: true` appears only on a reject of a request that carried
 an `Idempotency-Key`, and means a retry with the same key gets the same answer. A 504 OUTCOME_UNKNOWN means retry
-with the same key inside `idempotencyWindowMs` (shown in `/status`).
+with the same key inside `idempotencyWindowMs` (`moneyIdempotencyWindowMs` for a deposit or a withdrawal; both shown in
+`/status`).
 
 Bulk cancel takes one principal token per order id plus one, never more than one full bucket
 (`GATEWAY_PRINCIPAL_BURST`); near the bucket size it can get 429 shortly after other requests: wait for
@@ -299,7 +319,7 @@ Legacy demo with automatic registration deposits requires `GATEWAY_TREASURY_CRED
 `GATEWAY_FAUCET_MAX_AMOUNT` (`assetId:amount,...`; an amount above 92233720368.54775807 stops the process at boot), rate limited by `GATEWAY_FAUCET_RATE` with burst `GATEWAY_FAUCET_BURST` (default: one period's count). A deposit or withdraw
 retried after a 504 also takes a faucet token. A TREASURY key can credit any user; the caps in the gateway only
 guard against bugs. Registration funding re-sends a deposit whose outcome is unknown only when the core's
-`idempotencyWindowMs` is longer than twice `GATEWAY_REQUEST_TIMEOUT_MS`; otherwise `funded` is false and
+`moneyIdempotencyWindowMs` is longer than twice `GATEWAY_REQUEST_TIMEOUT_MS`; otherwise `funded` is false and
 nothing is re-sent, because a re-send after the window could credit twice.
 
 ## User stream
@@ -338,7 +358,9 @@ Server frames: `subscribed`, `snapshot`, `order`, `fill`, `balance`, `admission`
 `pong`, `resync` `{reason}`, `error`, `engine`, `election`.
 
 Resume. Keep the last `eventSeq` of any frame, heartbeats included, and resume from it. A resume the stream
-cannot serve gets `resync` `RESUME_TOO_OLD` and a snapshot. After a resync, fills between your last frame and
+cannot serve gets `resync` `RESUME_TOO_OLD` and a snapshot. A resume from N first repeats the user's `fill` of event N,
+because a connection can end between the `order` and the `fill` of one event: a client drops a repeated fill by
+`tradeId` and `orderId` together. After a resync, fills between your last frame and
 the snapshot may be missing; read them from `GET /fills`.
 
 Snapshots. A user's open orders come from the core in pages and are stitched by log position: the first page
@@ -351,7 +373,9 @@ Slow clients. Each connection's bound (`STREAM_WS_QUEUE_MESSAGES`, `STREAM_WS_QU
 waiting in `oe-stream` and the frames the writer holds unwritten. The byte test leaves out the largest frame
 sent since the connection was last empty, so a snapshot larger than the byte bound still goes out; what
 queues behind it must fit. At the bound the connection is closed 4001. Queued order frames for one order
-coalesce to the latest; fill frames never do. If the client has stopped reading, the close frame cannot pass
+coalesce to the latest; fill frames never do. All connections together hold at most `STREAM_WS_QUEUE_TOTAL_BYTES`
+(64 MiB); above it the one that holds the most is closed 4001. The queues grow on demand, so size the process for this
+total and not for the number of connections. If the client has stopped reading, the close frame cannot pass
 the blocked write and the connection ends as a socket close after `STREAM_WS_IDLE_MS`. The duty thread and
 other clients are not affected.
 
@@ -409,12 +433,12 @@ is pinned by content (`money_schema_blob`, `money_schema_sha256`), never by a co
 money schema repin, `scripts/repin-cluster-tools.sh` moves `core_jar_ref` to the first core main commit with the new
 blob and empties `core_jar_sha256`, and prints how to pin it: build the jar at that commit, or push and take the
 sha256 the t1-build job prints before it fails on the empty pin. `GW_IT_STREAM_CONNECTIONS` sets the storm
-size (default 2000). Each T1 case takes its own block of GW_IT_PORT_SPAN (300) ports from GW_IT_PORT_BASE (9800), all below the usual Linux ephemeral range (configure warns about a block that reaches this host's range); a control test build of oe-projector for a fixture slot is configured with -DOE_PROJECTOR_CONTROL=<PROJ_NC_...> and installs oe-projector alone, and
+size (default 2000). Each T1 case takes its own block of GW_IT_PORT_SPAN (300) ports from GW_IT_PORT_BASE (9200), all below the usual Linux ephemeral range (configure warns about a block that reaches this host's range); a control test build of oe-projector for a fixture slot is configured with -DOE_PROJECTOR_CONTROL=<PROJ_NC_...> and installs oe-projector alone, and
 `it.stream` fails at start if a core node's endpoint does not answer.
 
 ## History projector (`oe-projector`)
 
-`oe-projector` is the history projector, the only binary in this repo that writes a database. It follows the core's order journal from the member archives over the network and writes the relations in `sql/history_projection.sql`, which also holds what the retention delete needs (its indexes, the function, the pruner role). At boot it applies that file to an empty database, in one transaction under a transaction-scoped advisory lock, and records it in `oe_projection_schema` as version 1 with the sha256 of the file. A database that records exactly that is used as it is. Any other record (another sha256, another version, a second row), or the relations without the record, is refused (exit 78): there is no upgrade in place; a database of another schema is recreated and rebuilt from the journal. The schema runs under `HISTORY_PROJECTOR_PG_SCHEMA_TIMEOUT_MS` (600000). `/health` shows `schema.state` (`applied`, `present`). The read relations are views with the exact names and types of `sql/history_read_contract_v1.sql`, so the history reads above keep working.
+`oe-projector` is the history projector, the only process that writes the order history. It follows the core's order journal from the member archives over the network and writes the relations in `sql/history_projection.sql`, which also holds what the retention delete needs (its indexes, the function, the pruner role). At boot it applies that file to an empty database, in one transaction under a transaction-scoped advisory lock, and records it in `oe_projection_schema` as version 1 with the sha256 of the file. A database that records exactly that is used as it is. Any other record (another sha256, another version, a second row), or the relations without the record, is refused (exit 78): there is no upgrade in place; a database of another schema is recreated and rebuilt from the journal. The schema runs under `HISTORY_PROJECTOR_PG_SCHEMA_TIMEOUT_MS` (600000). `/health` shows `schema.state` (`applied`, `present`). The read relations are views with the exact names and types of `sql/history_read_contract_v1.sql`, so the history reads above keep working.
 
 **Retention.** The retention delete never moves the cursor, and the projector writes only the record after it, so a removed order is never written again. A record at or below the cursor that a source delivers again (a read from the start of a journal) is compared with the stored bytes; one of a removed order has none, and counts as a pruned skip (`prunedSkips`, `projector_pruned_skips_total`) instead of a conflict. Any other missing row is still a conflict.
 
@@ -423,6 +447,8 @@ size (default 2000). Each T1 case takes its own block of GW_IT_PORT_SPAN (300) p
 The writer treats its lease as held until the lease less one renewal interval (2/3 of `HISTORY_PROJECTOR_LEASE_MS`), counted from when its last confirming statement was sent, so it stops acting as the writer before the database can give the lease to another copy, even when a COMMIT is slow. `HISTORY_PROJECTOR_PG_STATEMENT_TIMEOUT_MS` must be below a third of the lease (default 3000 with the 10000 lease). An idle-in-transaction timeout above the lease is accepted with a WARN: the fence still stops a stopped writer, but a takeover can then wait that long. Through a transaction-mode pooler the session `SET` of `idle_in_transaction_session_timeout` is not kept: set it on the projector's role (`ALTER ROLE ... SET idle_in_transaction_session_timeout = ...`) or on the server. The fence does not depend on it. The default lease (10 s) equals the default driver timeout (10 s), so a writer paused past its lease usually exits 70 on resume rather than stepping down; both outcomes are safe.
 
 **Following the journal.** `oe-projector` follows the core's order journal over the network: archive control and replay from `HISTORY_PROJECTOR_JOURNAL_ARCHIVES`, the cluster session (`_CLUSTER_MEMBERS`, `_CORE_INGRESS_CHANNEL`, `_CORE_RESPONSE_CHANNEL`) for the genesisId and the head, and each member's node endpoint (`_JOURNAL_NODE_ENDPOINTS`, one per archive or `-`) for its role and reader replay budget. It reads a follower's archive; the leader's archive is read only when every other source is unreachable, marked, or at its replay budget, never because a follower is backing off. It holds one replay at a time, recorded in `oe_projection_replay` before it is read. A clean stop closes the subscription and removes its row. After a crash the next writer clears the old inventory in its fenced startup transaction. Aeron reclaims the replay when the receiver disappears. An external driver may keep the subscription alive until its client timeout expires, so allow spare replay capacity for failover. The reader never sends a stop request for a recorded session. For the budget, set `CORE_ARCHIVE_REPLAY_PROBE_STREAM` on the members to the projector's `_REPLAY_STREAM`.
+
+A member that lost the end of its log writes those events again, and its older recording still holds what never happened. So every recording of the order journal says with which event it starts (the `alias` of its channel, `coj.v1.s<first event>.g<genesis>`), and the projector reads an older recording only below the start of the newer one. A member whose newest recording is stopped, or one of whose recordings does not say where it starts, gives nothing until that is known: `/health` shows `waiting <why>` for that source, another one is read, and it is asked again after the back-off. An event stored before the core lost it is found when the newer recording is read over it: the two differ, PAYLOAD_CONFLICT. The gauge `conflicted_sources` (`follow.conflictedSources` in `/health`) counts the sources that differ, also while no halt is set because another source is still to be read.
 
 A source that lacks records (a hole, or recordings starting above 1 after a wipe) is marked and another source fills the range; the projection never starts at the first record a source happens to hold. A source re-reading history the projection already holds counts as delivering; BEHIND measures the lag from the highest sequence of the read that the writer verified or applied. Records at or below the cursor are compared byte for byte; a difference marks that source, and PAYLOAD_CONFLICT halts only when no source agrees. The writer applies only the record after its cursor; anything else fails the batch and the projection reloads from the database. Records of another genesis, or of epoch 0, are never applied. A gap no source can fill is GAP; another genesis is EPOCH_MISMATCH; a record it cannot name is SCHEMA. None of these is a latch, and each is shown in `/health` and in the state row.
 

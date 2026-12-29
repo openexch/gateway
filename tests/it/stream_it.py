@@ -689,9 +689,7 @@ def run(args, cluster, procs):
     rc, _ = session_it.probe(args, "risk", version=1, market=1, min_qty=1, max_qty=10**6 * FP, collar_bps=5000,
                              per_sec=100000, max_open=100000, slippage_bps=100)
     check(rc == 0, "risk row for market 1")
-    # the per-user request cap above this run's keyed creates of one user (the big user's, the slow client's)
-    rc, _ = session_it.probe(args, "core-limits", version=1, ttl_ms=900000, cap=100000, ring=65536)
-    check(rc == 0, "CoreLimitsSet: the per-user request cap at 100000")
+    check(session_it.core_limits(args), "CoreLimitsSet: room for this run's orders and requests")
     ingress = f"0=localhost:{args.port_base + 2},1=localhost:{args.port_base + 102},2=localhost:{args.port_base + 202}"
     matching = session_it.Matching(args, args.driver_dir if args.mode == "external" else args.driver_parent, ingress,
                                    args.work)
@@ -952,8 +950,7 @@ def run(args, cluster, procs):
     check(wait_until(lambda: sum(1 for c in storm if c.snapshots >= 1) == n, max(120, n / QUERY_RATE + 60)),
           f"storm: {n} connections subscribed ({sum(1 for c in storm if c.snapshots >= 1)} snapshots, "
           f"{time.time() - t0:.1f} s)")
-    rc, _ = session_it.probe(args, "core-limits", version=2, ttl_ms=900000, cap=100000, ring=16)
-    check(rc == 0, "CoreLimitsSet: the event ring at 16")
+    check(session_it.core_limits(args, version=2, ring=16), "CoreLimitsSet: the event ring at 16")
     pre_snap = st.m("snapshot_queries_total")
     pre_closed = core_ceiling_closed(args, cluster)
     flow.start(rate=40, seed=81)

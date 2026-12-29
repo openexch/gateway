@@ -80,6 +80,7 @@ st::StreamCoreSettings coreSettings(const StreamSettings &s)
     c.heartbeatMs = s.heartbeatMs;
     c.wsQueueMessages = s.wsQueueMessages;
     c.wsQueueBytes = s.wsQueueBytes;
+    c.wsQueueTotalBytes = s.wsQueueTotalBytes;
     c.userMaxConnections = s.userMaxConnections;
     c.anonQueueMessages = s.anonQueueMessages;
     c.anonQueueBytes = s.anonQueueBytes;
@@ -265,6 +266,8 @@ public:
         ws.anonMaxConnections = s.anonMaxConnections;
         ws.authTimeoutMs = s.wsAuthTimeoutMs;
         ws.demoRevalidateMs = c.tokenCacheTtlMs;
+        ws.tokenStaleMs = c.tokenStaleMs;
+        ws.demoChecksInFlight = std::max<std::int64_t>(1, s.pgQueue / 8);
         ws.pingMs = s.wsPingMs;
         ws.idleMs = s.wsIdleMs;
         ws.maxMessageBytes = s.wsMaxMessageBytes;
@@ -360,6 +363,8 @@ public:
             std::to_string(w.userRefusedCapacity.load() + m_stats.userRefusedCapacity.load()));
         line("counter", "ws_auth_failed_total", "Connections whose credential was refused or missing.",
             std::to_string(w.authFailed.load()));
+        line("counter", "ws_auth_rechecks_unanswered_total", "Rechecks of signed-in tokens the users store "
+            "did not answer (asked again).", std::to_string(w.authRechecksUnanswered.load()));
         line("gauge", "ws_anon_connections", "Anonymous (signed-out, engine status only) WebSocket connections held.",
             std::to_string(w.anonConnections.load()));
         out += "# HELP " + p + "ws_anon_refused_total Anonymous refusals: first frames closed 1013 above "
@@ -387,6 +392,10 @@ public:
             std::to_string(m_stats.queueHighWater.load()));
         line("counter", "ws_closed_at_bound_total", "Connections closed 4001 at their outbound queue bound.",
             std::to_string(m_stats.closedAtBound.load()));
+        line("counter", "ws_closed_at_total_bound_total", "Connections closed 4001 because all outbound queues together "
+            "reached STREAM_WS_QUEUE_TOTAL_BYTES.", std::to_string(m_stats.closedAtTotal.load()));
+        line("gauge", "ws_queued_bytes", "What all outbound queues hold now, as STREAM_WS_QUEUE_TOTAL_BYTES counts it.",
+            std::to_string(m_stats.queuedTotalBytes.load()));
         line("gauge", "users_cached", "Users with an order or balance cache.", std::to_string(m_stats.usersCached.load()));
         line("counter", "snapshot_queries_total", "RequestOrderSnapshot pages submitted.",
             std::to_string(m_stats.snapshotQueries.load()));
@@ -399,7 +408,7 @@ public:
             std::to_string(m_stats.windowResumes.load()));
         line("counter", "backfills_total", "Backfill rounds completed into the event window.",
             std::to_string(m_stats.backfills.load()));
-        line("counter", "stale_balance_lines_total", "Balance lines discarded because a balance read was in flight.",
+        line("counter", "stale_balance_lines_total", "Balance lines not kept because a balance read was in flight.",
             std::to_string(m_stats.staleBalanceLines.load()));
         line("counter", "foreign_snapshot_rows_total",
             "Snapshot rows of another user dropped from a user's snapshot (a misattributed reply; expected 0).",

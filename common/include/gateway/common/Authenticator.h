@@ -30,7 +30,8 @@
 // again on a store worker (never on the calling I/O thread); when the store cannot answer (UNAVAILABLE, or its queue
 // is full) an entry that was valid is still served until it is GATEWAY_TOKEN_STALE_MS old (30 s, at most 60 s: a logout
 // on another gateway cannot be seen meanwhile), then the answer is 503
-// AUTH_UNAVAILABLE (store down) or AUTH_BUSY (queue full), never 401. A token the store does not know is 401 and
+// AUTH_UNAVAILABLE (store down) or AUTH_BUSY (queue full), never 401. The age of a confirmation counts from when the
+// store was asked, not from when its answer arrived: a slow answer may be older than a logout elsewhere. A token the store does not know is 401 and
 // leaves the cache. Login and register put the new token in the cache; logout and a rotation remove the old one here.
 // A logout or rotation through another gateway is seen here when the cached entry expires (at most the TTL). A lookup
 // that read the store before a logout here finished is answered but not cached (a generation count, bumped by forget).
@@ -58,6 +59,7 @@ struct Principal
     PrincipalMode mode = PrincipalMode::DEMO;
     std::optional<std::string> username; // demo only
     std::string tokenHash;               // demo only: SHA-256 of the bearer token (32 bytes)
+    std::int64_t verifiedMs = 0;         // demo only: when the store was asked and confirmed the token (Authenticator::nowMs)
     std::optional<double> expiresAtSeconds; // JWT only: the verified exp NumericDate
 };
 
@@ -103,7 +105,7 @@ public:
     {
         std::int64_t userId = 0;
         std::string username;
-        std::int64_t verifiedMs = 0; // when the store last confirmed it
+        std::int64_t verifiedMs = 0; // when the store was asked and confirmed it
     };
     std::optional<Entry> get(const std::string &tokenHash);
     void put(const std::string &tokenHash, Entry entry, std::int64_t staleMs);
@@ -115,6 +117,8 @@ public:
     std::size_t size();
 
 private:
+    void store(const std::string &tokenHash, Entry entry, std::int64_t staleMs); // under m_mutex
+
     std::mutex m_mutex;
     std::unordered_map<std::string, Entry> m_entries;
     std::size_t m_puts = 0;
@@ -136,11 +140,13 @@ public:
     void resolve(const CredentialHeaders &headers, Done done);
 
     // Rechecks an established demo principal against the users store without accepting a stale cache entry. Calls
-    // `done` from a store worker, or at once with BUSY when the bounded store queue cannot take the check.
+    // `done` from a store worker, or at once with BUSY when the bounded store queue cannot take the check. BUSY and
+    // UNAVAILABLE say nothing about the token: the caller holds it to tokenStaleMs after the principal's verifiedMs.
     void revalidateDemo(Principal principal, Done done);
 
-    // Register and login: the new token is valid now. Logout and rotation: the old one is gone.
-    void remember(const std::string &tokenHash, std::int64_t userId, const std::string &username);
+    // Register and login: the store took the new token; `askedMs` is nowMs() from before it was asked to. Logout and
+    // rotation: the old one is gone.
+    void remember(const std::string &tokenHash, std::int64_t userId, const std::string &username, std::int64_t askedMs);
     void forget(const std::string &tokenHash);
 
     std::int64_t nowMs() const { return m_monotonicMs(); }

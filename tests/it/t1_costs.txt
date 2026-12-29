@@ -2,6 +2,8 @@
 # median. Measured on the CI runners (ubuntu-24.04); refresh from the JUnit reports each shard uploads.
 it.auth.embedded 19
 it.auth.external 13
+it.core_stall.embedded 59
+it.core_stall.external 58
 it.engine.embedded 46
 it.engine.external 49
 it.fills_gap.embedded 19

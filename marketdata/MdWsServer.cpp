@@ -767,6 +767,10 @@ void MdWsServer::Impl::accept()
             }
             else
             {
+#ifndef MD_NC_NAGLE
+                beast::error_code noDelayEc; // a small frame behind another must not wait for the client's delayed ACK
+                socket.set_option(tcp::no_delay(true), noDelayEc);
+#endif
                 std::make_shared<WsSession>(std::move(socket), *this)->run();
             }
         }
