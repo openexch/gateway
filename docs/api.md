@@ -1,12 +1,14 @@
 # Open Exchange gateway API (v2)
 
-This document describes the public API of the two gateway processes:
+This document describes the public API of the three processes that serve clients:
 
 - `oe-gateway` serves REST under `/api/v2` on the loopback-only `GATEWAY_HTTP_BIND` backend.
 - `oe-stream` serves the user stream over WebSocket at `/ws/v2` on the loopback-only `STREAM_WS_BIND` backend.
+- `oe-marketdata` serves public market data, with no credential, at `/ws` and `/api/candles` on `MD_PUBLIC_BIND`
+  (section 9). Sections 1 to 7 are about the other two.
 
-Public clients must use HTTPS and WSS through a TLS terminator on the same host. Both backend listeners are plaintext,
-startup refuses wildcard or non-loopback binds, and the proxy-to-backend hop therefore remains inside the host.
+Public clients must use HTTPS and WSS through a TLS terminator on the same host. The listeners are plaintext. For `oe-gateway` and
+`oe-stream` startup refuses wildcard or non-loopback binds, and the proxy-to-backend hop therefore remains inside the host.
 
 Every per-source quota and budget below belongs to the client, not to the terminator. Each process therefore names
 its proxies: `GATEWAY_TRUSTED_PROXIES` and `STREAM_TRUSTED_PROXIES` (IP addresses or CIDR blocks, usually `127.0.0.1`)
@@ -15,7 +17,7 @@ terminator must replace or append `X-Forwarded-For` (`GATEWAY_CLIENT_IP_HEADER`,
 client's address on every request and WebSocket upgrade. The source of a request is the right-most address of that
 header that is not itself a trusted proxy; a header from a peer outside the list is never read.
 
-Both processes also serve `/health`, `/ready` and `/metrics` on their admin bind (`GATEWAY_ADMIN_BIND`,
+`oe-gateway` and `oe-stream` also serve `/health`, `/ready` and `/metrics` on their admin bind (`GATEWAY_ADMIN_BIND`,
 `STREAM_ADMIN_BIND`), and `oe-stream` takes maintenance notices there (section 8). These are operator endpoints and are
 never served on the public bind.
 
@@ -77,7 +79,7 @@ Every error answer has this body:
 | `keyFinal` | `true` only on a core reject of a request that carried an `Idempotency-Key`, when the core stored that decision under the key: a retry with the same key gets the same answer until the idempotence window ends, so a new attempt needs a new key. `false` everywhere else: a retry with the same key is evaluated again. |
 
 Every 429 and every 503 from `oe-gateway` carries `Retry-After` in whole seconds (rounded up, at least 1), except the 503
-`CORE_BEHIND`, `MATCH_BEHIND` and `EXCHANGE_PAUSED`, `EXCHANGE_FULL` for open orders or users, and the 503 with reason `OTHER`: nobody can say when those end; and
+`CORE_BEHIND`, `MATCH_BEHIND` and `EXCHANGE_PAUSED`, `EXCHANGE_FULL` for open orders or users, the 503 with reason `OTHER`, and a deposit refused with `LIMITS_MISSING`: nobody can say when those end; and
 `EXCHANGE_CLOSED`, which does not end. A 401 carries `WWW-Authenticate: Bearer`. A 405 carries `Allow`.
 
 ### 1.2 Codes
@@ -156,7 +158,7 @@ Rules:
   `GATEWAY_TOKEN_LOOKUP_INFLIGHT` (default half of `GATEWAY_PG_QUEUE`, so 32) such lookups wait at once; above that is
   503 `AUTH_BUSY`.
 
-401 `detail` strings (the `error` is always "unauthorized"):
+401 `detail` strings (the `error` is "unauthorized"; a failed login says "invalid username or password", with no `detail`):
 
 | `detail` | Cause |
 |---|---|
@@ -302,6 +304,7 @@ Base path `/api/v2`. Any other path (the old `/api/v1` included) is 404 `NOT_FOU
 | GET | `/fills` | yes | | 1 |
 | GET | `/orders/{orderId}/trail` | yes | | 1 |
 | GET | `/balances` | yes | | 1 (0 from the read cache) |
+| GET | `/balances/movements` | yes | | 1 |
 | POST | `/balances/deposit` | yes | required | 1 + 1 faucet token |
 | POST | `/balances/withdraw` | yes | required | 1 + 1 faucet token |
 | POST | `/auth/register`, `/auth/login` | none | | auth budgets (2.1) |
@@ -673,8 +676,8 @@ not both`, `must be a non-empty array of order ids`, `must hold decimal strings`
 
 `GET /api/v2/orders/history`, `GET /api/v2/fills` , `GET /api/v2/orders/{orderId}/trail` and the not-open case of `GET /api/v2/orders/{orderId}` read the
 history projection, a PostgreSQL read model written by a separate projector. They are served when `GATEWAY_PG_URL` is
-set and the projection's relations exist; otherwise they answer 503 `HISTORY_UNAVAILABLE`. No order route touches
-PostgreSQL; of the balance routes only `GET /api/v2/balances/movements` does, on a database of its own (4.7).
+set and the projection's relations exist; otherwise they answer 503 `HISTORY_UNAVAILABLE`. Placing, amending and cancelling an order never
+read it; of the balance routes only `GET /api/v2/balances/movements` does, on a database of its own (4.7).
 
 | Route | Query parameters | Items, newest first |
 |---|---|---|
@@ -884,7 +887,7 @@ Every server frame has `type`. Ids and money follow section 1; `eventSeq` is a J
 | `heartbeat` | `{"type":"heartbeat","eventSeq":88230}` | every `STREAM_HEARTBEAT_MS` (5000) to connections with `orders` or `fills` active |
 | `pong` | `{"type":"pong","eventSeq":88230}` | answer to `ping`; `eventSeq` is `null` while no event channel is live or a resume is pending |
 | `resync` | `{"type":"resync","reason":"EVENT_GAP"}` | the stream cannot continue the sequence (5.5) |
-| `error` | `{"type":"error","code":"VALIDATION","error":"unknown channel (orders, fills, balances, engine)"}` | a refused client frame; codes `VALIDATION`, `OVERLOADED`, `FEATURE_DISABLED` |
+| `error` | `{"type":"error","code":"VALIDATION","error":"unknown channel (orders, fills, balances, engine)"}` | a refused client frame; codes `VALIDATION`, `OVERLOADED`, `FEATURE_DISABLED`, `RATE_LIMITED` |
 | `engine` | `{"type":"engine","core":{...},"matchingEngine":{...},"bridge":{...},"stream":{...}}` | on connect and on change, at most once per `STREAM_ENGINE_FRAME_MIN_MS` (1000); display telemetry, not user data. A signed-in connection gets it whatever its channels; an anonymous one while it holds `engine` |
 | `election` | `{"type":"election","cluster":"core","phase":"start",...}` | a leader election seen by the engine poller (`phase` `start` or `end`) |
 
@@ -1177,7 +1180,7 @@ funding deposit is one of the requests the core remembers (section 3).
 
 ## 8. Operator endpoints
 
-Served on the admin bind only, from the moment the process binds. Exact paths, `GET` only (`/maintenance` of `oe-stream`
+Served on the admin bind only (`/ready/edge` excepted), from the moment the process binds. Exact paths, `GET` only (`/maintenance` of `oe-stream`
 excepted), no query string (other
 methods 405, other paths, a sub-path or a trailing slash included, 404, a query string, even an empty `?`, 400; plain
 text).
@@ -1189,16 +1192,16 @@ JSON:
 
 ```json
 {"status":"UP","process":"oe-gateway","version":"...","build":"...","clusterTools":"...",
- "moneySchema":{"version":10,"sha256":"..."},
+ "moneySchema":{"version":15,"sha256":"..."},
  "driver":{"mode":"external","dir":"...","timeoutMs":10000,"reclaimed":false,"connected":true,"conductorHeartbeatAgeMs":12},
- "duty":{"heartbeatAgeMs":1,"watchdogMs":5000,"maxCycleUs":310,"iterations":123456},
+ "duty":{"heartbeatAgeMs":1,"watchdogMs":5000,"idleMode":"backoff","maxCycleUs":310,"iterations":123456},
  "session":{"connected":true,"registered":true,"epoch":1,"leader":0,"keepaliveAgeMs":420},
  "config":{"loaded":true,"version":4,"asOfLogPosition":81920,"gateOpen":true,"timeoutStreak":0},
  "storage":{"starved":false,"starvedSeconds":0},
  "treasuryLane":"off",
- "auth":{"modes":["api-key","jwt"],"hashQueue":0,"hashQueueCapacity":32,"userIdConflicts":0},
+ "auth":{"modes":["api-key","demo"],"hashQueue":0,"hashQueueCapacity":32,"userIdConflicts":0},
  "history":{"state":"...","ageMs":420,"stale":false,"cause":null,"eventSeq":88230,"probedAgoMs":800,"queue":0,"queueCapacity":64},
- "ready":true,"conditions":[...],"aeronErrors":0,"logDropped":0,
+ "ready":true,"conditions":{"driver_connected":true,"session_registered":true},"aeronErrors":0,"logDropped":0,
  "settings":{"GATEWAY_PRINCIPAL_RATE":{"value":"50/s","source":"default"}}}
 ```
 
@@ -1232,6 +1235,7 @@ tokens it has not cached and `/ready/edge`.
 - `oe-gateway` also serves `/ready/session` (`driver_connected`, `session_connected`, `session_registered`,
   `core_version`): route on it
   to keep cancels and balance reads reachable while the gate is closed.
+- `oe-marketdata` serves `/ready/session` and `/ready/book` too.
 - `oe-stream`: `driver_connected`, `session_registered`, `core_version`, `event_gap` (no unresolved gap), `head_probe_fresh`
   (`STREAM_READY_STALE_MS` 15000), `ws_listener`. A closed gate does not affect it.
 
@@ -1263,7 +1267,7 @@ Every call under `/maintenance`, taken or refused, is one line of the process lo
 ### /ready/edge (public listener)
 
 Served on the public listener (not the admin bind) of `oe-gateway`, `oe-stream` and `oe-marketdata`, for a load
-balancer's health check of one backend. Same answer shape as `/ready`, plus `"environment":"<id>"` when
+balancer's health check of one backend. The answer has `ready` and `failing` as in `/ready`, without `trustedProxies` and `reasons`, plus `"environment":"<id>"` when
 `<P>_ENVIRONMENT_ID` (`MD_ENVIRONMENT_ID`) is set: `{"ready":true,"environment":"demo","failing":[]}`. `GET` only
 (405), no query string (400). On `oe-gateway` it is counted as route `ready_edge` and has its own per-source budget
 (`GATEWAY_EDGE_READY_SOURCE_RATE`/`_BURST`, 10/s 20: a 429 `RATE_LIMITED` with `Retry-After` past it, counted in
@@ -1302,7 +1306,15 @@ Order latency (`oe-gateway`, routes `create`, `cancel` and `amend`; buckets 1, 1
 - `order_latency_anomalies_total` (counter): core replies whose timestamps were out of order; no stage is recorded for
   them. Expected to stay 0.
 
-## 9. Market data trades (`oe-marketdata`)
+## 9. Market data (`oe-marketdata`)
+
+Public, no credential. The WebSocket is exactly `/ws`; a plain HTTP request to it, a query string or another path is 404.
+
+A connection follows one market at a time: a new `subscribe` replaces the market, and `refresh` sends the state of the
+followed market again (`NOT_SUBSCRIBED` for another one). `subscribe` with a `marketId` outside 1 to 64 is answered with
+`UNKNOWN_MARKET`. After a `subscribe` the server sends `SUBSCRIPTION_CONFIRMED`, `TICKER_STATS`, `TICKERS`,
+`BOOK_SNAPSHOT`, `TRADES_BATCH` and `CANDLE_HISTORY`, then the changes. While the market history has not been readable
+since the start, it sends the `BOOK_SNAPSHOT` and an `ERROR` with code `HISTORY_UNAVAILABLE` instead.
 
 Client frames on `/ws` are JSON objects with exactly these keys: `{"action":"subscribe","marketId":N}`,
 `{"action":"refresh","marketId":N}` (`marketId` a JSON integer up to 9223372036854775807; a larger one is refused, never clamped) and `{"action":"ping"}`. Any other key, a missing
@@ -1327,15 +1339,35 @@ kept).
 | `side` | the taker's side, `BUY` or `SELL` |
 | `timestamp` | the trade's time in the matching engine's journal (epoch µs) |
 
+A `BOOK_SNAPSHOT` frame is `{"type","marketId","bids":[{"price","quantity","orderCount"}],"asks":[...],"bookVersion",
+"timestamp"}`, at most 20 levels a side, with `"stale":true` when the book is not current.
+
 A `BOOK_DELTA` frame is `{"type","marketId","changes":[{"price","quantity","orderCount","side","updateType"}],
 "bookVersion","fromVersion","timestamp"}`. It applies to the book whose `bookVersion` equals its `fromVersion`; `bookVersion`
-is the one version of a book, and the two sides have none of their own.
+is the one version of a book, and the two sides have none of their own. `side` is `BID` or `ASK`, `updateType` is `NEW_LEVEL`, `UPDATE_LEVEL` or
+`DELETE_LEVEL`.
 
 Every `timestamp` of the market data frames is epoch microseconds: a trade's and a ticker's (`TICKER_STATS`, each
 entry of `TICKERS`) are the matching engine's journal time of the newest trade; `BOOK_SNAPSHOT` and `BOOK_DELTA` carry
 the matching engine's sending time of the book frame; the envelope `timestamp` of `TRADES_BATCH` and `TICKERS`, and
 `PONG`'s, is the time `oe-marketdata` sent the frame. A candle's `time` (`CANDLE_HISTORY`, `CANDLE_UPDATE`,
-`GET /api/candles`) is its bucket start in epoch microseconds.
+`GET /api/candles`) is its bucket start in epoch microseconds. A `timestamp` of 0 on a ticker means the market has no
+trade yet.
+
+### GET /api/candles
+
+`GET /api/candles?marketId=1&interval=1m&limit=100` answers `{"marketId":1,"interval":"1m","candles":[...]}`, the newest
+candles in time order. Each candle is `{"time","open","high","low","close","volume","tradeCount"}`. All three parameters
+are required: `marketId` 1 to 64, `interval` one of `1m`, `5m`, `15m`, `1h`, `4h`, `1d`, `limit` a positive integer,
+lowered to `MD_CANDLES_LIMIT_MAX` (500) when above it.
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `VALIDATION` | a parameter is missing, unknown, given twice or out of range |
+| 405 | `METHOD_NOT_ALLOWED` | a method other than `GET` and `OPTIONS` |
+| 429 | `RATE_LIMITED` | the source's request budget (`MD_RATE_CONNECT`) or its connection limit is reached |
+| 503 | `HISTORY_BUSY` | too many candle requests are waiting |
+| 503 | `HISTORY_UNAVAILABLE` | the market history cannot be read |
 
 ## 10. FIX 4.4 inbound messages (codec)
 
