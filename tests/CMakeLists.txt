@@ -964,20 +964,21 @@ if(GW_TEST_BUILDS)
     target_compile_options(gw_stream_it_bridge PRIVATE ${GW_WARNINGS})
     set(GW_IT_CORE_JAR "" CACHE FILEPATH "core-cluster.jar built at the money schema commit of dependencies.lock (T1)")
     set(GW_IT_PROBE_JAR "" CACHE FILEPATH "CoreProbe.jar compiled against GW_IT_CORE_JAR (T1)")
-    # GW_IT_REQUIRE_T1 (CI): every core T1 case must be registered, so a missing jar or GW_PG_TESTS=OFF stops the
+    set(GW_IT_AERON_ALL_JAR "" CACHE FILEPATH "aeron-all jar of the pinned Aeron version (the archive fixture of the T1 trade path)")
+    # GW_IT_REQUIRE_T1 (CI): every T1 case must be registered, so a missing jar or GW_PG_TESTS=OFF stops the
     # configure instead of leaving a T1 run with fewer cases, or none
-    option(GW_IT_REQUIRE_T1 "Fail the configure unless every core T1 case is registered" OFF)
+    option(GW_IT_REQUIRE_T1 "Fail the configure unless every T1 case is registered" OFF)
     if(GW_IT_REQUIRE_T1)
-        foreach(_jar GW_IT_CORE_JAR GW_IT_PROBE_JAR)
+        foreach(_jar GW_IT_CORE_JAR GW_IT_PROBE_JAR GW_IT_AERON_ALL_JAR)
             if(NOT ${_jar} OR NOT EXISTS "${${_jar}}")
                 message(FATAL_ERROR "GW_IT_REQUIRE_T1: ${_jar} is '${${_jar}}', not an existing file")
             endif()
         endforeach()
         if(NOT GW_PG_TESTS)
-            message(FATAL_ERROR "GW_IT_REQUIRE_T1: the auth, fills and follow T1 cases need GW_PG_TESTS=ON")
+            message(FATAL_ERROR "GW_IT_REQUIRE_T1: the auth, fills, follow and trade path T1 cases need GW_PG_TESTS=ON")
         endif()
     endif()
-    # gw_t1_programs: every program the core T1 cases start from the bin directory, so that a T1 job builds these alone
+    # gw_t1_programs: every program the T1 cases start from the bin directory, so that a T1 job builds these alone
     add_custom_target(gw_t1_programs)
     add_dependencies(gw_t1_programs gw_session_it gw_stream_it_bridge gw_test_media_driver oe-gateway oe-stream
         oe-projector oe-gateway-nc-no-asof-event-seq)
@@ -1277,12 +1278,16 @@ if(GW_TEST_BUILDS)
     # T1: the trade path through the real binary against an ME-journal-shaped archive (the cluster-tools
     # JournalArchiveFixture on the pinned aeron-all jar) and a throwaway PostgreSQL container
     # (tests/marketdata/md_trade_it.py); both driver modes, and the controls.
-    set(GW_IT_AERON_ALL_JAR "" CACHE FILEPATH "aeron-all jar of the pinned Aeron version (the archive fixture of the T1 trade path)")
     if(GW_IT_AERON_ALL_JAR AND GW_PG_TESTS)
+        # The fixture is copied into the build, beside the jars: CI runs the cases on hosts that get only the build.
+        set(_md_fixture "${PROJECT_BINARY_DIR}/t1-inputs/md-fixture")
+        file(REMOVE_RECURSE "${_md_fixture}")
+        file(COPY "${GW_CLUSTER_TOOLS_SOURCE_DIR}/archive/it/JournalArchiveFixture.java"
+            "${GW_CLUSTER_TOOLS_SOURCE_DIR}/archive/tests/fixtures/mejournal" DESTINATION "${_md_fixture}")
         set(GW_MD_TRADE_IT Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/marketdata/md_trade_it.py"
             --bin-dir "${PROJECT_BINARY_DIR}/bin" --image "${GW_PG_TEST_IMAGE}" --aeron-jar "${GW_IT_AERON_ALL_JAR}"
-            --fixture-src "${GW_CLUSTER_TOOLS_SOURCE_DIR}/archive/it/JournalArchiveFixture.java"
-            --fixture-dir "${GW_CLUSTER_TOOLS_SOURCE_DIR}/archive/tests/fixtures/mejournal")
+            --fixture-src "${_md_fixture}/JournalArchiveFixture.java"
+            --fixture-dir "${_md_fixture}/mejournal")
         # case|binary|failure text of a control (empty: the case must pass)
         foreach(entry "live|oe-marketdata|" "live|oe-marketdata-nc-empty-series|empty series sent without the history"
                 "live|oe-marketdata-nc-rest-from-memory|REST candles answered without the history"
@@ -1306,6 +1311,7 @@ if(GW_TEST_BUILDS)
             list(GET parts 0 case)
             list(GET parts 1 binary)
             list(GET parts 2 text)
+            add_dependencies(gw_t1_programs ${binary})
             set(modes embedded external)
             if(NOT text STREQUAL "")
                 set(modes embedded) # a control runs in one mode: the rule it switches off does not depend on the driver

@@ -8,12 +8,13 @@ side by side on one host: each shard runs its list in sequence on its own runner
       Lists the cases with the label t1 (ctest -N), refuses a build that registers none, and assigns them to n shards,
       longest first to the least loaded shard, by the seconds in the costs file (a case the file does not name counts
       as the median). Writes <out>/shard-<k>.txt (k = 1..n, one name per line) and refuses a plan with an empty shard
-      or one that does not hold every case exactly once.
+      or one that does not hold every case exactly once. Refuses a build that lacks a case the costs file names (a jar
+      or an option was missing when it was configured), and one with an it.* case that has no label t1.
   t1_shards.py check --plan <shard-k.txt> --junit <file>
       Refuses a run whose JUnit report does not name exactly the cases of the plan.
 
-The costs file holds "<case> <seconds>" lines ('#' starts a comment); it only balances the shards, so a stale value
-makes a shard longer, never skips a case.
+The costs file holds "<case> <seconds>" lines ('#' starts a comment). A stale value only makes a shard longer. A case
+that is removed or renamed must be removed or renamed there too.
 """
 import argparse
 import json
@@ -24,14 +25,21 @@ import sys
 import xml.etree.ElementTree as ET
 
 
-def registered(build):
-    out = subprocess.run(["ctest", "--test-dir", str(build), "-N", "-L", "t1", "--show-only=json-v1"],
+def listed(build, *select):
+    out = subprocess.run(["ctest", "--test-dir", str(build), "-N", *select, "--show-only=json-v1"],
                          check=True, capture_output=True, text=True).stdout
-    names = [t["name"] for t in json.loads(out).get("tests", [])]
+    return [t["name"] for t in json.loads(out).get("tests", [])]
+
+
+def registered(build):
+    names = listed(build, "-L", "t1")
     if not names:
         sys.exit(f"t1_shards: refused: {build} registers no test with the label t1 (the core and probe jars missing?)")
     if len(set(names)) != len(names):
         sys.exit("t1_shards: refused: a T1 case name is registered twice")
+    unlabelled = sorted(n for n in listed(build) if n.startswith("it.") and n not in set(names))
+    if unlabelled:
+        sys.exit(f"t1_shards: refused: no label t1, so no shard would run: {unlabelled}")
     return names
 
 
@@ -51,6 +59,10 @@ def read_costs(path):
 def plan(args):
     names = registered(args.build)
     costs = read_costs(args.costs)
+    gone = sorted(set(costs) - set(names))
+    if gone:
+        sys.exit(f"t1_shards: refused: {args.costs} names {len(gone)} cases this build does not register (a jar or an "
+                 f"option missing at the configure, or a case that was removed): {gone}")
     default = statistics.median(costs.values()) if costs else 1.0
     weight = {n: costs.get(n, default) for n in names}
     if args.shards < 1 or args.shards > len(names):
