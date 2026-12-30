@@ -25,6 +25,7 @@
 #include "gateway/common/RateLimit.h"
 #include "gateway/common/SessionParts.h"
 #include "gateway/common/Settings.h"
+#include "gateway/common/UserRecorder.h"
 #include "gateway/common/UserStore.h"
 #include "gateway/common/WorkPool.h"
 
@@ -80,6 +81,7 @@ struct ApiDeps
     UserStore *store = nullptr;     // null without demo mode
     WorkPool *storePool = nullptr;  // null without demo mode
     WorkPool *hashPool = nullptr;   // null without demo mode
+    UserRecord *record = nullptr;   // null without GATEWAY_USER_RECORD_DIR: registrations write their row alone
     HistoryStore *history = nullptr; // null without GATEWAY_PG_URL: every history read is 503 HISTORY_UNAVAILABLE
     WorkPool *historyPool = nullptr; // gw-pg-hist: GATEWAY_PG_HISTORY_POOL workers over its own GATEWAY_PG_QUEUE
     // The core money database (GATEWAY_MONEY_PG_URL): balance movements only. Null when unset: that route is 503
@@ -258,6 +260,10 @@ private:
     void registerUser(const Ex &ex);
     void registerReserved(const Ex &ex, const std::string &username, const std::string &passwordHash, std::int64_t userId,
         int worker);
+    void registerRecorded(const Ex &ex, const std::string &username, const std::string &passwordHash,
+        std::int64_t userId);
+    void registered(const Ex &ex, const std::string &username, std::int64_t userId, const std::string &token,
+        const std::string &tokenHash, std::int64_t askedMs);
     void registerInsert(const Ex &ex, const std::string &username, const std::string &passwordHash, std::int64_t userId,
         int worker);
     void login(const Ex &ex);

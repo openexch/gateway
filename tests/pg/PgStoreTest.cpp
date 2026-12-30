@@ -141,7 +141,7 @@ TEST(pg_migration_applies_once_under_concurrency)
     tb.join();
     CHECK_MSG(StoreStatus::OK == sa && StoreStatus::OK == sb, a.state() + " / " + b.state());
     CHECK(idA != idB && idA >= 100000 && idB >= 100000);
-    CHECK(sql(url, "SELECT count(*) FROM gateway_schema_migrations") == "1");
+    CHECK(sql(url, "SELECT count(*) FROM gateway_schema_migrations") == std::to_string(embeddedMigrations().size()));
     CHECK(sql(url, "SELECT sha256 FROM gateway_schema_migrations WHERE version = 1") == embeddedMigrations().at(0).sha256);
     CHECK(sql(url, "SELECT name FROM gateway_schema_migrations WHERE version = 1") == "users");
     CHECK(a.state() == "ready");

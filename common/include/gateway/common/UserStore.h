@@ -28,6 +28,7 @@ struct StoredUser
     std::string username;
     std::string passwordHash;
     std::optional<std::string> tokenHash; // 32 raw bytes, absent after logout
+    bool pending = false; // a registration nobody was told of (UserRecorder.h); findByUsername only
 };
 
 class UserStore

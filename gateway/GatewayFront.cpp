@@ -27,6 +27,18 @@ GatewayFront::GatewayFront(const GatewaySettings &g, AuthMaterial material, Duty
             static_cast<std::size_t>(g.pgQueue));
         m_hashPool = std::make_unique<WorkPool>("gw-hash", static_cast<int>(g.hashThreads),
             static_cast<std::size_t>(g.hashQueue));
+        if (g.userRecordDir)
+        {
+            UserRecorderSettings rs;
+            rs.pg = pg;
+            rs.dir = *g.userRecordDir;
+            std::string why;
+            rs.seal = RecordSeal::parse(*g.userRecordCertificate, why); // checked with the settings
+            m_record = std::make_unique<UserRecorder>(std::move(rs), [this] { return m_store->schemaReady(); }, [this] {
+                const auto config = m_bridge.config();
+                return config && config->reported ? config->head.genesisId : std::int64_t{ 0 };
+            });
+        }
     }
     if (c.pgUrl)
     {
@@ -76,6 +88,7 @@ GatewayFront::GatewayFront(const GatewaySettings &g, AuthMaterial material, Duty
     deps.store = m_store.get();
     deps.storePool = m_storePool.get();
     deps.hashPool = m_hashPool.get();
+    deps.record = m_record.get();
     deps.history = m_history.get();
     deps.historyPool = m_historyPool.get();
     deps.money = m_money.get();
@@ -135,6 +148,10 @@ void GatewayFront::start()
         m_store->startSchema(); // in the background: neither the start nor the core session waits for the database
         m_storePool->start();
     }
+    if (m_record)
+    {
+        m_record->start();
+    }
     if (m_historyPool)
     {
         m_historyPool->start();
@@ -155,6 +172,10 @@ bool GatewayFront::stop(std::int64_t boundMs)
     if (m_hashPool)
     {
         ok = m_hashPool->stop(boundMs) && ok;
+    }
+    if (m_record)
+    {
+        ok = m_record->stop(boundMs) && ok;
     }
     if (m_storePool)
     {

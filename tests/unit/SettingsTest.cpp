@@ -7,6 +7,7 @@
 #include <string>
 
 #include "Check.h"
+#include "RecordReader.h"
 #include "gateway/common/Api.h"
 #include "gateway/common/Describe.h"
 #include "gateway/common/History.h"
@@ -400,6 +401,23 @@ TEST(driver_mode_keys_are_strict_both_ways)
     CHECK(timeout.ok() && 5000 == timeout.settings.common.driverTimeoutMs);
     onlyProblem(gw(with(gatewayEnv(), { { "GATEWAY_DRIVER_TIMEOUT_MS", "2999" } })), "GATEWAY_DRIVER_TIMEOUT_MS",
         "3000..60000");
+}
+
+TEST(user_record_settings)
+{
+    const gwtest::ReaderKey key;
+    const std::map<std::string, std::string> on = with(gatewayEnv(), { { "GATEWAY_AUTH_MODES", "demo" },
+        { "GATEWAY_PG_URL", "postgresql://gw:pw@db:5432/gateway" }, { "GATEWAY_USER_RECORD_DIR", "/var/lib/x" },
+        { "GATEWAY_USER_RECORD_CERTIFICATE", key.base64 } });
+    const auto r = gw(on);
+    CHECK_MSG(r.ok() && "/var/lib/x" == r.settings.userRecordDir, joined(r.errors));
+    CHECK(!gw(gatewayEnv()).settings.userRecordDir);
+    onlyProblem(gw(with(on, {}, { "GATEWAY_USER_RECORD_DIR" })), "GATEWAY_USER_RECORD_DIR", "both or neither");
+    onlyProblem(gw(with(on, {}, { "GATEWAY_USER_RECORD_CERTIFICATE" })), "GATEWAY_USER_RECORD_DIR", "both or neither");
+    onlyProblem(gw(with(on, { { "GATEWAY_USER_RECORD_DIR", "x" } })), "GATEWAY_USER_RECORD_DIR", "absolute");
+    onlyProblem(gw(with(on, { { "GATEWAY_AUTH_MODES", "api-key" } })), "GATEWAY_USER_RECORD_DIR", "needs demo");
+    onlyProblem(gw(with(on, { { "GATEWAY_USER_RECORD_CERTIFICATE", "AAAA" } })), "GATEWAY_USER_RECORD_CERTIFICATE",
+        "certificate");
 }
 
 TEST(auth_modes_and_the_keys_each_needs)

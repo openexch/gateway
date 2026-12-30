@@ -11,6 +11,7 @@
 #include "cluster_tools/runtime/DriverTimeout.h"
 #include "gateway/common/PgConn.h"
 #include "gateway/common/Rest.h"
+#include "gateway/common/UserRecordFile.h"
 
 // oe-gateway only (defaults from the settings table; none is a limit in code):
 //   GATEWAY_TREASURY_CREDENTIAL unset (keyId:TREASURY:secretHex), GATEWAY_ALLOW_TREASURY_LANE 0: the lane is on only
@@ -31,6 +32,8 @@
 //   GATEWAY_PG_RETRY_MS 1000 (after a failed connect, calls fail at once for this long; also the WARN interval),
 //   GATEWAY_PG_SCHEMA_TIMEOUT_MS 600000 (one migration of the users schema, applied in the background after the start; at
 //   least GATEWAY_PG_STATEMENT_TIMEOUT_MS),
+//   GATEWAY_USER_RECORD_DIR and GATEWAY_USER_RECORD_CERTIFICATE (both or neither, with demo: the sealed second copy of
+//   the users table, UserRecorder.h; a registration is then confirmed only when its record is on the disk),
 //   GATEWAY_TOKEN_LOOKUP_RATE 60/min + GATEWAY_TOKEN_LOOKUP_BURST 20 (per source address: store lookups of bearer
 //   tokens the cache does not hold), GATEWAY_TOKEN_LOOKUP_INFLIGHT half of GATEWAY_PG_QUEUE (such lookups waiting at
 //   once; with demo it must stay below GATEWAY_PG_QUEUE, the correctness reason being that the rest of the queue is
@@ -1017,6 +1020,28 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
         r.problem("GATEWAY_PG_SCHEMA_TIMEOUT_MS (" + std::to_string(g.pgSchemaTimeoutMs) + ") must be at least "
             "GATEWAY_PG_STATEMENT_TIMEOUT_MS (" + std::to_string(g.pgStatementTimeoutMs) + "): the users schema would get "
             "less time than any other statement");
+    }
+    g.userRecordDir = r.optionalString("GATEWAY_USER_RECORD_DIR", "an absolute directory path");
+    g.userRecordCertificate = r.optionalString("GATEWAY_USER_RECORD_CERTIFICATE", "base64 of a DER certificate");
+    if (g.userRecordDir.has_value() != g.userRecordCertificate.has_value())
+    {
+        r.problem("GATEWAY_USER_RECORD_DIR and GATEWAY_USER_RECORD_CERTIFICATE go together: set both or neither");
+    }
+    if (g.userRecordDir && '/' != g.userRecordDir->front())
+    {
+        r.problem("GATEWAY_USER_RECORD_DIR must be an absolute path");
+    }
+    if (g.userRecordDir && 0 == (g.common.authModes & auth_mode::DEMO))
+    {
+        r.problem("GATEWAY_USER_RECORD_DIR needs demo in GATEWAY_AUTH_MODES: no other mode keeps users");
+    }
+    if (g.userRecordCertificate)
+    {
+        std::string why;
+        if (!RecordSeal::parse(*g.userRecordCertificate, why))
+        {
+            r.problem("GATEWAY_USER_RECORD_CERTIFICATE " + why);
+        }
     }
     g.tokenLookupRate = r.rate("GATEWAY_TOKEN_LOOKUP_RATE", "60/min");
     g.tokenLookupBurst = r.positive("GATEWAY_TOKEN_LOOKUP_BURST", g.tokenLookupBurst);

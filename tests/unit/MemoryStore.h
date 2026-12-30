@@ -74,7 +74,7 @@ public:
                 return StoreStatus::CONFLICT;
             }
         }
-        users[userId] = StoredUser{ userId, username, passwordHash, tokenHash };
+        users[userId] = StoredUser{ userId, username, passwordHash, tokenHash, false };
         return StoreStatus::OK;
     }
     StoreStatus findByUsername(int, const std::string &username, StoredUser &out) override

@@ -467,7 +467,7 @@ StoreStatus PgUserStore::findByUsername(int worker, const std::string &username,
     }
     Result r;
     std::string error;
-    if (Exec::OK != c->exec("SELECT user_id, username, password_hash, encode(token_hash, 'hex') FROM users "
+    if (Exec::OK != c->exec("SELECT user_id, username, password_hash, encode(token_hash, 'hex'), pending FROM users "
                             "WHERE username = $1",
                         { username }, m_settings.statementTimeoutMs, r, error, false))
     {
@@ -479,6 +479,7 @@ StoreStatus PgUserStore::findByUsername(int worker, const std::string &username,
         return StoreStatus::NOT_FOUND;
     }
     readUser(r.get(), out);
+    out.pending = 0 == std::strcmp("t", PQgetvalue(r.get(), 0, 4));
     return StoreStatus::OK;
 }
 

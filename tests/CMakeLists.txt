@@ -61,7 +61,7 @@ endif()
 add_executable(gw_unit_tests unit/TestMain.cpp unit/SettingsTest.cpp unit/AdminTest.cpp unit/WireGoldenTest.cpp
     unit/WireRefusalTest.cpp unit/WireClusterToolsGoldenTest.cpp unit/SessionTest.cpp unit/AuthTest.cpp
     unit/GatewayApiTest.cpp unit/RestTest.cpp unit/RestRoutesTest.cpp unit/HistoryTest.cpp unit/LatencyHistogramTest.cpp
-    unit/JsonTest.cpp unit/JournalLineTest.cpp unit/PgConnTest.cpp)
+    unit/JsonTest.cpp unit/JournalLineTest.cpp unit/PgConnTest.cpp unit/UserRecordFileTest.cpp)
 target_include_directories(gw_unit_tests PRIVATE unit golden "${GW_CT_GOLDEN_DIR}" "${GW_CT_FAKE_TRANSPORT_DIR}")
 target_compile_definitions(gw_unit_tests PRIVATE ${GW_WIRE_TEST_DEFINITIONS})
 target_link_libraries(gw_unit_tests PRIVATE oe_gateway_app gw_common)
@@ -176,11 +176,21 @@ endforeach()
 #   GW_NC_HASH_ON_IO         PBKDF2 runs on the request's I/O strand instead of the hash pool
 #   GW_NC_NO_IDENTITY_CHECK  register writes the row without asking the core
 #   GW_NC_NAGLE              the listener's accepted sockets keep Nagle's algorithm (no TCP_NODELAY)
+#   GW_NC_PENDING_LOGIN      login takes an account whose registration was never confirmed
+#   GW_NC_RECORD_NO_SYNC     a record is confirmed without its sync
+#   GW_NC_RECORD_TAIL        find() leaves the bytes behind the committed length
+#   GW_NC_RECORD_CHAIN       find() does not look at a record's hash and number
+#   GW_NC_RECORD_GENESIS     find() takes the file of another genesis
 set(GW_AUTH_CONTROLS
     "GW_NC_QUERY_TOKEN|unit/AuthTest.cpp|${PROJECT_SOURCE_DIR}/common/src/Authenticator.cpp|auth_token_never_read_from_url|token accepted from URL"
     "GW_NC_HASH_ON_IO|unit/GatewayApiTest.cpp|${PROJECT_SOURCE_DIR}/gateway/GatewayApi.cpp|api_unauthenticated_budget|order request delayed by login burst"
     "GW_NC_NO_IDENTITY_CHECK|unit/GatewayApiTest.cpp|${PROJECT_SOURCE_DIR}/gateway/GatewayApi.cpp|api_identity_check|new user inherited an existing account"
-    "GW_NC_NAGLE|unit/GatewayApiTest.cpp|${PROJECT_SOURCE_DIR}/common/src/HttpServer.cpp|http_accepted_socket_no_delay|an accepted HTTP socket waits for the client's ACK")
+    "GW_NC_NAGLE|unit/GatewayApiTest.cpp|${PROJECT_SOURCE_DIR}/common/src/HttpServer.cpp|http_accepted_socket_no_delay|an accepted HTTP socket waits for the client's ACK"
+    "GW_NC_PENDING_LOGIN|unit/GatewayApiTest.cpp|${PROJECT_SOURCE_DIR}/gateway/GatewayApi.cpp|api_registration_with_a_record|login into an unconfirmed account"
+    "GW_NC_RECORD_NO_SYNC|unit/UserRecordFileTest.cpp|${PROJECT_SOURCE_DIR}/common/src/UserRecordFile.cpp|record_file_commit_is_all_or_nothing|a record that is not on the disk was confirmed"
+    "GW_NC_RECORD_TAIL|unit/UserRecordFileTest.cpp|${PROJECT_SOURCE_DIR}/common/src/UserRecordFile.cpp|record_file_cuts_what_was_not_committed|bytes behind the committed length stayed"
+    "GW_NC_RECORD_CHAIN|unit/UserRecordFileTest.cpp|${PROJECT_SOURCE_DIR}/common/src/UserRecordFile.cpp|record_file_damaged_is_kept_and_replaced|a damaged file went on"
+    "GW_NC_RECORD_GENESIS|unit/UserRecordFileTest.cpp|${PROJECT_SOURCE_DIR}/common/src/UserRecordFile.cpp|record_file_per_genesis_and_key|the file of another genesis was taken")
 foreach(control IN LISTS GW_AUTH_CONTROLS)
     string(REPLACE "|" ";" parts "${control}")
     list(GET parts 0 define)
@@ -473,6 +483,40 @@ add_executable(gw_pg_tests unit/TestMain.cpp pg/PgStoreTest.cpp)
 target_include_directories(gw_pg_tests PRIVATE unit pg)
 target_link_libraries(gw_pg_tests PRIVATE gw_common)
 target_compile_options(gw_pg_tests PRIVATE ${GW_WARNINGS})
+# Registrations with the user record (UserRecorder.h) against the same container.
+add_executable(gw_pg_record_tests unit/TestMain.cpp pg/UserRecordPgTest.cpp)
+target_include_directories(gw_pg_record_tests PRIVATE unit pg)
+target_link_libraries(gw_pg_record_tests PRIVATE gw_common)
+target_compile_options(gw_pg_record_tests PRIVATE ${GW_WARNINGS})
+# Its controls: the recorder built with one rule off (test-only defines, never in a binary); the case must fail with the text.
+#   GW_NC_RECORD_ANY_TABLE    a file with users the table lacks is written on
+#   GW_NC_RECORD_NO_ANNOUNCE  a write that was announced and not marked counts as users the table lacks
+foreach(entry IN ITEMS
+    "GW_NC_RECORD_ANY_TABLE|record_empty_table_beside_a_full_copy|registration open beside a copy"
+    "GW_NC_RECORD_ANY_TABLE|record_older_table_beside_a_full_copy|registration open beside a copy"
+    "GW_NC_RECORD_ANY_TABLE|record_new_key_beside_a_table_that_lacks_users|registration open beside a copy"
+    "GW_NC_RECORD_ANY_TABLE|record_damaged_file_beside_an_empty_table|registration open beside a copy"
+    "GW_NC_RECORD_NO_ANNOUNCE|record_killed_at_every_step|committed: the user record has users that the database lacks")
+    string(REPLACE "|" ";" parts "${entry}")
+    list(GET parts 0 define)
+    list(GET parts 1 case)
+    list(GET parts 2 text)
+    string(TOLOWER "${define}" target)
+    string(REPLACE "gw_nc_" "gw_pg_nc_" target "${target}")
+    if(NOT TARGET ${target})
+        add_executable(${target} unit/TestMain.cpp pg/UserRecordPgTest.cpp "${PROJECT_SOURCE_DIR}/common/src/UserRecorder.cpp")
+        target_include_directories(${target} PRIVATE unit pg)
+        target_compile_definitions(${target} PRIVATE ${define})
+        target_link_libraries(${target} PRIVATE gw_common)
+        target_compile_options(${target} PRIVATE ${GW_WARNINGS})
+    endif()
+    if(GW_PG_TESTS)
+        add_test(NAME pg.${target}.${case} COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/pg/pg_it.py"
+            --binary "$<TARGET_FILE:${target}>" --image "${GW_PG_TEST_IMAGE}" ${case})
+        set_tests_properties(pg.${target}.${case} PROPERTIES TIMEOUT 300 LABELS pg RUN_SERIAL TRUE
+            PASS_REGULAR_EXPRESSION "${text}")
+    endif()
+endforeach()
 # The history read layer against the same container, seeded from the read contract's reference DDL
 # (sql/history_read_contract_v1.sql): the keyset walk under concurrent inserts, the routes over the real users and
 # history stores, pool exhaustion while login answers, and the causes of 503 HISTORY_UNAVAILABLE.
@@ -536,6 +580,9 @@ if(GW_PG_TESTS)
     add_test(NAME pg.users COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/pg/pg_it.py"
         --binary "$<TARGET_FILE:gw_pg_tests>" --image "${GW_PG_TEST_IMAGE}")
     set_tests_properties(pg.users PROPERTIES TIMEOUT 300 LABELS pg RUN_SERIAL TRUE)
+    add_test(NAME pg.record COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/pg/pg_it.py"
+        --binary "$<TARGET_FILE:gw_pg_record_tests>" --image "${GW_PG_TEST_IMAGE}" --small-disk)
+    set_tests_properties(pg.record PROPERTIES TIMEOUT 300 LABELS pg RUN_SERIAL TRUE)
     add_test(NAME pg.history COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/pg/pg_it.py"
         --binary "$<TARGET_FILE:gw_pg_history_tests>" --image "${GW_PG_TEST_IMAGE}")
     set_tests_properties(pg.history PROPERTIES TIMEOUT 300 LABELS pg RUN_SERIAL TRUE)

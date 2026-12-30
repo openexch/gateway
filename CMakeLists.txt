@@ -180,6 +180,8 @@ add_library(gw_common STATIC
     common/src/SessionParts.cpp
     common/src/SettingsReader.cpp
     common/src/SnapshotStitch.cpp
+    common/src/UserRecordFile.cpp
+    common/src/UserRecorder.cpp
     common/src/Wire.cpp
     common/src/WorkPool.cpp)
 target_include_directories(gw_common PUBLIC common/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
