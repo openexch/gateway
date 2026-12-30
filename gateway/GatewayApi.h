@@ -228,8 +228,8 @@ private:
     // What became of one registration deposit. LATER: surely not booked and nothing on its way, and it may be sent again
     // (refused for now, or never sent). NO: refused for good. UNKNOWN: it may be booked, and is never sent again.
     enum class Funded : std::uint8_t { YES, LATER, NO, UNKNOWN };
-    // The configured registration deposits of listed assets; `complete` false when one of them is not listed.
-    std::vector<std::pair<std::int32_t, std::int64_t>> fundingPlan(bool &complete) const;
+    // The configured registration deposits of listed assets, and the assets of the others.
+    std::vector<std::pair<std::int32_t, std::int64_t>> fundingPlan(std::vector<std::int32_t> &unlisted) const;
     void fundOne(std::int64_t userId, std::int32_t assetId, std::int64_t amount, std::function<void(Funded)> done);
     void noteFunding(std::int64_t userId, std::int32_t assetId, FundingNote note);
     // LATER: noted in the user's row, and tried again after a pause while `tries` is below FUNDING_PAUSES_MS's length;

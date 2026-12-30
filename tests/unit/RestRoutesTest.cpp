@@ -19,6 +19,7 @@
 
 #include <boost/json.hpp>
 
+#include "CapturedStderr.h"
 #include "Check.h"
 #include "HttpClient.h"
 #include "MemoryStore.h"
@@ -1729,7 +1730,8 @@ TEST(routes_bulk_cancel_all_full_bucket)
 TEST(routes_register_funding_refused_for_now)
 {
     using M = money::RejectReason;
-    for (const M::Value why : { M::START_CHECK, M::EXCHANGE_HELD, M::LIMITS_MISSING })
+    for (const M::Value why : { M::START_CHECK, M::EXCHANGE_HELD, M::LIMITS_MISSING, M::TOO_MANY_PENDING_REQUESTS,
+             M::TOO_MANY_USERS })
     {
         Rig rig;
         rig.treasury = true;
@@ -1800,6 +1802,58 @@ TEST(routes_register_funding_made_up_at_login)
     CHECK_MSG(6 == rig.core.count(wire::tid::DEPOSIT) && 0 == noted(), std::to_string(rig.core.count(wire::tid::DEPOSIT)));
     std::lock_guard<std::mutex> l(rig.core.mutex);
     CHECK((rig.core.available[{ user, 1 }] == 2 * FP && rig.core.available[{ user, 2 }] == 10'000 * FP));
+}
+
+// The open deposits could not be taken from the store: whether the row says "sent" now is not known, so it is counted.
+TEST(routes_register_funding_take_fails)
+{
+    Rig rig;
+    rig.treasury = true;
+    rig.core.hook = [](const session::Command &c) -> std::optional<session::Outcome> {
+        return std::holds_alternative<session::Deposit>(c)
+            ? std::optional<session::Outcome>(depositRefused(money::RejectReason::EXCHANGE_HELD)) : std::nullopt;
+    };
+    rig.start();
+    rig.api->stopFunding(); // no tries in the background
+    const std::string alice = R"({"username":"alice","password":"secret-1"})";
+    const HttpResult r = rig.call("POST", "/api/v2/auth/register", alice);
+    CHECK_MSG(201 == r.status, what(r));
+    const std::string user = str(body(r), "userId");
+    CHECK(eventually([&] {
+        std::lock_guard<std::mutex> l(rig.store.mutex);
+        return 2 == rig.store.openFunding[std::stoll(user)].size();
+    }));
+    const auto unknown = [&](const char *n) {
+        return std::string::npos != rig.api->metrics("gateway_").find(std::string("\ngateway_register_funding_unknown ") + n + "\n");
+    };
+    CHECK(unknown("0"));
+    rig.store.takeFails = true;
+    const std::string log = gwtest::capturedStderr(false, [&] {
+        CHECK(200 == rig.call("POST", "/api/v2/auth/login", alice).status);
+        CHECK_MSG(eventually([&] { return unknown("1"); }), "deposits that could not be taken are not counted");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    });
+    CHECK_MSG(std::string::npos != log.find("register funding of user " + user), "no line names the user: " + log);
+    CHECK(2 == rig.core.count(wire::tid::DEPOSIT));
+}
+
+// An amount for an asset the core does not list is never sent; the log says so once for each registration.
+TEST(routes_register_funding_unlisted_asset)
+{
+    Rig rig;
+    rig.treasury = true;
+    rig.g.faucetMaxAmount.push_back(FaucetCap{ 9, "1" });
+    rig.start();
+    std::string user;
+    const std::string log = gwtest::capturedStderr(false, [&] {
+        const HttpResult r = rig.call("POST", "/api/v2/auth/register", R"({"username":"alice","password":"secret-1"})");
+        CHECK_MSG(201 == r.status && str(body(r), "funded") == "false", what(r));
+        user = str(body(r), "userId");
+    });
+    const std::string line = "register funding of user " + user + " asset 9";
+    const std::size_t at = log.find(line);
+    CHECK_MSG(std::string::npos != at && std::string::npos == log.find(line, at + 1), "one line for asset 9: " + log);
+    CHECK(2 == rig.core.count(wire::tid::DEPOSIT));
 }
 
 // CORE_BEHIND and an outcome that stays unknown are final: nothing is noted, and a login sends nothing.

@@ -30,6 +30,7 @@ public:
     std::int64_t nextId = 100000;
     std::vector<std::int64_t> returned; // ids of refused registrations, handed out first
     std::atomic<bool> down{ false };
+    std::atomic<bool> takeFails{ false }; // the open deposits cannot be taken
     std::atomic<int> calls{ 0 };
     std::atomic<int> tokenDelayMs{ 0 }; // a slow token lookup (a PG round trip under load)
     std::function<void()> afterTokenRead; // runs between the read of a token and its answer (set before use)
@@ -72,6 +73,11 @@ public:
     StoreStatus takeOpenFunding(int, std::int64_t userId, const std::vector<std::int32_t> &wanted,
         std::vector<std::int32_t> &taken) override
     {
+        if (takeFails)
+        {
+            taken.clear();
+            return StoreStatus::UNAVAILABLE;
+        }
         std::lock_guard<std::mutex> lock(mutex);
         taken.clear();
         for (const std::int32_t assetId : wanted)

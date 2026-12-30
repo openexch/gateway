@@ -1184,8 +1184,8 @@ Legacy mode `1` deposits each capped asset's cap at registration. All registrati
 id derived from the user and asset (never random). A deposit whose outcome is unknown is not
 sent again, and `funded` is `false`: no deposit rather than two.
 
-A registration deposit that the core refuses for now (`START_CHECK`, `EXCHANGE_PAUSED`, or the exchange is not set up
-yet) or that could not be sent is made up without the client doing anything. The register answer does not wait for it and
+A registration deposit that the core refuses for now (`START_CHECK`, `EXCHANGE_PAUSED`, `EXCHANGE_FULL`, or the exchange is
+not set up yet) or that could not be sent is made up without the client doing anything. The register answer does not wait for it and
 says `funded` `false`; the gateway sends the same deposit again after 1, 2, 4, 8 and 15 seconds, and after that at the
 user's next login. `CORE_BEHIND`, every other refusal and an unknown outcome are final: the deposit is not sent again. A
 refusal is taken as "not booked" only when the request went to the core once; after a leader change it can go twice, and

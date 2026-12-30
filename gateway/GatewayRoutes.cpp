@@ -1984,11 +1984,11 @@ void GatewayApi::moneyCommand(const Ex &ex, bool isDeposit)
 
 // Registration uses only the configured starting amounts on a managed
 // demo. The legacy sample uses its per-transfer limits as before.
-std::vector<std::pair<std::int32_t, std::int64_t>> GatewayApi::fundingPlan(bool &complete) const
+std::vector<std::pair<std::int32_t, std::int64_t>> GatewayApi::fundingPlan(std::vector<std::int32_t> &unlisted) const
 {
     const auto config = m_deps.config();
     std::vector<std::pair<std::int32_t, std::int64_t>> plan;
-    complete = true;
+    unlisted.clear();
     for (const auto &cap : m_faucetCaps)
     {
         if (cap.registration <= 0)
@@ -2006,7 +2006,7 @@ std::vector<std::pair<std::int32_t, std::int64_t>> GatewayApi::fundingPlan(bool 
         }
         else
         {
-            complete = false; // never sent: the core would drop it unanswered
+            unlisted.push_back(assetId); // never sent: the core would drop it unanswered
         }
     }
     return plan;
@@ -2014,8 +2014,14 @@ std::vector<std::pair<std::int32_t, std::int64_t>> GatewayApi::fundingPlan(bool 
 
 void GatewayApi::fundRegistration(std::int64_t userId, std::function<void(bool)> done)
 {
-    bool complete = true;
-    const auto plan = fundingPlan(complete);
+    std::vector<std::int32_t> unlisted;
+    const auto plan = fundingPlan(unlisted);
+    const bool complete = unlisted.empty();
+    for (const std::int32_t assetId : unlisted)
+    {
+        frontLog(FrontLevel::WARN, "register funding of user %lld asset %d: the core does not list this asset, or under "
+            "another code: not sent", static_cast<long long>(userId), assetId);
+    }
     if (plan.empty() || (m_s.fundedDemo && !complete))
     {
         done(false);
@@ -2069,7 +2075,8 @@ bool refusedForNow(const session::Outcome &o)
 {
     using R = wire::money::RejectReason;
     const auto *r = session::OutcomeKind::REPLY == o.kind ? std::get_if<wire::DepositReject>(&o.reply) : nullptr;
-    return nullptr != r && (R::START_CHECK == r->reason || R::EXCHANGE_HELD == r->reason || R::LIMITS_MISSING == r->reason);
+    return nullptr != r && (R::START_CHECK == r->reason || R::EXCHANGE_HELD == r->reason || R::LIMITS_MISSING == r->reason
+        || R::TOO_MANY_PENDING_REQUESTS == r->reason || R::TOO_MANY_USERS == r->reason);
 }
 
 }
@@ -2115,8 +2122,8 @@ void GatewayApi::makeUpFunding(std::int64_t userId, std::size_t tries)
 {
     // the queue is full: the note stays, for the next login
     m_deps.storePool->trySubmit([this, userId, tries](int worker) {
-        bool complete = true;
-        const auto plan = fundingPlan(complete);
+        std::vector<std::int32_t> unlisted;
+        const auto plan = fundingPlan(unlisted);
         std::vector<std::int32_t> wanted;
         for (const auto &[assetId, amount] : plan)
         {
@@ -2124,8 +2131,16 @@ void GatewayApi::makeUpFunding(std::int64_t userId, std::size_t tries)
         }
         // From here on the row says "sent": a stop at any point after this, or a second gateway, never sends it again.
         std::vector<std::int32_t> taken;
-        if (wanted.empty() || StoreStatus::OK != m_deps.store->takeOpenFunding(worker, userId, wanted, taken))
+        if (wanted.empty())
         {
+            return;
+        }
+        if (StoreStatus::OK != m_deps.store->takeOpenFunding(worker, userId, wanted, taken))
+        {
+            // the statement may have been carried out and its answer lost
+            m_fundingUnknown.fetch_add(1, std::memory_order_relaxed);
+            frontLog(FrontLevel::WARN, "register funding of user %lld: the open deposits could not be taken: it is not "
+                "known whether they are noted as sent now, and nothing was sent", static_cast<long long>(userId));
             return;
         }
         for (const auto &[assetId, amount] : plan)
