@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -22,6 +23,8 @@ class MemoryStore final : public UserStore
 public:
     std::mutex mutex;
     std::map<std::int64_t, StoredUser> users;
+    std::map<std::int64_t, std::set<std::int32_t>> openFunding;
+    std::map<std::int64_t, std::set<std::int32_t>> sentFunding;
     std::atomic<bool> full{ false }; // no user id is left
     std::optional<UserIdRange> ids;
     std::int64_t nextId = 100000;
@@ -58,6 +61,40 @@ public:
         }
         userId = nextId++;
         return StoreStatus::OK;
+    }
+    StoreStatus noteFunding(int, std::int64_t userId, std::int32_t assetId, FundingNote note) override
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        move(openFunding, userId, assetId, FundingNote::OPEN == note);
+        move(sentFunding, userId, assetId, FundingNote::SENT == note);
+        return StoreStatus::OK;
+    }
+    StoreStatus takeOpenFunding(int, std::int64_t userId, const std::vector<std::int32_t> &wanted,
+        std::vector<std::int32_t> &taken) override
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        taken.clear();
+        for (const std::int32_t assetId : wanted)
+        {
+            if (openFunding.count(userId) > 0 && openFunding[userId].count(assetId) > 0)
+            {
+                taken.push_back(assetId);
+                move(openFunding, userId, assetId, false);
+                move(sentFunding, userId, assetId, true);
+            }
+        }
+        return StoreStatus::OK;
+    }
+    static void move(std::map<std::int64_t, std::set<std::int32_t>> &in, std::int64_t userId, std::int32_t assetId, bool there)
+    {
+        if (there)
+        {
+            in[userId].insert(assetId);
+        }
+        else if (in.count(userId) > 0 && in[userId].erase(assetId) > 0 && in[userId].empty())
+        {
+            in.erase(userId);
+        }
     }
     std::optional<UserIdRange> userIds() const override { return ids; }
     void returnUserId(std::int64_t userId) override
@@ -97,6 +134,7 @@ public:
             if (u.username == username)
             {
                 out = u;
+                out.openFunding = openFunding.count(id) > 0;
                 return StoreStatus::OK;
             }
         }

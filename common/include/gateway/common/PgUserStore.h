@@ -69,6 +69,10 @@ public:
     StoreStatus findByToken(int worker, const std::string &tokenHash, StoredUser &out) override;
     StoreStatus setToken(int worker, std::int64_t userId, const std::string &tokenHash) override;
     StoreStatus clearToken(int worker, std::int64_t userId, const std::string &tokenHash) override;
+    StoreStatus takeOpenFunding(int worker, std::int64_t userId, const std::vector<std::int32_t> &wanted,
+        std::vector<std::int32_t> &taken) override;
+    StoreStatus noteFunding(int worker, std::int64_t userId, std::int32_t assetId, FundingNote note) override;
+    std::int64_t sentFundingAtStart() const override { return m_sentFunding.load(std::memory_order_relaxed); }
     std::string state() const override;
     std::optional<UserIdRange> userIds() const override;
 
@@ -99,6 +103,7 @@ private:
     void runSchema();
     void setReady();
     void readUserIds(PgConn &c);
+    void readSentFunding(PgConn &c);
     void noteUserIds(std::int64_t last);
     void note(const char *what, const std::string &detail);
 
@@ -110,6 +115,7 @@ private:
     std::atomic<bool> m_degraded{ false };
     std::atomic<int> m_connected{ 0 };
     std::atomic<std::uint64_t> m_failures{ 0 };
+    std::atomic<std::int64_t> m_sentFunding{ 0 }; // as sentFundingAtStart()
     std::atomic<std::uint64_t> m_connectAttempts{ 0 };
     std::atomic<std::int64_t> m_retryAtNs{ 0 };      // no connect before this (steady clock)
     pg::WarnLimiter m_warns;

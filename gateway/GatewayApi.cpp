@@ -851,6 +851,10 @@ void GatewayApi::login(const Ex &ex)
                 m_deps.auth->remember(tokenHash, user->userId, user->username, askedMs);
                 finish(ex, route, api::jsonBody(200, "{" + userJson(user->userId, user->username) + ",\"token\":" +
                     api::quote(token) + "}"));
+                if (user->openFunding && m_deps.askTreasury && !m_s.manualDemoTransfers)
+                {
+                    makeUpFunding(user->userId, 0); // the answer is out: a login never waits for it
+                }
             });
         });
     });
@@ -1065,9 +1069,17 @@ std::string GatewayApi::metrics(const std::string &p) const
     out += "# HELP " + p + "cancel_reoffered_not_open_total Unkeyed cancels offered more than once and answered NOT_OPEN "
         "with reoffered true.\n# TYPE " + p + "cancel_reoffered_not_open_total counter\n" + p +
         "cancel_reoffered_not_open_total " + std::to_string(m_cancelReoffered.load(std::memory_order_relaxed)) + "\n";
-    out += "# HELP " + p + "register_funding_deposits_total Register-funding deposits sent (re-offers inside one register "
-        "included).\n# TYPE " + p + "register_funding_deposits_total counter\n" + p + "register_funding_deposits_total " +
+    out += "# HELP " + p + "register_funding_deposits_total Register-funding deposits sent.\n"
+        "# TYPE " + p + "register_funding_deposits_total counter\n" + p + "register_funding_deposits_total " +
         std::to_string(m_fundingDeposits.load(std::memory_order_relaxed)) + "\n";
+    out += "# HELP " + p + "register_funding_made_up_total Registration deposits the core did not take at first and "
+        "acknowledged later.\n# TYPE " + p + "register_funding_made_up_total counter\n" + p +
+        "register_funding_made_up_total " + std::to_string(m_fundingMadeUp.load(std::memory_order_relaxed)) + "\n";
+    const std::uint64_t unknown = m_fundingUnknown.load(std::memory_order_relaxed) +
+        (nullptr == m_deps.store ? 0 : static_cast<std::uint64_t>(m_deps.store->sentFundingAtStart()));
+    out += "# HELP " + p + "register_funding_unknown Registration deposits whose end is not known and that are never sent "
+        "again: those noted in the users database at the start and those since.\n# TYPE " + p +
+        "register_funding_unknown gauge\n" + p + "register_funding_unknown " + std::to_string(unknown) + "\n";
     const std::int64_t now = steadyNs();
     const std::string total = p + "order_latency_seconds";
     out += "# HELP " + total + " Order requests (route create, cancel, amend) from the request read to the answer. "

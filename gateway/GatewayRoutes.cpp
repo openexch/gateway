@@ -70,8 +70,7 @@
 // from the config's asset list (any other would be dropped by the core's decoder, unanswered), an amount above zero and
 // at most the asset's GATEWAY_FAUCET_MAX_AMOUNT (an asset without a cap is refused). Register funding deposits each
 // capped asset of the config its cap, with the derived requestId (rest::fundingRequestId); a deposit whose outcome is
-// unknown is offered once more inside the register request with the same id, and `funded` says whether every deposit
-// was acked.
+// unknown is not sent again, and `funded` says whether every deposit was acked.
 //
 // Test-only controls (never in a published build): GW_NC_NO_CANCEL_REOFFER_RULE (a re-offered cancel answered by
 // its reject), GW_NC_FULL_REFUSES_CANCEL (a keyed cancel at a full exchange answered by its reject),
@@ -1985,11 +1984,11 @@ void GatewayApi::moneyCommand(const Ex &ex, bool isDeposit)
 
 // Registration uses only the configured starting amounts on a managed
 // demo. The legacy sample uses its per-transfer limits as before.
-void GatewayApi::fundRegistration(std::int64_t userId, std::function<void(bool)> done)
+std::vector<std::pair<std::int32_t, std::int64_t>> GatewayApi::fundingPlan(bool &complete) const
 {
     const auto config = m_deps.config();
     std::vector<std::pair<std::int32_t, std::int64_t>> plan;
-    bool complete = true;
+    complete = true;
     for (const auto &cap : m_faucetCaps)
     {
         if (cap.registration <= 0)
@@ -2010,6 +2009,13 @@ void GatewayApi::fundRegistration(std::int64_t userId, std::function<void(bool)>
             complete = false; // never sent: the core would drop it unanswered
         }
     }
+    return plan;
+}
+
+void GatewayApi::fundRegistration(std::int64_t userId, std::function<void(bool)> done)
+{
+    bool complete = true;
+    const auto plan = fundingPlan(complete);
     if (plan.empty() || (m_s.fundedDemo && !complete))
     {
         done(false);
@@ -2026,12 +2032,21 @@ void GatewayApi::fundRegistration(std::int64_t userId, std::function<void(bool)>
     state->all = complete;
     for (const auto &[assetId, amount] : plan)
     {
-        fundOne(userId, assetId, amount, 1, [state, done](bool acked) {
+        fundOne(userId, assetId, amount, [this, state, done, userId, asset = assetId](Funded f) {
+            if (Funded::LATER == f)
+            {
+                fundLater(userId, asset, 0);
+            }
+            else if (Funded::UNKNOWN == f)
+            {
+                m_fundingUnknown.fetch_add(1, std::memory_order_relaxed);
+                noteFunding(userId, asset, FundingNote::SENT);
+            }
             bool last = false;
             bool all = false;
             {
                 std::lock_guard<std::mutex> lock(state->mutex);
-                state->all = state->all && acked;
+                state->all = state->all && Funded::YES == f;
                 last = 0 == --state->pending;
                 all = state->all;
             }
@@ -2043,8 +2058,105 @@ void GatewayApi::fundRegistration(std::int64_t userId, std::function<void(bool)>
     }
 }
 
-void GatewayApi::fundOne(std::int64_t userId, std::int32_t assetId, std::int64_t amount, int attempt,
-    std::function<void(bool)> done)
+namespace {
+
+// Half a minute in all: a leader change is over by then, or something is wrong that takes longer than a page is open.
+constexpr std::int64_t FUNDING_PAUSES_MS[] = { 1000, 2000, 4000, 8000, 15'000 };
+
+// The core's refusals that say "not now": nothing was booked, and the same request may be sent again. CORE_BEHIND is
+// not one of them: it ends when an operator acted.
+bool refusedForNow(const session::Outcome &o)
+{
+    using R = wire::money::RejectReason;
+    const auto *r = session::OutcomeKind::REPLY == o.kind ? std::get_if<wire::DepositReject>(&o.reply) : nullptr;
+    return nullptr != r && (R::START_CHECK == r->reason || R::EXCHANGE_HELD == r->reason || R::LIMITS_MISSING == r->reason);
+}
+
+}
+
+void GatewayApi::fundLater(std::int64_t userId, std::int32_t assetId, std::size_t tries)
+{
+    const bool queued = m_deps.storePool->trySubmit([this, userId, assetId, tries](int worker) {
+        if (StoreStatus::OK != m_deps.store->noteFunding(worker, userId, assetId, FundingNote::OPEN))
+        {
+            m_fundingUnknown.fetch_add(1, std::memory_order_relaxed);
+            frontLog(FrontLevel::WARN, "register funding of user %lld asset %d: not taken now and could not be noted: it "
+                "is not made up", static_cast<long long>(userId), assetId);
+            return;
+        }
+        const std::size_t pauses = std::size(FUNDING_PAUSES_MS);
+        if (tries < pauses)
+        {
+            m_fundingPauses.after(FUNDING_PAUSES_MS[tries], [this, userId, tries] { makeUpFunding(userId, tries + 1); });
+        }
+        else
+        {
+            frontLog(FrontLevel::WARN, "register funding of user %lld asset %d: still not taken after %zu tries: the next "
+                "login makes it up", static_cast<long long>(userId), assetId, tries);
+        }
+    });
+    if (!queued)
+    {
+        m_fundingUnknown.fetch_add(1, std::memory_order_relaxed);
+        frontLog(FrontLevel::WARN, "register funding of user %lld asset %d: not taken now and the store queue is full: "
+            "it is not made up", static_cast<long long>(userId), assetId);
+    }
+}
+
+// Not written: the row says "sent" (or nothing, after a registration), and neither is ever sent again.
+void GatewayApi::noteFunding(std::int64_t userId, std::int32_t assetId, FundingNote note)
+{
+    m_deps.storePool->trySubmit([this, userId, assetId, note](int worker) {
+        m_deps.store->noteFunding(worker, userId, assetId, note);
+    });
+}
+
+void GatewayApi::makeUpFunding(std::int64_t userId, std::size_t tries)
+{
+    // the queue is full: the note stays, for the next login
+    m_deps.storePool->trySubmit([this, userId, tries](int worker) {
+        bool complete = true;
+        const auto plan = fundingPlan(complete);
+        std::vector<std::int32_t> wanted;
+        for (const auto &[assetId, amount] : plan)
+        {
+            wanted.push_back(assetId);
+        }
+        // From here on the row says "sent": a stop at any point after this, or a second gateway, never sends it again.
+        std::vector<std::int32_t> taken;
+        if (wanted.empty() || StoreStatus::OK != m_deps.store->takeOpenFunding(worker, userId, wanted, taken))
+        {
+            return;
+        }
+        for (const auto &[assetId, amount] : plan)
+        {
+            if (taken.end() == std::find(taken.begin(), taken.end(), assetId))
+            {
+                continue;
+            }
+            fundOne(userId, assetId, amount, [this, userId, asset = assetId, tries](Funded f) {
+                switch (f)
+                {
+                    case Funded::LATER:
+                        fundLater(userId, asset, tries);
+                        return;
+                    case Funded::UNKNOWN:
+                        m_fundingUnknown.fetch_add(1, std::memory_order_relaxed);
+                        return;
+                    case Funded::YES:
+                        m_fundingMadeUp.fetch_add(1, std::memory_order_relaxed);
+                        dropCache(userId);
+                        break;
+                    case Funded::NO:
+                        break;
+                }
+                noteFunding(userId, asset, FundingNote::NONE);
+            });
+        }
+    });
+}
+
+void GatewayApi::fundOne(std::int64_t userId, std::int32_t assetId, std::int64_t amount, std::function<void(Funded)> done)
 {
     wire::MoneyCommand c;
     c.userId = userId;
@@ -2060,45 +2172,45 @@ void GatewayApi::fundOne(std::int64_t userId, std::int32_t assetId, std::int64_t
 #endif
     if (0 == c.requestIdHigh && 0 == c.requestIdLow)
     {
-        done(false); // a 0/0 digest: not a key, never sent
+        done(Funded::NO); // a 0/0 digest: not a key, never sent
         return;
     }
     m_fundingDeposits.fetch_add(1, std::memory_order_relaxed);
     const bool queued = m_deps.askTreasury(session::Command{ session::Deposit{ c } },
-        [this, userId, assetId, amount, attempt, done](const session::Outcome &o) {
-            if (session::OutcomeKind::REPLY == o.kind && std::holds_alternative<session::DepositAckReply>(o.reply))
+        [this, userId, assetId, done](const session::Outcome &o) {
+            using K = session::OutcomeKind;
+            if (K::REPLY == o.kind && std::holds_alternative<session::DepositAckReply>(o.reply))
             {
-                done(true);
+                done(Funded::YES);
                 return;
             }
-            if (session::OutcomeKind::OUTCOME_UNKNOWN == o.kind && attempt < 2)
+            // Never offered: nothing is on its way. Offered once: the answer is that offer's. Offered again after a
+            // leader change: the answer can be the first offer's while the second one is booked.
+            const bool neverSent = 0 == o.offers && (K::CORE_UNAVAILABLE == o.kind || K::OVERLOADED == o.kind);
+#ifdef GW_NC_FUNDING_OFFERS
+            const bool oneAnswer = true; // test-only control: whichever offer it answers
+#else
+            const bool oneAnswer = o.offers <= 1;
+#endif
+            bool later = neverSent || (oneAnswer && refusedForNow(o));
+#ifdef GW_NC_FUNDING_UNKNOWN_LATER
+            // test-only control: a deposit whose end is not known is made up like one that was surely not booked
+            later = later || K::OUTCOME_UNKNOWN == o.kind;
+#endif
+            if (later)
             {
-                // The ack may be lost: once more inside this register request, with the same derived id, but only while
-                // the core still remembers that id. The second attempt reaches the core up to two request timeouts
-                // after the first was offered, so the window must be longer than that; otherwise a re-send of an
-                // applied deposit would credit twice, and funded stays false instead.
-                const auto config = m_deps.config();
-                const std::int64_t window = config ? config->moneyIdempotencyWindowMs() : 0;
-                if (reofferFitsWindow(window, m_s.requestTimeoutMs))
-                {
-                    fundOne(userId, assetId, amount, attempt + 1, done);
-                    return;
-                }
-                frontLog(FrontLevel::WARN, "register funding of user %lld asset %d: outcome unknown and the idempotence "
-                    "window (%lld ms) is not above twice GATEWAY_REQUEST_TIMEOUT_MS (%lld ms): not re-sent",
-                    static_cast<long long>(userId), assetId, static_cast<long long>(window),
-                    static_cast<long long>(m_s.requestTimeoutMs));
-                done(false);
+                done(Funded::LATER);
                 return;
             }
             noteNotOwner(o);
-            frontLog(FrontLevel::WARN, "register funding of user %lld asset %d not acked (%s): funded false",
-                static_cast<long long>(userId), assetId, session::nameOf(o.kind));
-            done(false);
+            const bool final = oneAnswer && K::REPLY == o.kind && std::holds_alternative<wire::DepositReject>(o.reply);
+            frontLog(FrontLevel::WARN, "register funding of user %lld asset %d not acked (%s, %s): funded false",
+                static_cast<long long>(userId), assetId, session::nameOf(o.kind), final ? "refused" : "its end is not known");
+            done(final ? Funded::NO : Funded::UNKNOWN);
         });
     if (!queued)
     {
-        done(false);
+        done(Funded::LATER); // never sent
     }
 }
 

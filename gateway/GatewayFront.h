@@ -20,7 +20,7 @@
 // GatewayFront - oe-gateway's public side as the process shell runs it (FrontWork): the REST listener
 // (GATEWAY_HTTP_BIND, gw-io-<n>), the password hash pool (gw-hash-<n>, demo mode), the users store pool
 // (gw-pg-auth-<n>, demo mode), the user record's thread (gw-users-rec, with GATEWAY_USER_RECORD_DIR; its own
-// connection), the history pool (gw-pg-hist-<n>, with GATEWAY_PG_URL; its own connections), the money pool
+// connection), the pauses of a registration deposit the core refused for now (gw-funding, from the first one on), the history pool (gw-pg-hist-<n>, with GATEWAY_PG_URL; its own connections), the money pool
 // (gw-pg-money-<n>, with GATEWAY_MONEY_PG_URL; its own connections to the core money database) and the duty
 // bridge's completion thread (gw-done). None of them is the duty thread, and
 // the duty thread waits on none of them.

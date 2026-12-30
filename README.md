@@ -330,9 +330,11 @@ one-time registration amounts separately from manual limits and simulator deposi
 Legacy demo with automatic registration deposits requires `GATEWAY_TREASURY_CREDENTIAL` plus `GATEWAY_ALLOW_TREASURY_LANE=1` plus
 `GATEWAY_FAUCET_MAX_AMOUNT` (`assetId:amount,...`; an amount above 92233720368.54775807 stops the process at boot), rate limited by `GATEWAY_FAUCET_RATE` with burst `GATEWAY_FAUCET_BURST` (default: one period's count). A deposit or withdraw
 retried after a 504 also takes a faucet token. A TREASURY key can credit any user; the caps in the gateway only
-guard against bugs. Registration funding re-sends a deposit whose outcome is unknown only when the core's
-`moneyIdempotencyWindowMs` is longer than twice `GATEWAY_REQUEST_TIMEOUT_MS`; otherwise `funded` is false and
-nothing is re-sent, because a re-send after the window could credit twice.
+guard against bugs. Registration funding never re-sends a deposit whose outcome is unknown, because the core
+remembers a request only for a while and a later one could credit twice: `funded` is false and
+`gateway_register_funding_unknown` counts it. A deposit the core refuses for now, or that could not be sent, was surely
+not booked: it is noted in the user's row (`open_funding`), sent again within half a minute and otherwise at the next
+login. Before each such send the note moves to `sent_funding`, which no gateway sends again.
 
 ## User stream
 

@@ -381,6 +381,79 @@ TEST(pg_user_id_range)
     CHECK_MSG(1 == count(log, "every user id is given out"), log);
 }
 
+TEST(pg_open_funding_is_taken_once)
+{
+    const std::string url = freshDatabase("funding");
+    PgUserStore s(settingsFor(url));
+    PgUserStore other(settingsFor(url));
+    for (PgUserStore *store : { &s, &other })
+    {
+        store->startSchema();
+        CHECK(within([&] { return store->schemaReady(); }));
+    }
+    std::int64_t id = 0;
+    CHECK(StoreStatus::OK == s.reserveUserId(0, "alice", id));
+    CHECK(StoreStatus::OK == s.insertUser(0, id, "alice", "pbkdf2$x", hashOf("alice")));
+    StoredUser u;
+    CHECK(StoreStatus::OK == s.findByUsername(0, "alice", u) && !u.openFunding);
+    CHECK(StoreStatus::NOT_FOUND == s.noteFunding(0, id + 1, 1, FundingNote::OPEN));
+    for (int round = 0; round < 50; ++round)
+    {
+        for (const std::int32_t asset : { 1, 2, 2 }) // noted twice is one
+        {
+            CHECK(StoreStatus::OK == s.noteFunding(0, id, asset, FundingNote::OPEN));
+        }
+        CHECK(StoreStatus::OK == other.findByUsername(0, "alice", u) && u.openFunding);
+        std::vector<std::int32_t> here, there;
+        StoreStatus thereStatus = StoreStatus::UNAVAILABLE;
+        std::thread t([&] { thereStatus = other.takeOpenFunding(0, id, { 1, 2, 3 }, there); });
+        const StoreStatus hereStatus = s.takeOpenFunding(0, id, { 1, 2, 3 }, here);
+        t.join();
+        CHECK(StoreStatus::OK == hereStatus && StoreStatus::OK == thereStatus);
+        CHECK_MSG(2 == here.size() + there.size() && (here.empty() || there.empty()),
+            "one deposit for two gateways: " + std::to_string(here.size()) + " and " + std::to_string(there.size()));
+    }
+    CHECK(StoreStatus::OK == s.findByUsername(0, "alice", u) && !u.openFunding);
+    s.stopSchema(5000);
+    other.stopSchema(5000);
+}
+
+// Taken is noted as sent in the same statement: a gateway that stops right after it leaves nothing that is open.
+TEST(pg_taken_funding_stays_taken)
+{
+    const std::string url = freshDatabase("funding_stop");
+    const std::vector<std::int32_t> all{ 1, 2, 3 };
+    std::vector<std::int32_t> taken;
+    std::int64_t id = 0;
+    StoredUser u;
+    {
+        PgUserStore s(settingsFor(url));
+        s.startSchema();
+        CHECK(within([&] { return s.schemaReady(); }));
+        CHECK(0 == s.sentFundingAtStart());
+        CHECK(StoreStatus::OK == s.reserveUserId(0, "alice", id));
+        CHECK(StoreStatus::OK == s.insertUser(0, id, "alice", "pbkdf2$x", hashOf("alice")));
+        for (const std::int32_t asset : { 1, 2, 7 })
+        {
+            CHECK(StoreStatus::OK == s.noteFunding(0, id, asset, FundingNote::OPEN));
+        }
+        CHECK(StoreStatus::OK == s.takeOpenFunding(0, id, all, taken) && 2 == taken.size()); // 7 was not asked for
+        CHECK(StoreStatus::OK == s.noteFunding(0, id, 7, FundingNote::NONE));
+        s.stopSchema(5000);
+    }
+    PgUserStore next(settingsFor(url));
+    next.startSchema();
+    CHECK(within([&] { return next.schemaReady(); }));
+    CHECK_MSG(StoreStatus::OK == next.findByUsername(0, "alice", u) && !u.openFunding, "a sent deposit is open after a stop");
+    CHECK(StoreStatus::OK == next.takeOpenFunding(0, id, all, taken) && taken.empty());
+    CHECK(2 == next.sentFundingAtStart());
+    // surely not booked: open again; settled: gone
+    CHECK(StoreStatus::OK == next.noteFunding(0, id, 1, FundingNote::OPEN));
+    CHECK(StoreStatus::OK == next.noteFunding(0, id, 2, FundingNote::NONE));
+    CHECK((StoreStatus::OK == next.takeOpenFunding(0, id, all, taken) && std::vector<std::int32_t>{ 1 } == taken));
+    next.stopSchema(5000);
+}
+
 TEST(pg_migration_has_its_own_deadline)
 {
     const std::string url = freshDatabase("gw_slow");

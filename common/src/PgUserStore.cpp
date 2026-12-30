@@ -259,6 +259,7 @@ void PgUserStore::runSchema()
             if (Schema::READY == s)
             {
                 readUserIds(c);
+                readSentFunding(c);
             }
         }
         c.close();
@@ -477,6 +478,92 @@ void PgUserStore::returnUserId(std::int64_t userId)
     m_returned.push_back(userId);
 }
 
+StoreStatus PgUserStore::noteFunding(int worker, std::int64_t userId, std::int32_t assetId, FundingNote note_)
+{
+    PgConn *c = ready(worker);
+    if (nullptr == c)
+    {
+        return StoreStatus::UNAVAILABLE;
+    }
+    Result r;
+    std::string error;
+    if (Exec::OK != c->exec("UPDATE users SET "
+                            "open_funding = array_remove(open_funding, $2::int) || CASE WHEN $3 = 'open' THEN "
+                            "ARRAY[$2::int] ELSE '{}'::int[] END, "
+                            "sent_funding = array_remove(sent_funding, $2::int) || CASE WHEN $3 = 'sent' THEN "
+                            "ARRAY[$2::int] ELSE '{}'::int[] END WHERE user_id = $1",
+                        { std::to_string(userId), std::to_string(assetId),
+                            FundingNote::OPEN == note_ ? "open" : FundingNote::SENT == note_ ? "sent" : "none" },
+                        m_settings.statementTimeoutMs, r, error, false))
+    {
+        note("note a registration deposit", error);
+        return StoreStatus::UNAVAILABLE;
+    }
+    return 0 == std::strcmp("1", PQcmdTuples(r.get())) ? StoreStatus::OK : StoreStatus::NOT_FOUND;
+}
+
+StoreStatus PgUserStore::takeOpenFunding(int worker, std::int64_t userId, const std::vector<std::int32_t> &wanted,
+    std::vector<std::int32_t> &taken)
+{
+    taken.clear();
+    PgConn *c = ready(worker);
+    if (nullptr == c)
+    {
+        return StoreStatus::UNAVAILABLE;
+    }
+    std::string assets = "{";
+    for (const std::int32_t assetId : wanted)
+    {
+        assets += (1 == assets.size() ? "" : ",") + std::to_string(assetId);
+    }
+    assets += "}";
+    // The row lock comes first, so of two at once the second one finds nothing. Test-only controls: without the lock
+    // both get it; without the move it is still open after a stop.
+#ifdef GW_NC_FUNDING_NO_LOCK
+#define GW_FUNDING_LOCK ""
+#else
+#define GW_FUNDING_LOCK "FOR UPDATE"
+#endif
+#ifdef GW_NC_FUNDING_PEEK
+#define GW_FUNDING_MOVE "AND false "
+#else
+#define GW_FUNDING_MOVE ""
+#endif
+    Result r;
+    std::string error;
+    if (Exec::OK != c->exec("WITH had AS MATERIALIZED (SELECT user_id, ARRAY(SELECT unnest(open_funding) INTERSECT "
+                            "SELECT unnest($2::int[])) AS now FROM users WHERE user_id = $1 AND open_funding && $2::int[] "
+                            GW_FUNDING_LOCK "), moved AS (UPDATE users u SET open_funding = ARRAY(SELECT "
+                            "unnest(u.open_funding) EXCEPT SELECT unnest(had.now)), sent_funding = ARRAY(SELECT "
+                            "unnest(u.sent_funding) UNION SELECT unnest(had.now)) FROM had WHERE u.user_id = had.user_id "
+                            GW_FUNDING_MOVE ") SELECT unnest(now) FROM had",
+                        { std::to_string(userId), assets }, m_settings.statementTimeoutMs, r, error, false))
+    {
+        note("take the open registration deposits", error);
+        return StoreStatus::UNAVAILABLE;
+    }
+    for (int i = 0; i < PQntuples(r.get()); ++i)
+    {
+        taken.push_back(std::atoi(PQgetvalue(r.get(), i, 0)));
+    }
+    return StoreStatus::OK;
+}
+
+// For the metric only: a failure leaves it at 0, with a warning.
+void PgUserStore::readSentFunding(PgConn &c)
+{
+    Result r;
+    std::string error;
+    if (Exec::OK != c.exec("SELECT coalesce(sum(cardinality(sent_funding)), 0) FROM users WHERE sent_funding <> '{}'", {},
+                        m_settings.statementTimeoutMs, r, error, false) || 1 != PQntuples(r.get()))
+    {
+        frontLog(FrontLevel::WARN, "users store: the registration deposits whose end is not known were not counted: %s",
+            error.c_str());
+        return;
+    }
+    m_sentFunding.store(std::atoll(PQgetvalue(r.get(), 0, 0)), std::memory_order_relaxed);
+}
+
 StoreStatus PgUserStore::insertUser(int worker, std::int64_t userId, const std::string &username,
     const std::string &passwordHash, const std::string &tokenHash)
 {
@@ -537,7 +624,8 @@ StoreStatus PgUserStore::findByUsername(int worker, const std::string &username,
     }
     Result r;
     std::string error;
-    if (Exec::OK != c->exec("SELECT user_id, username, password_hash, encode(token_hash, 'hex'), pending FROM users "
+    if (Exec::OK != c->exec("SELECT user_id, username, password_hash, encode(token_hash, 'hex'), pending, "
+                            "open_funding <> '{}' FROM users "
                             "WHERE username = $1",
                         { username }, m_settings.statementTimeoutMs, r, error, false))
     {
@@ -550,6 +638,7 @@ StoreStatus PgUserStore::findByUsername(int worker, const std::string &username,
     }
     readUser(r.get(), out);
     out.pending = 0 == std::strcmp("t", PQgetvalue(r.get(), 0, 4));
+    out.openFunding = 0 == std::strcmp("t", PQgetvalue(r.get(), 0, 5));
     return StoreStatus::OK;
 }
 

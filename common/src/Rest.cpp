@@ -690,7 +690,7 @@ Mapping mapMoneyReject(money::RejectReason::Value reason)
             m.status = 409;
             m.code = api::code::CONFLICT;
             break;
-        case R::START_CHECK: // a withdrawal: nothing was recorded for its request id
+        case R::START_CHECK: // a deposit or a withdrawal: nothing was recorded for its request id
             m.status = 503;
             m.code = api::code::START_CHECK;
             m.retryAfterMs = START_CHECK_RETRY_MS;

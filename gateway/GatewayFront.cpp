@@ -169,6 +169,7 @@ bool GatewayFront::stop(std::int64_t boundMs)
 {
     bool ok = m_server->stop(boundMs);
     m_api->stopHistoryProbe();
+    m_api->stopFunding();
     if (m_hashPool)
     {
         ok = m_hashPool->stop(boundMs) && ok;
