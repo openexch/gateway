@@ -576,6 +576,8 @@ private:
             if (p.source < m_followers.size() && p.seq <= m_applied)
             {
                 m_memo.prove(p.source, p.key, p.seq, p.epoch, p.endPosition);
+                std::int64_t &readTo = m_sources[p.source].view.readTo;
+                readTo = std::max(readTo, p.seq);
             }
         }
         m_verified += r.comparesVerified;
@@ -685,7 +687,7 @@ private:
             // the process does)
             for (std::size_t i = 0; i < m_sources.size(); ++i)
             {
-                m_memo.invalidate(i, ar::MemoReason::HOLE_VERIFY);
+                forgetMemo(i);
             }
             log(rt::LogLevel::INFO, "generation " + std::to_string(reset.generation) + " starts halted " +
                 nameOf(m_halt.halt) + ": every source is read from its chain start");
@@ -701,6 +703,7 @@ private:
                     {
                         if (m_memo.seed(i, row.key, row.seq, row.epoch, row.endPosition))
                         {
+                            m_sources[i].view.readTo = std::max(m_sources[i].view.readTo, row.seq);
                             log(rt::LogLevel::INFO, "memo seeded for " + row.source + ": journalSeq " +
                                 std::to_string(row.seq) + " at " + std::to_string(row.endPosition) + " on recording " +
                                 std::to_string(row.key.recordingId));
@@ -817,8 +820,19 @@ private:
                 v.readerBudget = fresh ? nodes[i].readerBudget : std::nullopt;
             }
             out.push_back(v);
+            if (v.readTo > m_applied)
+            {
+                out.back().readTo = 0; // of another database: the memo refuses it as well
+            }
         }
         return out;
+    }
+
+    // The next read of `source` begins at its chain start
+    void forgetMemo(std::size_t source)
+    {
+        m_memo.invalidate(source, ar::MemoReason::HOLE_VERIFY);
+        m_sources[source].view.readTo = 0;
     }
 
     // True until the first node round since this copy became the writer answered, bounded by _NODE_FIRST_ROUND_MS
@@ -1020,7 +1034,7 @@ private:
                         for (std::size_t i = 0; i < m_sources.size(); ++i)
                         {
                             m_sources[i].view.mark = Mark::NONE;
-                            m_memo.invalidate(i, ar::MemoReason::HOLE_VERIFY);
+                            forgetMemo(i);
                         }
                         m_haltSince = -1;
                         log(rt::LogLevel::INFO, "halt " + std::string(nameOf(h.halt)) + " re-evaluated: every source "
@@ -1075,7 +1089,7 @@ private:
         {
             m_reRead = false;
             m_view.reReads++;
-            m_memo.invalidate(cur, ar::MemoReason::HOLE_VERIFY);
+            forgetMemo(cur);
             m_freshRead = true;
             m_followers[cur]->policy().reattach(tp);
             log(rt::LogLevel::INFO, "source " + m_names[cur] + ": a jump on a read from its memo is not believed; "

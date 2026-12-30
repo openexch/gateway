@@ -28,7 +28,9 @@
 // because it could not be reached, or reports its reader replay budget used up; a source that is only backing off
 // for another reason (BEHIND, a conflict it showed) is waited for, never replaced by the leader. A member whose node
 // reports its reader replay budget used up (core_archive_replays_active at or above readerReplayBudget) is not chosen
-// while that holds, unless it is the source already attached (its count holds this copy's own replay).
+// while that holds, unless it is the source already attached (its count holds this copy's own replay). Of sources that
+// are otherwise equal the one whose resume memo is nearest to the cursor is read: every record between its memo and the
+// cursor is read again only to be compared, which on a source not read for days is most of the journal.
 //
 // Leaving a source starts its back-off (HISTORY_PROJECTOR_SOURCE_BACKOFF_MS), which doubles with every further leave
 // of that source up to HISTORY_PROJECTOR_SOURCE_BACKOFF_MAX_MS and is reset when the source delivers a record that is
@@ -97,6 +99,7 @@ struct SourceView
                                                // replay open, image or archive lost, stall); cleared by a delivery
     const char *wait = nullptr;                // why its archive gives no record for now (archiveWaitName)
     bool loginRefused = false;                 // the last answer of its archive was a refused login
+    std::int64_t readTo = 0;                   // the sequence of its resume memo (0: none, read from its chain start)
     Mark mark = Mark::NONE;
     std::int64_t missingFrom = 0;              // BELOW_RANGE, HOLE: the range this source does not hold
     std::int64_t missingTo = 0;
