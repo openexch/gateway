@@ -216,8 +216,11 @@ stop bound hit); 75 temporary; 78 configuration (set `RestartPreventExitStatus=7
   `schema mismatch: ...` (this build and the database disagree: not tried again before a restart).
   `GATEWAY_USER_RECORD_DIR` with `GATEWAY_USER_RECORD_CERTIFICATE` keeps a sealed second copy of the users on the
   gateway's host ([docs/user-record.md](docs/user-record.md)); a registration is then confirmed only when its record is
-  on the disk. `oe-gateway` and `oe-stream` must come from the same release: a build that does not know the newest
-  migration goes on while it runs, and after a restart it reports `schema mismatch` and answers 503 to every login.
+  on the disk. Every migration says whether an older build may go on with it (`-- older builds: yes|no, <why>`; the build
+  stops without it, and the answer is kept in `gateway_schema_migrations.older_builds`). A build that finds newer
+  migrations goes on when every one of them says `yes`. Otherwise, or without an answer, it goes on while it runs, and
+  after a restart it reports `schema mismatch` and answers 503 to every login: then `oe-gateway` and `oe-stream` must
+  come from the newer release.
 - `dev`: only with `GATEWAY_ALLOW_DEV_AUTH=1`.
 
 A missing or bad key or secret file stops the process with exit 78. A credential is never read from a URL, and

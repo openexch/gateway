@@ -286,6 +286,69 @@ TEST(pg_verify_only_and_mismatch)
     CHECK_MSG(older.state().find("schema mismatch: version 99") == 0, older.state());
 }
 
+// A database a newer build migrated: this one goes on only when every version it does not know says yes.
+TEST(pg_newer_schema_only_with_its_answer)
+{
+    const std::string url = freshDatabase("gw_newer");
+    {
+        PgUserStore s(settingsFor(url));
+        CHECK_MSG(gwtest::schemaUp(s), s.state());
+    }
+    CHECK(sql(url, "SELECT string_agg(older_builds, ',' ORDER BY version) FROM gateway_schema_migrations") == "no,no,no,no");
+    const auto goesOn = [&](bool migrate) {
+        PgSettings ps = settingsFor(url, migrate);
+        ps.retryMs = 20;
+        PgUserStore s(ps);
+        if (migrate)
+        {
+            s.startSchema();
+            CHECK(within([&] { return s.schemaReady() || 0 == s.state().find("schema mismatch"); }));
+        }
+        return StoreStatus::NOT_FOUND == lookup(s);
+    };
+    const auto both = [&] { return goesOn(true) && goesOn(false); };
+    const auto neither = [&] { return !goesOn(true) && !goesOn(false); };
+    sql(url, "INSERT INTO gateway_schema_migrations (version, name, sha256) VALUES (99, 'future', 'x')");
+    CHECK_MSG(neither(), "a newer schema without an answer was taken");
+    for (const char *answer : { "no", "", "maybe", "YES", "yes " })
+    {
+        sql(url, std::string("UPDATE gateway_schema_migrations SET older_builds = '") + answer + "' WHERE version = 99");
+        CHECK_MSG(neither(), std::string("a newer schema was taken with the answer '") + answer + "'");
+    }
+    sql(url, "UPDATE gateway_schema_migrations SET older_builds = 'yes' WHERE version = 99");
+    CHECK_MSG(both(), "a newer schema that says yes was refused");
+    sql(url, "INSERT INTO gateway_schema_migrations (version, name, sha256, older_builds) VALUES (100, 'more', 'x', 'no')");
+    CHECK_MSG(neither(), "one no among the newer versions was not enough");
+    sql(url, "DELETE FROM gateway_schema_migrations WHERE version = 100");
+    // a hole: nothing is applied below a newer version
+    sql(url, "DELETE FROM gateway_schema_migrations WHERE version = 4");
+    CHECK_MSG(neither() && sql(url, "SELECT count(*) FROM gateway_schema_migrations") == "4", "applied below a newer version");
+    sql(url, "DELETE FROM gateway_schema_migrations WHERE version = 99");
+    sql(url, "INSERT INTO gateway_schema_migrations (version, name, sha256, older_builds) VALUES (0, 'odd', 'x', 'yes')");
+    CHECK_MSG(neither(), "an unknown version that is not newer was taken");
+}
+
+// A table from before the column has no answers; it gets the column with the next migration.
+TEST(pg_schema_table_without_the_answer_column)
+{
+    const std::string url = freshDatabase("gw_no_column");
+    const std::vector<Migration> first{ embeddedMigrations().front() };
+    {
+        PgUserStore s(settingsFor(url), first);
+        CHECK_MSG(gwtest::schemaUp(s), s.state());
+    }
+    sql(url, "ALTER TABLE gateway_schema_migrations DROP COLUMN older_builds");
+    {
+        PgUserStore s(settingsFor(url));
+        CHECK_MSG(gwtest::schemaUp(s), s.state());
+    }
+    CHECK(sql(url, "SELECT count(*) || ' ' || count(older_builds) FROM gateway_schema_migrations") == "4 3");
+    // the build that knows the first one only: the others say no
+    PgUserStore old(settingsFor(url, false), first);
+    CHECK(StoreStatus::UNAVAILABLE == lookup(old));
+    CHECK_MSG(0 == old.state().find("schema mismatch: version 4"), old.state());
+}
+
 // A call before the schema is there is refused at once and applies nothing; it does not even connect.
 TEST(pg_calls_never_apply_the_schema)
 {
@@ -493,7 +556,7 @@ TEST(pg_migration_past_deadline_rolled_back_and_retried)
     const std::string url = freshDatabase("gw_late");
     // the record table alone, held by another session: the migration creates its sequence and table, then waits here
     sql(url, "CREATE TABLE gateway_schema_migrations (version INT PRIMARY KEY, name TEXT NOT NULL, sha256 TEXT NOT NULL, "
-        "applied_at TIMESTAMPTZ NOT NULL DEFAULT now())");
+        "applied_at TIMESTAMPTZ NOT NULL DEFAULT now(), older_builds TEXT)");
     PGconn *locker = PQconnectdb(url.c_str());
     PGresult *r = PQexec(locker, "SET application_name = 'locker'; BEGIN; LOCK TABLE gateway_schema_migrations IN SHARE MODE");
     CHECK_MSG(PGRES_COMMAND_OK == PQresultStatus(r), PQresultErrorMessage(r));

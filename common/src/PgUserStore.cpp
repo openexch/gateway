@@ -113,10 +113,12 @@ PgUserStore::Schema PgUserStore::verify(PgConn &c, std::vector<const Migration *
         return Schema::FAILED;
     }
     std::map<int, std::string> applied;
+    std::map<int, std::string> olderBuilds;
     if (0 == std::strcmp("t", PQgetvalue(r.get(), 0, 0)))
     {
-        if (Exec::OK != c.exec("SELECT version, sha256 FROM gateway_schema_migrations ORDER BY version", {}, t, r, error,
-                false))
+        // through the row as JSON: a table from before the column was there has no answer
+        if (Exec::OK != c.exec("SELECT version, sha256, coalesce(to_jsonb(m) ->> 'older_builds', '') FROM "
+                               "gateway_schema_migrations m ORDER BY version", {}, t, r, error, false))
         {
             step = "schema read";
             return Schema::FAILED;
@@ -124,6 +126,7 @@ PgUserStore::Schema PgUserStore::verify(PgConn &c, std::vector<const Migration *
         for (int i = 0; i < PQntuples(r.get()); ++i)
         {
             applied[std::atoi(PQgetvalue(r.get(), i, 0))] = PQgetvalue(r.get(), i, 1);
+            olderBuilds[std::atoi(PQgetvalue(r.get(), i, 0))] = PQgetvalue(r.get(), i, 2);
         }
     }
     else
@@ -131,6 +134,7 @@ PgUserStore::Schema PgUserStore::verify(PgConn &c, std::vector<const Migration *
         error = "gateway_schema_migrations does not exist (oe-gateway applies it)";
     }
     std::string mismatch;
+    int newer = 0;
     for (const auto &[version, sha] : applied)
     {
         const Migration *known = nullptr;
@@ -138,7 +142,16 @@ PgUserStore::Schema PgUserStore::verify(PgConn &c, std::vector<const Migration *
         {
             known = m.version == version ? &m : known;
         }
-        if (nullptr == known)
+#ifdef GW_NC_SCHEMA_ANSWER
+        const bool goesOn = "no" != olderBuilds[version]; // test-only control: a missing answer counts as yes
+#else
+        const bool goesOn = "yes" == olderBuilds[version];
+#endif
+        if (nullptr == known && goesOn && !m_migrations.empty() && version > m_migrations.back().version)
+        {
+            newer = version;
+        }
+        else if (nullptr == known)
         {
             mismatch = "version " + std::to_string(version) + " is recorded but unknown to this build";
         }
@@ -146,6 +159,14 @@ PgUserStore::Schema PgUserStore::verify(PgConn &c, std::vector<const Migration *
         {
             mismatch = "version " + std::to_string(version) + " (" + known->name + ") is recorded with sha256 " + sha +
                 ", this build carries " + known->sha256;
+        }
+    }
+    for (const Migration &m : m_migrations)
+    {
+        if (newer > 0 && 0 == applied.count(m.version))
+        {
+            mismatch = "version " + std::to_string(m.version) + " (" + m.name + ") is missing below version " +
+                std::to_string(newer) + " of a newer build";
         }
     }
     if (!mismatch.empty())
@@ -172,6 +193,11 @@ PgUserStore::Schema PgUserStore::verify(PgConn &c, std::vector<const Migration *
     }
     if (missing.empty())
     {
+        if (newer > 0 && !m_newerNoted.exchange(true))
+        {
+            frontLog(FrontLevel::INFO, "users store: the database has version %d of a newer build, which says that older "
+                "builds may go on", newer);
+        }
         return Schema::READY;
     }
     step = "schema not applied";
@@ -206,7 +232,17 @@ PgUserStore::Schema PgUserStore::apply(PgConn &c, const char *&step, std::string
         return Schema::FAILED;
     }
     if (Exec::OK != c.exec("CREATE TABLE IF NOT EXISTS gateway_schema_migrations (version INT PRIMARY KEY, "
-                           "name TEXT NOT NULL, sha256 TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+                           "name TEXT NOT NULL, sha256 TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now(), "
+                           "older_builds TEXT)",
+                        {}, t, r, error, false))
+    {
+        step = "schema table";
+        return Schema::FAILED;
+    }
+    // a table from before the column; looked up first, because the ALTER waits for every reader
+    if (Exec::OK != c.exec("DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = "
+                           "'gateway_schema_migrations'::regclass AND attname = 'older_builds' AND NOT attisdropped) THEN "
+                           "ALTER TABLE gateway_schema_migrations ADD COLUMN older_builds TEXT; END IF; END $$",
                         {}, t, r, error, false))
     {
         step = "schema table";
@@ -220,8 +256,9 @@ PgUserStore::Schema PgUserStore::apply(PgConn &c, const char *&step, std::string
     for (const Migration *m : missing)
     {
         const std::string script = std::string("BEGIN;\n") + m->sql +
-            "\nINSERT INTO gateway_schema_migrations (version, name, sha256) VALUES (" + std::to_string(m->version) +
-            ", '" + m->name + "', '" + m->sha256 + "');\nCOMMIT;";
+            "\nINSERT INTO gateway_schema_migrations (version, name, sha256, older_builds) VALUES (" +
+            std::to_string(m->version) + ", '" + m->name + "', '" + m->sha256 + "', '" + (m->olderBuilds ? "yes" : "no") +
+            "');\nCOMMIT;";
         if (Exec::OK != c.exec(script, {}, m_settings.schemaTimeoutMs, r, error, true))
         {
             step = "migration failed";

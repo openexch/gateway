@@ -29,8 +29,10 @@
 //   changes (pg::CauseLog). Until the schema is verified every call is UNAVAILABLE at once: a call never applies a migration, and
 //   neither the process start nor the core session waits for this.
 //   without it (oe-stream): never applies anything; each call verifies until the schema is there.
-// A recorded migration whose sha256 differs from the embedded one, or a recorded version this build does not know, is a
-// schema mismatch: every call is UNAVAILABLE, logged CRITICAL once (FrontLog), /health names it, and it is not tried
+// A recorded version above this build's last one is a newer build's. Its record says whether an older build may go on
+// (older_builds, from the migration file): only the exact word yes does, and only with every one of this build's own
+// migrations recorded. A recorded migration whose sha256 differs from the embedded one, or any other version this build
+// does not know, is a schema mismatch: every call is UNAVAILABLE, logged CRITICAL once (FrontLog), /health names it, and it is not tried
 // again before a restart. Nothing is ever applied over a mismatch.
 
 namespace openexchange { namespace gateway {
@@ -41,6 +43,7 @@ struct Migration
     const char *name;
     const char *sql;
     const char *sha256;
+    bool olderBuilds = false; // a build that does not know it may go on with a database that has it
 };
 // The embedded migrations, ascending (generated from db/migration at configure time).
 const std::vector<Migration> &embeddedMigrations();
@@ -112,6 +115,7 @@ private:
     std::vector<std::unique_ptr<PgConn>> m_conns;
     std::atomic<bool> m_schemaVerified{ false };
     std::atomic<bool> m_mismatch{ false };
+    std::atomic<bool> m_newerNoted{ false };
     std::atomic<bool> m_degraded{ false };
     std::atomic<int> m_connected{ 0 };
     std::atomic<std::uint64_t> m_failures{ 0 };

@@ -487,13 +487,15 @@ add_executable(gw_pg_tests unit/TestMain.cpp pg/PgStoreTest.cpp)
 target_include_directories(gw_pg_tests PRIVATE unit pg)
 target_link_libraries(gw_pg_tests PRIVATE gw_common)
 target_compile_options(gw_pg_tests PRIVATE ${GW_WARNINGS})
-# Controls for the registration deposits in the users store: each build has one rule of takeOpenFunding off (test-only
+# Controls for the users store: each build has one rule of PgUserStore.cpp off (test-only
 # defines, never in a binary) and must fail its case with the text.
 #   GW_NC_FUNDING_PEEK     a taken deposit is not noted as sent
 #   GW_NC_FUNDING_NO_LOCK  the row is read without its lock
+#   GW_NC_SCHEMA_ANSWER    a newer schema without an answer counts as one that says yes
 set(GW_USERS_PG_CONTROLS
     "GW_NC_FUNDING_PEEK|pg_taken_funding_stays_taken|a sent deposit is open after a stop"
-    "GW_NC_FUNDING_NO_LOCK|pg_open_funding_is_taken_once|one deposit for two gateways")
+    "GW_NC_FUNDING_NO_LOCK|pg_open_funding_is_taken_once|one deposit for two gateways"
+    "GW_NC_SCHEMA_ANSWER|pg_newer_schema_only_with_its_answer|a newer schema without an answer was taken")
 foreach(entry IN LISTS GW_USERS_PG_CONTROLS)
     string(REPLACE "|" ";" parts "${entry}")
     list(GET parts 0 define)
@@ -513,6 +515,9 @@ foreach(entry IN LISTS GW_USERS_PG_CONTROLS)
             PASS_REGULAR_EXPRESSION "${text}")
     endif()
 endforeach()
+# A migration file without a clear answer for older builds stops the configure.
+add_test(NAME migration.answer COMMAND "${CMAKE_COMMAND}" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/migration-answer"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/unit/MigrationAnswerTest.cmake")
 # Registrations with the user record (UserRecorder.h) against the same container.
 add_executable(gw_pg_record_tests unit/TestMain.cpp pg/UserRecordPgTest.cpp)
 target_include_directories(gw_pg_record_tests PRIVATE unit pg)
