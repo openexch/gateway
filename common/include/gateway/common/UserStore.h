@@ -1,6 +1,7 @@
 #ifndef GATEWAY_COMMON_USER_STORE_H
 #define GATEWAY_COMMON_USER_STORE_H
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -18,6 +19,7 @@ enum class StoreStatus : std::uint8_t
     OK,
     NOT_FOUND,
     CONFLICT,    // the username is taken (or a unique key collided)
+    NO_ID_LEFT,  // reserveUserId: every id of the range is given out
     UNAVAILABLE
 };
 const char *nameOf(StoreStatus s) noexcept;
@@ -30,6 +32,22 @@ struct StoredUser
     std::optional<std::string> tokenHash; // 32 raw bytes, absent after logout
     bool pending = false; // a registration nobody was told of (UserRecorder.h); findByUsername only
 };
+
+// The ids new users get: `last` is the highest one given out, 0 before the first.
+struct UserIdRange
+{
+    std::int64_t first = 0;
+    std::int64_t end = 0; // the highest one there is
+    std::int64_t last = 0;
+
+    std::int64_t left() const noexcept { return end - std::max(last, first - 1); }
+    int usedPercent() const noexcept
+    {
+        const std::int64_t all = end - first + 1;
+        return all <= 0 ? 0 : static_cast<int>((all - left()) * 100 / all);
+    }
+};
+inline constexpr int USER_IDS_WARN_PERCENT = 80;
 
 class UserStore
 {
@@ -49,6 +67,8 @@ public:
     virtual StoreStatus setToken(int worker, std::int64_t userId, const std::string &tokenHash) = 0;
     // Clears the token only while it is still this one (logout); NOT_FOUND when it was already rotated or cleared.
     virtual StoreStatus clearToken(int worker, std::int64_t userId, const std::string &tokenHash) = 0;
+    // Absent while it is not known (oe-stream never reads it).
+    virtual std::optional<UserIdRange> userIds() const { return std::nullopt; }
     // A short state for /health ("ready", "connecting", "schema mismatch: ...").
     virtual std::string state() const = 0;
 };

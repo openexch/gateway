@@ -49,6 +49,7 @@ inline constexpr const char *OVERLOADED = "OVERLOADED";
 inline constexpr const char *AUTH_UNAVAILABLE = "AUTH_UNAVAILABLE";
 inline constexpr const char *AUTH_BUSY = "AUTH_BUSY";
 inline constexpr const char *IDENTITY_STORE_INCONSISTENT = "IDENTITY_STORE_INCONSISTENT";
+inline constexpr const char *REGISTRATION_FULL = "REGISTRATION_FULL";
 inline constexpr const char *REGISTRATION_UNAVAILABLE = "REGISTRATION_UNAVAILABLE";
 inline constexpr const char *REGISTRATION_UNCONFIRMED = "REGISTRATION_UNCONFIRMED";
 inline constexpr const char *OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN";

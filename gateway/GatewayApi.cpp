@@ -627,6 +627,12 @@ void GatewayApi::registerUser(const Ex &ex)
                 finish(ex, route, api::error(409, api::code::CONFLICT, "username taken"));
                 return;
             }
+            if (StoreStatus::NO_ID_LEFT == st) // waiting does not help: no Retry-After
+            {
+                finish(ex, route, api::error(503, api::code::REGISTRATION_FULL,
+                    "this exchange takes no new accounts: every place is taken"));
+                return;
+            }
             if (StoreStatus::OK != st)
             {
                 finish(ex, route, storeFailure(st));
@@ -924,6 +930,11 @@ std::string GatewayApi::healthJson() const
         out += ",\"usersStore\":" + api::quote(m_deps.store->state()) + ",\"storeQueue\":" +
             std::to_string(m_deps.storePool->queued());
     }
+    if (const auto ids = nullptr == m_deps.store ? std::nullopt : m_deps.store->userIds())
+    {
+        out += ",\"userIds\":{\"left\":" + std::to_string(ids->left()) + ",\"usedPercent\":" +
+            std::to_string(ids->usedPercent()) + "}";
+    }
     if (nullptr != m_deps.record)
     {
         out += ",\"userRecord\":" + m_deps.record->healthJson();
@@ -997,6 +1008,13 @@ std::string GatewayApi::metrics(const std::string &p) const
         out += "# HELP " + p + "pg_auth_refused_total Users store calls refused because the queue was full.\n"
             "# TYPE " + p + "pg_auth_refused_total counter\n" + p + "pg_auth_refused_total " +
             std::to_string(m_deps.storePool->refused()) + "\n";
+    }
+    if (const auto ids = nullptr == m_deps.store ? std::nullopt : m_deps.store->userIds())
+    {
+        out += "# HELP " + p + "user_ids_left Ids left for new users; at 0 nobody can register.\n# TYPE " + p +
+            "user_ids_left gauge\n" + p + "user_ids_left " + std::to_string(ids->left()) + "\n";
+        out += "# HELP " + p + "user_ids_used_percent How much of the id range is given out.\n# TYPE " + p +
+            "user_ids_used_percent gauge\n" + p + "user_ids_used_percent " + std::to_string(ids->usedPercent()) + "\n";
     }
     if (nullptr != m_deps.record)
     {

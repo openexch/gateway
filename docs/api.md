@@ -112,6 +112,7 @@ Every 429 and every 503 from `oe-gateway` carries `Retry-After` in whole seconds
 | 503 | `OVERLOADED` | The gateway's command ring, request table or query budget is full. Nothing was sent. |
 | 503 | `AUTH_UNAVAILABLE` | The users store cannot answer and no cached answer is usable. |
 | 503 | `AUTH_BUSY` | The password hashing queue or the users store queue is full. |
+| 503 | `REGISTRATION_FULL` | The exchange takes no new accounts: every userId is given out. Existing users are not affected. No `Retry-After`. |
 | 503 | `REGISTRATION_UNAVAILABLE` | The user record cannot be written ([user-record.md](user-record.md)). No account was made. |
 | 503 | `REGISTRATION_UNCONFIRMED` | The registration was not confirmed: the account may exist. It cannot log in before the gateway has finished it. |
 | 503 | `IDENTITY_STORE_INCONSISTENT` | Registration refused: the users store handed out a userId the core already knows. |
@@ -219,6 +220,7 @@ written or funded and the answer is 503 `IDENTITY_STORE_INCONSISTENT` with `Retr
 | 500 | `INTERNAL` | `internal error` |
 | 503 | `AUTH_BUSY` | `too many logins and registrations at once`, `the users store queue is full` |
 | 503 | `AUTH_UNAVAILABLE` | `the users store cannot answer` |
+| 503 | `REGISTRATION_FULL` | `this exchange takes no new accounts: every place is taken` (no `Retry-After`) |
 | 503 | `REGISTRATION_UNAVAILABLE` | `registration is not available now: no account was made` (`Retry-After: 60`; only with `GATEWAY_USER_RECORD_DIR`) |
 | 503 | `REGISTRATION_UNCONFIRMED` | `the registration is not confirmed: log in with this username and password in a minute, and register again if the login is refused` (`Retry-After: 60`; only with `GATEWAY_USER_RECORD_DIR`) |
 | 503 | `IDENTITY_STORE_INCONSISTENT` | `registration is unavailable: the users store is behind the core` |

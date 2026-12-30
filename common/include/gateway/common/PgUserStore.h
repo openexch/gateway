@@ -70,6 +70,7 @@ public:
     StoreStatus setToken(int worker, std::int64_t userId, const std::string &tokenHash) override;
     StoreStatus clearToken(int worker, std::int64_t userId, const std::string &tokenHash) override;
     std::string state() const override;
+    std::optional<UserIdRange> userIds() const override;
 
     // Starts the schema thread (`migrate` only; once). Returns at once.
     void startSchema();
@@ -97,6 +98,8 @@ private:
     Schema apply(PgConn &c, const char *&step, std::string &error);
     void runSchema();
     void setReady();
+    void readUserIds(PgConn &c);
+    void noteUserIds(std::int64_t last);
     void note(const char *what, const std::string &detail);
 
     PgSettings m_settings;
@@ -114,6 +117,10 @@ private:
     // restart (the sequence goes on behind them)
     std::mutex m_returnedMutex;
     std::vector<std::int64_t> m_returned;
+    mutable std::mutex m_idsMutex;
+    std::optional<UserIdRange> m_ids;
+    int m_idsWarned = 0; // the percentage the last warning named
+    pg::WarnLimiter m_idsWarns;
     mutable std::mutex m_stateMutex;
     std::string m_state;
     std::atomic<bool> m_schemaStarted{ false };

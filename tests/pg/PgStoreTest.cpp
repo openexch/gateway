@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -184,32 +185,32 @@ TEST(pg_users_round_trip)
     CHECK_MSG(gwtest::schemaUp(s), s.state());
     std::int64_t id = 0;
     CHECK(StoreStatus::OK == s.reserveUserId(0, "alice", id));
-    CHECK(100000 == id);
+    CHECK(1000000 == id);
     const std::string t1 = hashOf("token-one");
     CHECK(StoreStatus::OK == s.insertUser(0, id, "alice", "pbkdf2$1000$AAAA$BBBB", t1));
-    CHECK(sql(url, "SELECT octet_length(token_hash) FROM users WHERE user_id = 100000") == "32");
+    CHECK(sql(url, "SELECT octet_length(token_hash) FROM users WHERE user_id = 1000000") == "32");
     std::int64_t other = 0;
     CHECK(StoreStatus::CONFLICT == s.reserveUserId(1, "alice", other)); // taken: no id consumed
-    CHECK(StoreStatus::OK == s.reserveUserId(1, "bob", other) && 100001 == other);
-    CHECK(StoreStatus::CONFLICT == s.insertUser(1, 100002, "alice", "pbkdf2$1000$AAAA$BBBB", hashOf("x")));
+    CHECK(StoreStatus::OK == s.reserveUserId(1, "bob", other) && 1000001 == other);
+    CHECK(StoreStatus::CONFLICT == s.insertUser(1, 1000002, "alice", "pbkdf2$1000$AAAA$BBBB", hashOf("x")));
     StoredUser u;
     CHECK(StoreStatus::OK == s.findByUsername(0, "alice", u));
-    CHECK(100000 == u.userId && u.username == "alice" && u.passwordHash == "pbkdf2$1000$AAAA$BBBB" && u.tokenHash == t1);
+    CHECK(1000000 == u.userId && u.username == "alice" && u.passwordHash == "pbkdf2$1000$AAAA$BBBB" && u.tokenHash == t1);
     CHECK(StoreStatus::NOT_FOUND == s.findByUsername(0, "nobody", u));
-    CHECK(StoreStatus::OK == s.findByToken(1, t1, u) && 100000 == u.userId);
+    CHECK(StoreStatus::OK == s.findByToken(1, t1, u) && 1000000 == u.userId);
     const std::string t2 = hashOf("token-two");
-    CHECK(StoreStatus::OK == s.setToken(0, 100000, t2));
+    CHECK(StoreStatus::OK == s.setToken(0, 1000000, t2));
     CHECK(StoreStatus::NOT_FOUND == s.findByToken(0, t1, u));
     CHECK(StoreStatus::OK == s.findByToken(0, t2, u));
-    CHECK(StoreStatus::NOT_FOUND == s.clearToken(0, 100000, t1)); // only the current token clears
-    CHECK(StoreStatus::OK == s.clearToken(0, 100000, t2));
+    CHECK(StoreStatus::NOT_FOUND == s.clearToken(0, 1000000, t1)); // only the current token clears
+    CHECK(StoreStatus::OK == s.clearToken(0, 1000000, t2));
     CHECK(StoreStatus::NOT_FOUND == s.findByToken(0, t2, u));
     CHECK(StoreStatus::OK == s.findByUsername(0, "alice", u) && !u.tokenHash);
     CHECK(StoreStatus::NOT_FOUND == s.setToken(0, 999999, t2));
     // the id the refused insert gave back goes first, then the sequence decides; an operator moving it is followed exactly
-    sql(url, "SELECT setval('demo_user_seq', 123456)");
-    CHECK(StoreStatus::OK == s.reserveUserId(0, "carol", id) && 100002 == id);
-    CHECK(StoreStatus::OK == s.reserveUserId(0, "carol", id) && 123457 == id);
+    sql(url, "SELECT setval('demo_user_seq', 1234560)");
+    CHECK(StoreStatus::OK == s.reserveUserId(0, "carol", id) && 1000002 == id);
+    CHECK(StoreStatus::OK == s.reserveUserId(0, "carol", id) && 1234561 == id);
     // the database refuses what the gateway would refuse
     PGconn *c = PQconnectdb(url.c_str());
     PGresult *r = PQexec(c, "INSERT INTO users (user_id, username, password_hash) VALUES (5, 'Bad Name', 'pbkdf2$x')");
@@ -227,7 +228,7 @@ TEST(pg_refused_registration_gives_its_id_back)
     std::int64_t a = 0;
     std::int64_t b = 0;
     CHECK(StoreStatus::OK == s.reserveUserId(0, "alice", a) && StoreStatus::OK == s.reserveUserId(0, "alice", b));
-    CHECK(100000 == a && 100001 == b); // both asked before either row was written
+    CHECK(1000000 == a && 1000001 == b); // both asked before either row was written
     CHECK(StoreStatus::OK == s.insertUser(0, a, "alice", "pbkdf2$1000$AAAA$BBBB", hashOf("a")));
     CHECK(StoreStatus::CONFLICT == s.insertUser(1, b, "alice", "pbkdf2$1000$AAAA$BBBB", hashOf("b")));
     for (int i = 0; i < 20; ++i)
@@ -237,13 +238,13 @@ TEST(pg_refused_registration_gives_its_id_back)
         CHECK_MSG(StoreStatus::OK == s.reserveUserId(i % 2, "bob", id) && b == id, std::to_string(id));
         s.returnUserId(id);
     }
-    CHECK(sql(url, "SELECT last_value FROM demo_user_seq") == "100001");
+    CHECK(sql(url, "SELECT last_value FROM demo_user_seq") == "1000001");
     std::int64_t id = 0;
     CHECK(StoreStatus::OK == s.reserveUserId(0, "bob", id) && b == id);
     CHECK(StoreStatus::OK == s.insertUser(0, id, "bob", "pbkdf2$1000$AAAA$BBBB", hashOf("c")));
     // an id that has a row is not free
     CHECK(StoreStatus::CONFLICT == s.insertUser(0, a, "carol", "pbkdf2$1000$AAAA$BBBB", hashOf("d")));
-    CHECK(StoreStatus::OK == s.reserveUserId(0, "carol", id) && 100002 == id);
+    CHECK(StoreStatus::OK == s.reserveUserId(0, "carol", id) && 1000002 == id);
 }
 
 TEST(pg_verify_only_and_mismatch)
@@ -303,6 +304,83 @@ TEST(pg_calls_never_apply_the_schema)
 }
 
 // A migration slower than the statement deadline of a call is applied in one try under its own.
+TEST(pg_user_id_range)
+{
+    // a database of the range before, and the gateway of that build still running on it while a new one migrates
+    const std::string url = freshDatabase("ids");
+    const std::vector<Migration> before{ embeddedMigrations().at(0) };
+    const auto started = [&](PgUserStore &s) {
+        s.startSchema();
+        CHECK(within([&] { return s.schemaReady(); }));
+    };
+    const auto add = [&](PgUserStore &s, const std::string &name) {
+        std::int64_t id = 0;
+        CHECK_MSG(StoreStatus::OK == s.reserveUserId(0, name, id), name);
+        CHECK_MSG(StoreStatus::OK == s.insertUser(0, id, name, "pbkdf2$x", hashOf(name)), name);
+        return id;
+    };
+    PgUserStore old(settingsFor(url), before);
+    started(old);
+    CHECK(100000 == add(old, "alice") && 100001 == add(old, "bob"));
+    std::int64_t kept = 0; // taken before the change, written after it
+    CHECK(StoreStatus::OK == old.reserveUserId(0, "carol", kept) && 100002 == kept);
+    {
+        PgUserStore s(settingsFor(url));
+        started(s);
+        CHECK(s.userIds() && 999'000'000 == s.userIds()->left() && 0 == s.userIds()->usedPercent());
+        const std::int64_t first = add(s, "dave");
+        CHECK_MSG(1'000'000 == first, std::to_string(first));
+        CHECK(998'999'999 == s.userIds()->left());
+        // the old one goes on: its open registration, a new one, and the login of users of either
+        CHECK(StoreStatus::OK == old.insertUser(0, kept, "carol", "pbkdf2$x", hashOf("carol")));
+        CHECK(1'000'001 == add(old, "erin"));
+        CHECK(1'000'002 == add(s, "frank"));
+        StoredUser u;
+        for (PgUserStore *store : { &old, &s })
+        {
+            for (const auto &[name, id] : std::map<std::string, std::int64_t>{ { "alice", 100000 }, { "bob", 100001 },
+                     { "carol", 100002 }, { "dave", 1'000'000 }, { "erin", 1'000'001 }, { "frank", 1'000'002 } })
+            {
+                CHECK_MSG(StoreStatus::OK == store->findByUsername(0, name, u) && id == u.userId, name);
+            }
+            CHECK(StoreStatus::OK == store->setToken(0, 100000, hashOf("new")));
+        }
+        // also over a new connection; only a restart makes the old build look at the schema again
+        sql(url, "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() AND "
+                 "pid <> pg_backend_pid()");
+        CHECK(within([&] { return StoreStatus::OK == old.findByUsername(0, "erin", u); }));
+        PgUserStore restarted(settingsFor(url), before);
+        restarted.startSchema();
+        CHECK(within([&] { return shows(restarted, "schema mismatch"); }));
+        CHECK(StoreStatus::UNAVAILABLE == restarted.findByUsername(0, "alice", u));
+        restarted.stopSchema(5000);
+        s.stopSchema(5000);
+    }
+    old.stopSchema(5000);
+    // 80 % of a small range: one line for each new percentage
+    sql(url, "ALTER SEQUENCE demo_user_seq MAXVALUE 1000009");
+    sql(url, "SELECT setval('demo_user_seq', 1000006)");
+    const std::string log = stderrOf([&] {
+        PgUserStore s(settingsFor(url));
+        started(s);
+        std::int64_t id = 0;
+        CHECK(StoreStatus::OK == s.reserveUserId(0, "zoe", id) && 1000007 == id);
+        CHECK(StoreStatus::OK == s.reserveUserId(0, "zoe", id) && StoreStatus::OK == s.reserveUserId(0, "zoe", id));
+        CHECK(0 == s.userIds()->left());
+        for (int i = 0; i < 3; ++i)
+        {
+            const StoreStatus st = s.reserveUserId(0, "zoe", id);
+            CHECK_MSG(StoreStatus::NO_ID_LEFT == st, nameOf(st));
+        }
+        CHECK(StoreStatus::CONFLICT == s.reserveUserId(0, "alice", id));
+        s.returnUserId(1000009); // one that is given back is used
+        CHECK(StoreStatus::OK == s.reserveUserId(0, "zoe", id) && 1000009 == id);
+        s.stopSchema(5000);
+    });
+    CHECK_MSG(3 == count(log, "of the user ids are given out") && 1 == count(log, "80% of the user ids"), log);
+    CHECK_MSG(1 == count(log, "every user id is given out"), log);
+}
+
 TEST(pg_migration_has_its_own_deadline)
 {
     const std::string url = freshDatabase("gw_slow");
@@ -360,7 +438,7 @@ TEST(pg_migration_past_deadline_rolled_back_and_retried)
     PQfinish(locker);
     CHECK_MSG(gwtest::schemaUp(s), s.state());
     CHECK(s.state() == "ready" && StoreStatus::NOT_FOUND == lookup(s));
-    CHECK(sql(url, "SELECT count(*) FROM gateway_schema_migrations") == "1");
+    CHECK(sql(url, "SELECT count(*) FROM gateway_schema_migrations") == std::to_string(embeddedMigrations().size()));
     CHECK(sql(url, "SELECT to_regclass('users') IS NOT NULL AND to_regclass('demo_user_seq') IS NOT NULL") == "t");
 }
 

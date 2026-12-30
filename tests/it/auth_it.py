@@ -162,10 +162,10 @@ def main():
         cluster.matching = session_it.Matching(args, bind_dir, ingress, args.work)
         bound = cluster.matching.bind(7)
         rc2, _ = session_it.probe(args, "gate", market=0, state="OPEN", reason="ADMIN")
-        # the core knows user 100000: the first id demo_user_seq hands out (a users database reset behind the core)
-        rc3, _ = session_it.probe(args, "deposit", user=100000, asset=0, amount=10 ** 8, rh=9, rl=2)
+        # the core knows user 1000000: the first id demo_user_seq hands out (a users database reset behind the core)
+        rc3, _ = session_it.probe(args, "deposit", user=1000000, asset=0, amount=10 ** 8, rh=9, rl=2)
         session_it.check(bound and limits and rc == 0 and rc2 == 0 and rc3 == 0,
-                         "core configured, ME feed bound, gate open, user 100000 funded")
+                         "core configured, ME feed bound, gate open, user 1000000 funded")
 
         # the users schema is applied in the background after the start
         def users_store():
@@ -186,15 +186,15 @@ def main():
             metrics = r.read().decode()
         session_it.check("\ngateway_user_id_conflict_total 1\n" in metrics, "gateway_user_id_conflict_total 1")
         status, body, raw = http(public, "/api/v2/auth/register", "POST", {"username": "alice", "password": "secret-1"})
-        session_it.check(status == 201 and body and body["userId"] == "100001" and body["funded"] is False,
-                         "the next id is unknown to the core: 201 with userId 100001", f"{status} {raw}")
+        session_it.check(status == 201 and body and body["userId"] == "1000001" and body["funded"] is False,
+                         "the next id is unknown to the core: 201 with userId 1000001", f"{status} {raw}")
         token = body["token"] if body else ""
 
         # ---- round trip
         status, body, raw = http(public, "/api/v2/auth/me", headers={"Authorization": f"Bearer {token}"})
-        session_it.check(status == 200 and body == {"userId": "100001", "username": "alice"}, "me with the demo token",
+        session_it.check(status == 200 and body == {"userId": "1000001", "username": "alice"}, "me with the demo token",
                          f"{status} {raw}")
-        stored = psql(pg, "SELECT encode(token_hash, 'hex') FROM users WHERE user_id = 100001")
+        stored = psql(pg, "SELECT encode(token_hash, 'hex') FROM users WHERE user_id = 1000001")
         import hashlib
         session_it.check(stored == hashlib.sha256(token.encode()).hexdigest(), "the users table holds SHA-256(token)",
                          stored)

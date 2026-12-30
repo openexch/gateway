@@ -22,6 +22,8 @@ class MemoryStore final : public UserStore
 public:
     std::mutex mutex;
     std::map<std::int64_t, StoredUser> users;
+    std::atomic<bool> full{ false }; // no user id is left
+    std::optional<UserIdRange> ids;
     std::int64_t nextId = 100000;
     std::vector<std::int64_t> returned; // ids of refused registrations, handed out first
     std::atomic<bool> down{ false };
@@ -44,6 +46,10 @@ public:
                 return StoreStatus::CONFLICT;
             }
         }
+        if (full)
+        {
+            return StoreStatus::NO_ID_LEFT;
+        }
         if (!returned.empty())
         {
             userId = returned.back();
@@ -53,6 +59,7 @@ public:
         userId = nextId++;
         return StoreStatus::OK;
     }
+    std::optional<UserIdRange> userIds() const override { return ids; }
     void returnUserId(std::int64_t userId) override
     {
         std::lock_guard<std::mutex> lock(mutex);

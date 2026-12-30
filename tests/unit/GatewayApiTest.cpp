@@ -502,6 +502,25 @@ TEST(api_identity_check)
     CHECK(rig.asked == (std::vector<std::int64_t>{ 100000, 100001 }));
 }
 
+TEST(api_no_user_id_left)
+{
+    Rig rig;
+    rig.store.ids = UserIdRange{ 1000, 1999, 1799 };
+    rig.start();
+    CHECK(201 == rig.post("/api/v2/auth/register", creds("alice", "secret-1")).status);
+    CHECK(rig.api->metrics("gateway_").find("gateway_user_ids_left 200\n") != std::string::npos);
+    CHECK(rig.api->metrics("gateway_").find("gateway_user_ids_used_percent 80\n") != std::string::npos);
+    CHECK(rig.api->healthJson().find("\"userIds\":{\"left\":200,\"usedPercent\":80}") != std::string::npos);
+    rig.store.full.store(true);
+    HttpResult r = rig.post("/api/v2/auth/register", creds("bobby", "secret-1"));
+    CHECK_MSG(503 == r.status && "REGISTRATION_FULL" == codeOf(r) && 0 == r.headers.count("retry-after"), what(r));
+    r = rig.post("/api/v2/auth/register", creds("alice", "secret-1"));
+    CHECK_MSG(409 == r.status, what(r));
+    CHECK(200 == rig.post("/api/v2/auth/login", creds("alice", "secret-1")).status);
+    CHECK(1000 == (UserIdRange{ 1000, 1999, 0 }.left()) && 0 == (UserIdRange{ 1000, 1999, 0 }.usedPercent()));
+    CHECK(0 == (UserIdRange{ 1000, 1999, 1999 }.left()) && 100 == (UserIdRange{ 1000, 1999, 1999 }.usedPercent()));
+}
+
 TEST(api_registration_with_a_record)
 {
     Rig rig;

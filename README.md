@@ -217,7 +217,7 @@ stop bound hit); 75 temporary; 78 configuration (set `RestartPreventExitStatus=7
   `GATEWAY_USER_RECORD_DIR` with `GATEWAY_USER_RECORD_CERTIFICATE` keeps a sealed second copy of the users on the
   gateway's host ([docs/user-record.md](docs/user-record.md)); a registration is then confirmed only when its record is
   on the disk. `oe-gateway` and `oe-stream` must come from the same release: a build that does not know the newest
-  migration reports `schema mismatch`.
+  migration goes on while it runs, and after a restart it reports `schema mismatch` and answers 503 to every login.
 - `dev`: only with `GATEWAY_ALLOW_DEV_AUTH=1`.
 
 A missing or bad key or secret file stops the process with exit 78. A credential is never read from a URL, and
@@ -238,6 +238,10 @@ cannot starve login or register. After a failed database connect, calls fail at 
 Runbook: a registration refused because the core knows the id (`gateway_user_id_conflict_total`) uses up that
 `demo_user_seq` value; one refused for another reason gives its id to the next registration (until a restart).
 Alert on any rise, and after a restore set the sequence above the highest userId the core knows.
+
+New users get ids from 1000000 to 999999999. `gateway_user_ids_left` and `gateway_user_ids_used_percent` show what is
+left, and the log warns from 80 % on; with none left, register answers 503 REGISTRATION_FULL and everybody who has an
+account goes on.
 
 ## REST API
 

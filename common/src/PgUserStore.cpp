@@ -41,6 +41,7 @@ const char *nameOf(StoreStatus s) noexcept
         case StoreStatus::OK: return "OK";
         case StoreStatus::NOT_FOUND: return "NOT_FOUND";
         case StoreStatus::CONFLICT: return "CONFLICT";
+        case StoreStatus::NO_ID_LEFT: return "NO_ID_LEFT";
         case StoreStatus::UNAVAILABLE: return "UNAVAILABLE";
     }
     return "?";
@@ -255,6 +256,10 @@ void PgUserStore::runSchema()
         if (connected && !m_schemaStop.load(std::memory_order_seq_cst))
         {
             s = apply(c, step, error);
+            if (Schema::READY == s)
+            {
+                readUserIds(c);
+            }
         }
         c.close();
         if (m_schemaStop.load(std::memory_order_acquire) || Schema::MISMATCH == s)
@@ -385,6 +390,17 @@ StoreStatus PgUserStore::reserveUserId(int worker, const std::string &username, 
                         { username }, m_settings.statementTimeoutMs, r, error, false))
     {
         returnUserId(returned);
+        if ("2200H" == c->lastSqlState()) // sequence_generator_limit_exceeded
+        {
+            m_failures.fetch_add(1, std::memory_order_relaxed);
+            std::uint64_t held = 0;
+            if (m_idsWarns.take(60'000'000'000, held))
+            {
+                frontLog(FrontLevel::CRITICAL, "users store: every user id is given out (demo_user_seq): no new user can "
+                    "register");
+            }
+            return StoreStatus::NO_ID_LEFT;
+        }
         note("reserve user id", error);
         return StoreStatus::UNAVAILABLE;
     }
@@ -394,7 +410,61 @@ StoreStatus PgUserStore::reserveUserId(int worker, const std::string &username, 
         return StoreStatus::CONFLICT;
     }
     userId = std::atoll(PQgetvalue(r.get(), 0, 0));
+    if (0 == returned)
+    {
+        if (!userIds())
+        {
+            readUserIds(*c); // another process applied the schema
+        }
+        noteUserIds(userId);
+    }
     return StoreStatus::OK;
+}
+
+// A failure leaves the range unknown: nothing but the warning and its numbers needs it.
+void PgUserStore::readUserIds(PgConn &c)
+{
+    Result r;
+    std::string error;
+    if (Exec::OK != c.exec("SELECT s.seqmin, s.seqmax, CASE WHEN q.is_called THEN q.last_value ELSE 0 END FROM "
+                           "pg_sequence s, demo_user_seq q WHERE s.seqrelid = 'demo_user_seq'::regclass",
+                        {}, m_settings.statementTimeoutMs, r, error, false) || 1 != PQntuples(r.get()))
+    {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_idsMutex);
+        m_ids = UserIdRange{ std::atoll(PQgetvalue(r.get(), 0, 0)), std::atoll(PQgetvalue(r.get(), 0, 1)), 0 };
+    }
+    noteUserIds(std::atoll(PQgetvalue(r.get(), 0, 2)));
+}
+
+// The highest id given out, and a WARN for each percent from USER_IDS_WARN_PERCENT on.
+void PgUserStore::noteUserIds(std::int64_t last)
+{
+    UserIdRange ids;
+    {
+        std::lock_guard<std::mutex> lock(m_idsMutex);
+        if (!m_ids)
+        {
+            return;
+        }
+        m_ids->last = std::max(m_ids->last, last);
+        ids = *m_ids;
+        if (ids.usedPercent() < USER_IDS_WARN_PERCENT || ids.usedPercent() <= m_idsWarned)
+        {
+            return;
+        }
+        m_idsWarned = ids.usedPercent();
+    }
+    frontLog(FrontLevel::WARN, "users store: %d%% of the user ids are given out, %lld are left (demo_user_seq): no new "
+        "user can register without one", ids.usedPercent(), static_cast<long long>(ids.left()));
+}
+
+std::optional<UserIdRange> PgUserStore::userIds() const
+{
+    std::lock_guard<std::mutex> lock(m_idsMutex);
+    return m_ids;
 }
 
 void PgUserStore::returnUserId(std::int64_t userId)
