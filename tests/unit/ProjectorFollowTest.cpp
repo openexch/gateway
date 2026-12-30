@@ -351,6 +351,27 @@ TEST(source_choice_avoids_the_leader)
     CHECK(pick && 1 == *pick);
 }
 
+TEST(source_choice_takes_the_nearest_memo)
+{
+    std::vector<SourceView> v(3);
+    v[0].role = NodeRole::FOLLOWER;
+    v[1].role = NodeRole::LEADER;
+    v[2].role = NodeRole::FOLLOWER;
+    v[0].readTo = 1'000;
+    v[1].readTo = 9'000;
+    v[2].readTo = 8'000;
+    auto pick = chooseSource(v, 0, std::nullopt);
+    CHECK(pick && 2 == *pick); // the follower read last, and not the leader
+    v[2].blockedUntilNs = 100;
+    pick = chooseSource(v, 50, std::nullopt);
+    CHECK(pick && 0 == *pick); // it backs off: the other follower goes on
+    CHECK(!betterSourceAvailable(v, 200, 0)); // a nearer memo is no reason to leave a source that delivers
+    v[2].blockedUntilNs = 0;
+    v[0].readTo = 8'000;
+    pick = chooseSource(v, 0, std::nullopt);
+    CHECK(pick && 0 == *pick); // equal: the configured order
+}
+
 TEST(leader_waits_for_a_backing_off_follower)
 {
     std::vector<SourceView> v(3);

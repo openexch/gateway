@@ -174,7 +174,7 @@ std::optional<std::size_t> chooseSource(const std::vector<SourceView> &sources, 
         {
             continue; // another source can still be read once its back-off ends: it is waited for
         }
-        if (tier < bestTier)
+        if (tier < bestTier || (tier == bestTier && sources[i].readTo > sources[*best].readTo))
         {
             best = i;
             bestTier = tier;
