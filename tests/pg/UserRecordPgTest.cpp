@@ -674,6 +674,117 @@ TEST(record_finds_a_row_of_another_process)
     whole(url, dir, key);
 }
 
+TEST(record_commits_are_durable)
+{
+    const std::string url = migrated("rec_durable");
+    sql(url, "ALTER DATABASE rec_durable SET synchronous_commit = off");
+    gwtest::seenCommits(url);
+    TempDir dir;
+    ReaderKey key;
+    Running run(settingsFor(url, dir.path, key));
+    CHECK_MSG(run.ready(), run.r.view().state);
+    CHECK(RegisterStatus::DONE == run.add(100, "alice"));
+    CHECK_MSG("on" == sql(url, gwtest::SEEN_COMMITS), "a registration's commit does not wait for the disk: " +
+        sql(url, gwtest::SEEN_COMMITS));
+}
+
+// The open file is taken away, replaced or written over while the gateway runs: it is not written on unseen.
+TEST(record_open_file_goes_away)
+{
+    const std::string url = migrated("rec_away");
+    TempDir dir;
+    ReaderKey key;
+    auto s = settingsFor(url, dir.path, key);
+    s.lookMs = 50;
+    Running run(std::move(s));
+    const auto day = [&] { // every row is in the file and its day record with it: nothing but looks is due
+        return within([&] {
+            const auto files = dir.files();
+            return run.r.view().ok && !files.empty() && !readRecords(files.back(), key).of('D').empty();
+        });
+    };
+    CHECK_MSG(day(), run.r.view().state);
+    CHECK(RegisterStatus::DONE == run.add(100, "alice"));
+    const std::string first = dir.files().back();
+    CHECK(0 == ::unlink(first.c_str()));
+    CHECK_MSG(within([&] { return 1 == dir.files().size() && first != dir.files()[0]; }),
+        "the file is gone and the record says " + run.r.healthJson());
+    if (dir.files().empty())
+    {
+        return;
+    }
+    CHECK_MSG(day(), run.r.view().state);
+    whole(url, dir, key);
+    // another file under the same name, with the same content: the next record goes into that one
+    const std::string path = dir.files().back();
+    const std::string copy = gwtest::readFile(path);
+    gwtest::writeFile(dir.path + "/copy", copy);
+    CHECK(0 == ::rename((dir.path + "/copy").c_str(), path.c_str()));
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    CHECK(run.ready());
+    CHECK(RegisterStatus::DONE == run.add(101, "bob"));
+    CHECK(1 == dir.files().size());
+    whole(url, dir, key);
+    // an older copy written over it
+    CHECK(day());
+    gwtest::writeFile(path, copy);
+    CHECK_MSG(within([&] { return 2 == dir.files().size(); }), "an older copy went on: " + run.r.healthJson());
+    CHECK_MSG(day(), run.r.view().state);
+    CHECK(RegisterStatus::DONE == run.add(102, "carol"));
+    whole(url, dir, key);
+    CHECK_MSG(copy == gwtest::readFile(path), "the older copy was changed");
+}
+
+// The file was put back from an older copy: rows that carry its id are not in it. It stays, and a new one gets every row.
+TEST(record_older_copy_of_the_file)
+{
+    const std::string url = migrated("rec_copy");
+    TempDir dir;
+    ReaderKey key;
+    std::string copies[2]; // with the head and a day record only, and with one user of two
+    for (std::string &copy : copies)
+    {
+        Running run(settingsFor(url, dir.path, key));
+        CHECK_MSG(run.ready() && within([&] { return run.r.view().records > 0; }), run.r.view().state);
+        CHECK(run.r.stop(5000));
+        copy = gwtest::readFile(dir.files()[0]);
+        Running next(settingsFor(url, dir.path, key));
+        CHECK_MSG(next.ready(), next.r.view().state);
+        const bool alice = "0" == sql(url, "SELECT count(*) FROM users");
+        CHECK(RegisterStatus::DONE == next.add(alice ? 100 : 101, alice ? "alice" : "bob"));
+        CHECK(next.r.stop(5000));
+    }
+    const std::string name = dir.files()[0].substr(dir.files()[0].rfind('/'));
+    int n = 0;
+    for (const std::string &copy : copies)
+    {
+        TempDir d;
+        gwtest::writeFile(d.path + name, copy);
+        sql(url, "UPDATE users SET recorded_in = '" + readRecords(d.path + name, key).records[0].str("file") + "'");
+        {
+            Running run(settingsFor(url, d.path, key));
+            CHECK_MSG(run.ready(), run.r.view().state);
+            CHECK_MSG(2 == d.files().size(), "an older copy of the file was gone on with");
+            CHECK(RegisterStatus::DONE == run.add(110 + n, "more_" + std::to_string(n)));
+            CHECK(run.r.stop(5000));
+        }
+        whole(url, d, key);
+        CHECK_MSG(copy == gwtest::readFile(d.path + name), "the older copy was changed");
+        Running again(settingsFor(url, d.path, key));
+        CHECK_MSG(again.ready(), "the next start: " + again.r.view().state);
+        CHECK(2 == d.files().size());
+        ++n;
+    }
+    // its users count as before: a table without them is not written on
+    TempDir d;
+    gwtest::writeFile(d.path + name, copies[1]);
+    const std::string empty = migrated("rec_copy_new");
+    sql(empty, "INSERT INTO user_record_files (file, users) SELECT '" +
+        readRecords(d.path + name, key).records[0].str("file") + "', 2");
+    Running run(settingsFor(empty, d.path, key));
+    refuses(run, empty, d);
+}
+
 // An error text of the server can show the row; the log and /health get none of it.
 TEST(record_errors_name_nobody)
 {

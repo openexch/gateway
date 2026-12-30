@@ -30,7 +30,8 @@
 // A record always has its row, so a file with users the table lacks means another table: a new database, or one put
 // back from an older backup. Nobody is registered then, because the names and ids in the file are taken; the
 // users have to be loaded from the file. The same holds for a file that is damaged or for another key, before a new one is
-// made beside it. The database's user_record_files says how many user records it knows of, and
+// made beside it. A file with fewer users than the database knows of it was put back from an older copy: it is set aside,
+// and a new one gets every row. The database's user_record_files says how many user records it knows of, and
 // each write is announced there first, so a process killed in between is not taken for that.
 //
 // All of it runs on one thread (gw-users-rec) with a connection of its own. Login, logout and token lookups never wait
@@ -119,7 +120,7 @@ private:
     Missing findFile(std::string &why);
     void opened();
     Missing checkUsers(std::string &why);
-    Missing checkUsers(const std::string &file, std::uint64_t has, std::string &why);
+    Missing checkUsers(const std::string &file, std::uint64_t has, std::uint64_t &known, std::string &why);
     RegisterStatus registerNow(const NewUser &user);
     // What the next `step` rows behind `from` hold.
     struct Step

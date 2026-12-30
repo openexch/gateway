@@ -351,6 +351,30 @@ bool UserRecordFile::changed() const
     return list(names, error) && names != m_names;
 }
 
+bool UserRecordFile::inPlace() const
+{
+    struct stat mine {};
+    struct stat there {};
+    char length[8];
+    return 0 == ::fstat(m_fd, &mine) && 0 == ::lstat(m_path.c_str(), &there) && mine.st_dev == there.st_dev
+        && mine.st_ino == there.st_ino && readAt(m_fd, length, sizeof(length), COMMITTED_AT)
+        && unlittle(length, 8) == m_committed;
+}
+
+void UserRecordFile::setAside()
+{
+    std::vector<Earlier> earlier = std::move(m_earlier);
+    std::vector<std::string> names = std::move(m_names);
+    if (m_users > 0)
+    {
+        earlier.insert(earlier.begin(), Earlier{ m_id, m_users });
+    }
+    close();
+    m_earlier = std::move(earlier);
+    m_names = std::move(names);
+    m_found = true;
+}
+
 bool UserRecordFile::find(std::int64_t genesisId, std::string &error)
 {
     close();
@@ -410,6 +434,7 @@ bool UserRecordFile::find(std::int64_t genesisId, std::string &error)
             }
 #endif
             m_fd = std::exchange(file.fd, -1);
+            m_path = m_dir + "/" + name;
             m_id = s.id;
             m_committed = s.committed;
             m_sequence = s.sequence;
@@ -480,6 +505,7 @@ bool UserRecordFile::create(std::int64_t genesisId, std::string &error)
         return false;
     }
     m_fd = fd;
+    m_path = path;
     m_id = id;
     m_committed = committed;
     m_sequence = 0;

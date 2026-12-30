@@ -526,12 +526,14 @@ target_compile_options(gw_pg_record_tests PRIVATE ${GW_WARNINGS})
 # Its controls: the recorder built with one rule off (test-only defines, never in a binary); the case must fail with the text.
 #   GW_NC_RECORD_ANY_TABLE    a file with users the table lacks is written on
 #   GW_NC_RECORD_NO_ANNOUNCE  a write that was announced and not marked counts as users the table lacks
+#   GW_NC_RECORD_OLDER_COPY   a file with fewer users than the database knows of it is written on
 foreach(entry IN ITEMS
     "GW_NC_RECORD_ANY_TABLE|record_empty_table_beside_a_full_copy|registration open beside a copy"
     "GW_NC_RECORD_ANY_TABLE|record_older_table_beside_a_full_copy|registration open beside a copy"
     "GW_NC_RECORD_ANY_TABLE|record_new_key_beside_a_table_that_lacks_users|registration open beside a copy"
     "GW_NC_RECORD_ANY_TABLE|record_damaged_file_beside_an_empty_table|registration open beside a copy"
-    "GW_NC_RECORD_NO_ANNOUNCE|record_killed_at_every_step|committed: the user record has users that the database lacks")
+    "GW_NC_RECORD_NO_ANNOUNCE|record_killed_at_every_step|committed: the user record has users that the database lacks"
+    "GW_NC_RECORD_OLDER_COPY|record_older_copy_of_the_file|an older copy of the file was gone on with")
     string(REPLACE "|" ";" parts "${entry}")
     list(GET parts 0 define)
     list(GET parts 1 case)

@@ -244,7 +244,7 @@ UserRecorder::Missing UserRecorder::ready(std::string &why)
     if (!m_pg.ok())
     {
         m_checked = false; // it may be another database, or an older state of it
-        if (!m_pg.connect(m_s.pg.url, m_s.pg.statementTimeoutMs, error))
+        if (!m_pg.connect(m_s.pg.url, m_s.pg.statementTimeoutMs, error, { pg::RAISE_SYNCHRONOUS_COMMIT }))
         {
             why = "database: " + error;
             return Missing::DATABASE;
@@ -275,23 +275,41 @@ UserRecorder::Missing UserRecorder::ready(std::string &why)
     return Missing::NOTHING;
 }
 
-// Has the table every user of the open file, and of those before it that may have others?
+// Has the table every user of the open file, and of those before it that may have others? Sets the open file aside when it
+// has fewer than the database knows of it: rows that carry its id are not in it.
 UserRecorder::Missing UserRecorder::checkUsers(std::string &why)
 {
+    std::uint64_t known = 0;
     for (const UserRecordFile::Earlier &f : m_file.earlier())
     {
-        const Missing m = checkUsers(f.id, f.users, why);
+        const Missing m = checkUsers(f.id, f.users, known, why);
         if (Missing::NOTHING != m)
         {
             return m;
         }
     }
-    return m_file.isOpen() ? checkUsers(m_file.id(), m_file.users(), why) : Missing::NOTHING;
+    if (!m_file.isOpen())
+    {
+        return Missing::NOTHING;
+    }
+    const Missing m = checkUsers(m_file.id(), m_file.users(), known, why);
+#ifndef GW_NC_RECORD_OLDER_COPY
+    if (Missing::NOTHING == m && m_file.users() < known)
+    {
+        frontLog(FrontLevel::CRITICAL, "user record: file %s has %llu user records and the database knows of %llu: it is an "
+            "older copy; every row is written into a new file", m_file.id().c_str(),
+            static_cast<unsigned long long>(m_file.users()), static_cast<unsigned long long>(known));
+        m_file.setAside();
+    }
+#endif
+    return m;
 }
 
-// Has the table the users of this file, which has `has` user records? Known are the records of user_record_files, and those of the one write it
-// announces when all of these rows are there: the process was killed, or its answer lost, behind that write.
-UserRecorder::Missing UserRecorder::checkUsers(const std::string &file, std::uint64_t has, std::string &why)
+// Has the table the users of this file, which has `has` user records? `known` are the records of user_record_files; those
+// of the one write it announces count too when all of these rows are there: the process was killed, or its answer lost,
+// behind that write.
+UserRecorder::Missing UserRecorder::checkUsers(const std::string &file, std::uint64_t has, std::uint64_t &known,
+    std::string &why)
 {
     Result r;
     std::string error;
@@ -302,7 +320,7 @@ UserRecorder::Missing UserRecorder::checkUsers(const std::string &file, std::uin
         why = "database: " + error;
         return Missing::DATABASE;
     }
-    const auto known = static_cast<std::uint64_t>(std::atoll(PQgetvalue(r.get(), 0, 0)));
+    known = static_cast<std::uint64_t>(std::atoll(PQgetvalue(r.get(), 0, 0)));
 #ifdef GW_NC_RECORD_NO_ANNOUNCE
     const std::uint64_t writing = 0;
 #else
@@ -533,9 +551,18 @@ bool UserRecorder::day()
     return true;
 }
 
-// A row this process did not write (an older gateway beside it during an update, a person): one index lookup.
+// The open file itself, and a row this process did not write (an older gateway beside it during an update, a person): one
+// index lookup.
 void UserRecorder::look()
 {
+    if (!m_file.inPlace())
+    {
+        frontLog(FrontLevel::CRITICAL, "user record: file %s was removed, replaced or written over by somebody else; the "
+            "files are looked for again", m_file.id().c_str());
+        fillFromStart(0);
+        m_file.close();
+        return;
+    }
     Result r;
     std::string error;
     if (Exec::OK != exec("SELECT EXISTS (SELECT 1 FROM users WHERE recorded_in IS NULL)", {}, r, error))

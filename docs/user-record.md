@@ -49,13 +49,18 @@ can register (503 `REGISTRATION_UNAVAILABLE`), because the names and ids in the 
 keeps in `user_record_files` how many user records of a file it knows and whose the next ones are, so a gateway that was
 killed between the record and the row's mark goes on by itself. A load reads the whole file, fills an empty `users` table
 and, in the same transaction, writes the file's id and its number of `U` records into `user_record_files` (`writing` empty).
-The gateway looks again on its own; it needs no restart.
+The gateway looks again on its own; it needs no restart. A database put back from a backup needs one step more before a
+gateway starts on it: its open registration deposits ([README](../README.md#rest-api)).
 
 A new certificate, or a newest file that is damaged, gets a new file, and the old one stays as it is. Before the new file
 is made, the old one's users are asked for in the same way, and those of the files before it back to one with a `D` record;
 of a damaged file those count that can still be read, and at least one. When the damaged file itself cannot be loaded, load
 a whole copy of it. If there is none, move it out of the directory: the gateway then judges by the files that are left.
 Files of another genesis do not count.
+
+A file that has fewer users than the database knows of it was put back from an older copy: it stays as it is, and a new one
+gets every row. When the open file is removed, replaced or written over while the gateway runs, the gateway notices it
+within a minute and looks for its files again as at a start.
 
 So a new directory, a new certificate or another genesis gets a file with all users. An account finished this way has no
 registration deposit.

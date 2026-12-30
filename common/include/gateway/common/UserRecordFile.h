@@ -90,6 +90,11 @@ public:
     // Empty once the open file has a DAY record itself.
     const std::vector<Earlier> &earlier() const noexcept { return m_earlier; }
     bool changed() const; // files came or went since find()
+    // Is the open file still the one its path names, as this process left it? Not when it was removed, replaced or
+    // written over.
+    bool inPlace() const;
+    // Leaves the open file as it is and counts it with the earlier ones: create() makes the next one.
+    void setAside();
     bool isOpen() const noexcept { return m_fd >= 0; }
     void close();
 
@@ -133,6 +138,7 @@ private:
     std::shared_ptr<const RecordSeal> m_seal;
     Io m_io;
     int m_fd = -1;
+    std::string m_path; // of the open file
     std::string m_id;
     std::uint64_t m_committed = 0;
     std::uint64_t m_sequence = 0;
