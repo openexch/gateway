@@ -108,7 +108,7 @@ private:
     void readUserIds(PgConn &c);
     void readSentFunding(PgConn &c);
     void noteUserIds(std::int64_t last);
-    void note(const char *what, const std::string &detail);
+    void note(const char *what, const std::string &error);
 
     PgSettings m_settings;
     std::vector<Migration> m_migrations;

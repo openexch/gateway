@@ -20,6 +20,12 @@ using pg::Exec;
 using pg::nowNs;
 using pg::Result;
 
+// The server's DETAIL line may show a row (its name and hash): the first line only goes to a log or to health.
+std::string firstLine(const std::string &error)
+{
+    return error.substr(0, error.find('\n'));
+}
+
 std::string unhex(const char *text)
 {
     std::string out;
@@ -62,8 +68,9 @@ PgUserStore::~PgUserStore()
     stopSchema(5000);
 }
 
-void PgUserStore::note(const char *what, const std::string &detail)
+void PgUserStore::note(const char *what, const std::string &error)
 {
+    const std::string detail = firstLine(error);
     m_failures.fetch_add(1, std::memory_order_relaxed);
     m_degraded.store(true, std::memory_order_release);
     {
@@ -285,7 +292,8 @@ void PgUserStore::runSchema()
         // session, and with it the advisory lock, when this host is gone.
         m_schemaConnecting.store(true, std::memory_order_seq_cst);
         const bool connected = c.connect(m_settings.url, m_settings.schemaTimeoutMs, error,
-            { "SET tcp_keepalives_idle = 30", "SET tcp_keepalives_interval = 10", "SET tcp_keepalives_count = 3" },
+            { "SET tcp_keepalives_idle = 30", "SET tcp_keepalives_interval = 10", "SET tcp_keepalives_count = 3",
+                pg::RAISE_SYNCHRONOUS_COMMIT },
             m_settings.statementTimeoutMs,
             { { "keepalives", "1" }, { "keepalives_idle", "5" }, { "keepalives_interval", "2" },
                 { "keepalives_count", "3" } });
@@ -312,6 +320,7 @@ void PgUserStore::runSchema()
             return;
         }
         m_failures.fetch_add(1, std::memory_order_relaxed);
+        error = firstLine(error);
         {
             std::lock_guard<std::mutex> lock(m_stateMutex);
             m_state = std::string("schema not applied, retrying: ") + step + ": " + error;
@@ -372,7 +381,8 @@ PgConn *PgUserStore::ready(int worker)
         }
         m_connectAttempts.fetch_add(1, std::memory_order_relaxed);
         std::string error;
-        if (!c.connect(m_settings.url, m_settings.statementTimeoutMs, error))
+        // a deposit noted as sent must still be noted after a crash of the server
+        if (!c.connect(m_settings.url, m_settings.statementTimeoutMs, error, { pg::RAISE_SYNCHRONOUS_COMMIT }))
         {
             m_retryAtNs.store(nowNs() + m_settings.retryMs * 1'000'000, std::memory_order_release);
             note("connect failed", error);
@@ -595,7 +605,7 @@ void PgUserStore::readSentFunding(PgConn &c)
                         m_settings.statementTimeoutMs, r, error, false) || 1 != PQntuples(r.get()))
     {
         frontLog(FrontLevel::WARN, "users store: the registration deposits whose end is not known were not counted: %s",
-            error.c_str());
+            firstLine(error).c_str());
         return;
     }
     m_sentFunding.store(std::atoll(PQgetvalue(r.get(), 0, 0)), std::memory_order_relaxed);

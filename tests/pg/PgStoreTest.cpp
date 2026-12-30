@@ -517,6 +517,60 @@ TEST(pg_taken_funding_stays_taken)
     next.stopSchema(5000);
 }
 
+// A note that a deposit was sent has to outlive a crash of the server: a session of the store raises
+// synchronous_commit when the database has it off.
+TEST(pg_users_commits_are_durable)
+{
+    const std::string url = freshDatabase("users_durable");
+    {
+        PgUserStore s(settingsFor(url));
+        CHECK_MSG(gwtest::schemaUp(s), s.state());
+        s.stopSchema(5000);
+    }
+    sql(url, "ALTER DATABASE users_durable SET synchronous_commit = off");
+    gwtest::seenCommits(url);
+    sql(url, "INSERT INTO users (user_id, username, password_hash) VALUES (1, 'other', 'pbkdf2$x')");
+    CHECK_MSG("off" == sql(url, gwtest::SEEN_COMMITS), "the setting of another session: " + sql(url, gwtest::SEEN_COMMITS));
+    sql(url, "DELETE FROM seen_commits");
+    PgUserStore s(settingsFor(url));
+    CHECK_MSG(gwtest::schemaUp(s), s.state());
+    std::int64_t id = 0;
+    std::vector<std::int32_t> taken;
+    CHECK(StoreStatus::OK == s.reserveUserId(0, "alice", id));
+    CHECK(StoreStatus::OK == s.insertUser(0, id, "alice", "pbkdf2$x", hashOf("alice")));
+    CHECK(StoreStatus::OK == s.noteFunding(0, id, 1, FundingNote::OPEN));
+    CHECK(StoreStatus::OK == s.takeOpenFunding(1, id, { 1 }, taken) && 1 == taken.size());
+    CHECK_MSG("on" == sql(url, gwtest::SEEN_COMMITS), "a users commit does not wait for the disk: " +
+        sql(url, gwtest::SEEN_COMMITS));
+    s.stopSchema(5000);
+}
+
+// An error text of the server can show a row; the log and the store's state get none of it.
+TEST(pg_users_errors_name_nobody)
+{
+    std::string said;
+    const std::string log = stderrOf([&] {
+        const std::string url = freshDatabase("users_quiet");
+        PgUserStore s(settingsFor(url));
+        CHECK_MSG(gwtest::schemaUp(s), s.state());
+        sql(url, "ALTER TABLE users ADD CONSTRAINT refuses CHECK (username <> 'mallory')");
+        CHECK(StoreStatus::UNAVAILABLE == s.insertUser(0, 100, "mallory", "pbkdf2$x", hashOf("mallory")));
+        said = s.state();
+        s.stopSchema(5000);
+        // a migration that meets rows it cannot take
+        const std::string other = freshDatabase("users_quiet_schema");
+        PgUserStore m(settingsFor(other), { Migration{ 1, "unique", "CREATE TABLE users (username TEXT);\n"
+            "INSERT INTO users VALUES ('mallory'), ('mallory');\nCREATE UNIQUE INDEX one ON users (username);", "sha" } });
+        m.startSchema();
+        CHECK_MSG(within([&] { return shows(m, "migration failed"); }), m.state());
+        said += m.state();
+        m.stopSchema(5000);
+    });
+    CHECK_MSG(std::string::npos != said.find("violates check constraint") &&
+        std::string::npos != said.find("could not create unique index"), said);
+    CHECK_MSG(std::string::npos == (log + said).find("mallory"), "a user's name in " + log + said);
+}
+
 TEST(pg_migration_has_its_own_deadline)
 {
     const std::string url = freshDatabase("gw_slow");

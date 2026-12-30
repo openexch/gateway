@@ -339,6 +339,16 @@ remembers a request only for a while and a later one could credit twice: `funded
 not booked: it is noted in the user's row (`open_funding`), sent again within half a minute and otherwise at the next
 login. Before each such send the note moves to `sent_funding`, which no gateway sends again.
 
+Runbook: a users database that was put back from a backup can have a deposit in `open_funding` that was sent since. Before a
+gateway starts on it, note all of them as sent:
+
+```sql
+UPDATE users SET sent_funding = ARRAY(SELECT unnest(sent_funding) UNION SELECT unnest(open_funding)), open_funding = '{}'
+WHERE open_funding <> '{}';
+```
+
+Users loaded from the user record ([docs/user-record.md](docs/user-record.md)) need nothing: their rows have no notes.
+
 ## User stream
 
 `oe-stream` serves each user's own orders, fills and balances over WebSocket at `/ws/v2`, from its own
