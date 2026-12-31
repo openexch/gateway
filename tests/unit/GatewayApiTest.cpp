@@ -49,8 +49,41 @@ enum class CoreMode
     NOT_OWNER     // an OrderReject NOT_OWNER: the credential may not act for the user
 };
 
+// Answers each registration with `status`; the row goes to the store as the recorder's would.
+struct FakeRecord : UserRecord
+{
+    MemoryStore *store = nullptr;
+    std::atomic<RegisterStatus> status{ RegisterStatus::DONE };
+    std::atomic<bool> full{ false };
+    std::atomic<bool> silent{ false }; // a disk that does not answer
+
+    bool registerUser(NewUser u, std::function<void(RegisterStatus)> done) override
+    {
+        if (full.load())
+        {
+            return false;
+        }
+        if (silent.load())
+        {
+            return true;
+        }
+        const RegisterStatus st = status.load();
+        if (RegisterStatus::DONE == st || RegisterStatus::NOT_CONFIRMED == st)
+        {
+            std::lock_guard<std::mutex> l(store->mutex);
+            StoredUser row{ u.userId, u.username, u.passwordHash, u.tokenHash, RegisterStatus::DONE != st };
+            store->users[u.userId] = row;
+        }
+        done(st);
+        return true;
+    }
+    std::string healthJson() const override { return "{\"ok\":true}"; }
+    std::string metrics(const std::string &p) const override { return p + "user_record_ok 1\n"; }
+};
+
 struct Rig
 {
+    std::optional<FakeRecord> record; // set: registrations go through it
     GatewaySettings g;
     MemoryStore store;
     std::unique_ptr<WorkPool> storePool;
@@ -101,6 +134,11 @@ struct Rig
         d.store = &store;
         d.storePool = storePool.get();
         d.hashPool = hashPool.get();
+        if (record)
+        {
+            record->store = &store;
+            d.record = &*record;
+        }
         d.askCore = [this](session::Command c, std::function<void(const session::Outcome &)> done) {
             if (CoreMode::RING_FULL == coreMode.load())
             {
@@ -462,6 +500,58 @@ TEST(api_identity_check)
     r = rig.post("/api/v2/auth/register", creds("alice", "secret-1"));
     CHECK_MSG(201 == r.status && str(body(r), "userId") == "100001", what(r));
     CHECK(rig.asked == (std::vector<std::int64_t>{ 100000, 100001 }));
+}
+
+TEST(api_no_user_id_left)
+{
+    Rig rig;
+    rig.store.ids = UserIdRange{ 1000, 1999, 1799 };
+    rig.start();
+    CHECK(201 == rig.post("/api/v2/auth/register", creds("alice", "secret-1")).status);
+    CHECK(rig.api->metrics("gateway_").find("gateway_user_ids_left 200\n") != std::string::npos);
+    CHECK(rig.api->metrics("gateway_").find("gateway_user_ids_used_percent 80\n") != std::string::npos);
+    CHECK(rig.api->healthJson().find("\"userIds\":{\"left\":200,\"usedPercent\":80}") != std::string::npos);
+    rig.store.full.store(true);
+    HttpResult r = rig.post("/api/v2/auth/register", creds("bobby", "secret-1"));
+    CHECK_MSG(503 == r.status && "REGISTRATION_FULL" == codeOf(r) && 0 == r.headers.count("retry-after"), what(r));
+    r = rig.post("/api/v2/auth/register", creds("alice", "secret-1"));
+    CHECK_MSG(409 == r.status, what(r));
+    CHECK(200 == rig.post("/api/v2/auth/login", creds("alice", "secret-1")).status);
+    CHECK(1000 == (UserIdRange{ 1000, 1999, 0 }.left()) && 0 == (UserIdRange{ 1000, 1999, 0 }.usedPercent()));
+    CHECK(0 == (UserIdRange{ 1000, 1999, 1999 }.left()) && 100 == (UserIdRange{ 1000, 1999, 1999 }.usedPercent()));
+}
+
+TEST(api_registration_with_a_record)
+{
+    Rig rig;
+    rig.record.emplace();
+    rig.start();
+    HttpResult r = rig.post("/api/v2/auth/register", creds("alice", "secret-1"));
+    CHECK_MSG(201 == r.status, what(r));
+    CHECK(200 == rig.get("/api/v2/auth/me", { { "Authorization", "Bearer " + str(body(r), "token") } }).status);
+    const std::vector<std::tuple<RegisterStatus, int, std::string>> cases = {
+        { RegisterStatus::CONFLICT, 409, "CONFLICT" }, { RegisterStatus::ID_TAKEN, 409, "CONFLICT" },
+        { RegisterStatus::NO_ACCOUNT, 503, "REGISTRATION_UNAVAILABLE" },
+        { RegisterStatus::UNAVAILABLE, 503, "AUTH_UNAVAILABLE" },
+        { RegisterStatus::NOT_CONFIRMED, 503, "REGISTRATION_UNCONFIRMED" } };
+    for (const auto &[status, http, code] : cases)
+    {
+        rig.record->status.store(status);
+        r = rig.post("/api/v2/auth/register", creds("bobby", "secret-1"));
+        CHECK_MSG(http == r.status && code == codeOf(r), what(r));
+        CHECK((503 == http) == (r.headers.count("retry-after") > 0));
+    }
+    // the last one left a row nobody was told of: no login before it is finished, and a wrong password learns nothing
+    r = rig.post("/api/v2/auth/login", creds("bobby", "secret-1"));
+    CHECK_MSG(503 == r.status && "REGISTRATION_UNCONFIRMED" == codeOf(r), "login into an unconfirmed account: " + what(r));
+    CHECK(401 == rig.post("/api/v2/auth/login", creds("bobby", "secret-2")).status);
+    rig.record->full.store(true);
+    r = rig.post("/api/v2/auth/register", creds("carol", "secret-1"));
+    CHECK_MSG(503 == r.status && "AUTH_BUSY" == codeOf(r), what(r));
+    // whatever the record does, who has an account logs in
+    CHECK(200 == rig.post("/api/v2/auth/login", creds("alice", "secret-1")).status);
+    CHECK(rig.api->metrics("gateway_").find("gateway_user_record_ok 1\n") != std::string::npos);
+    CHECK(rig.api->healthJson().find("\"userRecord\":{\"ok\":true}") != std::string::npos);
 }
 
 TEST(api_core_outcomes_never_write)

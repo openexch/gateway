@@ -80,7 +80,9 @@ endif()
 message(STATUS "gateway source sha (/health build): ${GW_SOURCE_SHA}")
 configure_file(cmake/build_info.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/gateway/build_info.h" @ONLY)
 
-# The users-store migrations (db/migration/V<n>__<name>.sql), embedded with each file's sha256.
+# The users-store migrations (db/migration/V<n>__<name>.sql), embedded with each file's sha256 and its answer for older
+# builds. V001 is the first one: no build is older, and an applied file is not edited.
+include(cmake/MigrationAnswer.cmake)
 file(GLOB GW_MIGRATION_FILES "${CMAKE_CURRENT_SOURCE_DIR}/db/migration/*.sql")
 list(SORT GW_MIGRATION_FILES)
 set(_gw_migrations "")
@@ -96,7 +98,14 @@ foreach(_file IN LISTS GW_MIGRATION_FILES)
     if(_sql MATCHES "\\)gwsql\"")
         message(FATAL_ERROR "${_file} contains the embedding delimiter )gwsql\"")
     endif()
-    string(APPEND _gw_migrations "{ ${_version}, \"${_label}\", R\"gwsql(${_sql})gwsql\", \"${_sha}\" },\n")
+    set(_older false)
+    if(NOT _version EQUAL 1)
+        gw_migration_answer(_answer "${_file}")
+        if(_answer STREQUAL "yes")
+            set(_older true)
+        endif()
+    endif()
+    string(APPEND _gw_migrations "{ ${_version}, \"${_label}\", R\"gwsql(${_sql})gwsql\", \"${_sha}\", ${_older} },\n")
 endforeach()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/gateway/migrations.inc" CONTENT "${_gw_migrations}" @ONLY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GW_MIGRATION_FILES})
@@ -180,6 +189,8 @@ add_library(gw_common STATIC
     common/src/SessionParts.cpp
     common/src/SettingsReader.cpp
     common/src/SnapshotStitch.cpp
+    common/src/UserRecordFile.cpp
+    common/src/UserRecorder.cpp
     common/src/Wire.cpp
     common/src/WorkPool.cpp)
 target_include_directories(gw_common PUBLIC common/include "${CMAKE_CURRENT_BINARY_DIR}/generated")

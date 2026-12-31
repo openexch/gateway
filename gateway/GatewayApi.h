@@ -18,6 +18,7 @@
 #include "gateway/common/Admin.h"
 #include "gateway/common/Api.h"
 #include "gateway/common/Authenticator.h"
+#include "gateway/common/DelayedCalls.h"
 #include "gateway/common/History.h"
 #include "gateway/common/HttpServer.h"
 #include "gateway/common/LatencyHistogram.h"
@@ -25,6 +26,7 @@
 #include "gateway/common/RateLimit.h"
 #include "gateway/common/SessionParts.h"
 #include "gateway/common/Settings.h"
+#include "gateway/common/UserRecorder.h"
 #include "gateway/common/UserStore.h"
 #include "gateway/common/WorkPool.h"
 
@@ -80,6 +82,7 @@ struct ApiDeps
     UserStore *store = nullptr;     // null without demo mode
     WorkPool *storePool = nullptr;  // null without demo mode
     WorkPool *hashPool = nullptr;   // null without demo mode
+    UserRecord *record = nullptr;   // null without GATEWAY_USER_RECORD_DIR: registrations write their row alone
     HistoryStore *history = nullptr; // null without GATEWAY_PG_URL: every history read is 503 HISTORY_UNAVAILABLE
     WorkPool *historyPool = nullptr; // gw-pg-hist: GATEWAY_PG_HISTORY_POOL workers over its own GATEWAY_PG_QUEUE
     // The core money database (GATEWAY_MONEY_PG_URL): balance movements only. Null when unset: that route is 503
@@ -144,6 +147,8 @@ class GatewayApi
 public:
     explicit GatewayApi(ApiDeps deps);
     ~GatewayApi();
+    // Ends the pauses between tries of a registration deposit; what waits stays noted in the user's row.
+    void stopFunding() { m_fundingPauses.stop(); }
 
     void handle(std::shared_ptr<HttpExchange> ex);
     // GET /ready/edge (Admin.h edgeRoute over `view`), the load balancer's health check of this backend: counted as
@@ -220,7 +225,18 @@ private:
     void cache(std::int64_t userId, const std::string &key, const std::string &body);
     void dropCache(std::int64_t userId);
     void fundRegistration(std::int64_t userId, std::function<void(bool)> done);
-    void fundOne(std::int64_t userId, std::int32_t assetId, std::int64_t amount, int attempt, std::function<void(bool)> done);
+    // What became of one registration deposit. LATER: surely not booked and nothing on its way, and it may be sent again
+    // (refused for now, or never sent). NO: refused for good. UNKNOWN: it may be booked, and is never sent again.
+    enum class Funded : std::uint8_t { YES, LATER, NO, UNKNOWN };
+    // The configured registration deposits of listed assets, and the assets of the others.
+    std::vector<std::pair<std::int32_t, std::int64_t>> fundingPlan(std::vector<std::int32_t> &unlisted) const;
+    void fundOne(std::int64_t userId, std::int32_t assetId, std::int64_t amount, std::function<void(Funded)> done);
+    void noteFunding(std::int64_t userId, std::int32_t assetId, FundingNote note);
+    // LATER: noted in the user's row, and tried again after a pause while `tries` is below FUNDING_PAUSES_MS's length;
+    // after that the next login does it.
+    void fundLater(std::int64_t userId, std::int32_t assetId, std::size_t tries);
+    // Takes what is open for the user, which notes it as sent, and sends each once.
+    void makeUpFunding(std::int64_t userId, std::size_t tries);
 
     void markets(const Ex &ex);
     void status(const Ex &ex);
@@ -258,6 +274,10 @@ private:
     void registerUser(const Ex &ex);
     void registerReserved(const Ex &ex, const std::string &username, const std::string &passwordHash, std::int64_t userId,
         int worker);
+    void registerRecorded(const Ex &ex, const std::string &username, const std::string &passwordHash,
+        std::int64_t userId);
+    void registered(const Ex &ex, const std::string &username, std::int64_t userId, const std::string &token,
+        const std::string &tokenHash, std::int64_t askedMs);
     void registerInsert(const Ex &ex, const std::string &username, const std::string &passwordHash, std::int64_t userId,
         int worker);
     void login(const Ex &ex);
@@ -294,6 +314,8 @@ private:
     std::atomic<std::uint64_t> m_cacheHits{ 0 };
     std::atomic<std::uint64_t> m_cancelReoffered{ 0 };
     std::atomic<std::uint64_t> m_fundingDeposits{ 0 };
+    std::atomic<std::uint64_t> m_fundingMadeUp{ 0 };
+    std::atomic<std::uint64_t> m_fundingUnknown{ 0 };
     std::atomic<std::uint64_t> m_userIdConflicts{ 0 };
     // NOT_OWNER answers: to a command that names an order, and to any other (this gateway's credential is wrong). A log
     // line each at most once a minute, held back separately, so the first kind never hides the second.
@@ -328,6 +350,7 @@ private:
     mutable std::mutex m_countMutex;
     std::map<std::pair<std::string, unsigned>, std::uint64_t> m_requests; // (route, status) -> count
     std::map<std::pair<std::string, std::string>, std::uint64_t> m_historyReads; // (query, result) -> count
+    DelayedCalls m_fundingPauses{ "gw-funding" }; // last: its thread ends before anything it uses
 };
 
 }}

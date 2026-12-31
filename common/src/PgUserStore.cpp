@@ -20,6 +20,12 @@ using pg::Exec;
 using pg::nowNs;
 using pg::Result;
 
+// The server's DETAIL line may show a row (its name and hash): the first line only goes to a log or to health.
+std::string firstLine(const std::string &error)
+{
+    return error.substr(0, error.find('\n'));
+}
+
 std::string unhex(const char *text)
 {
     std::string out;
@@ -41,6 +47,7 @@ const char *nameOf(StoreStatus s) noexcept
         case StoreStatus::OK: return "OK";
         case StoreStatus::NOT_FOUND: return "NOT_FOUND";
         case StoreStatus::CONFLICT: return "CONFLICT";
+        case StoreStatus::NO_ID_LEFT: return "NO_ID_LEFT";
         case StoreStatus::UNAVAILABLE: return "UNAVAILABLE";
     }
     return "?";
@@ -61,8 +68,9 @@ PgUserStore::~PgUserStore()
     stopSchema(5000);
 }
 
-void PgUserStore::note(const char *what, const std::string &detail)
+void PgUserStore::note(const char *what, const std::string &error)
 {
+    const std::string detail = firstLine(error);
     m_failures.fetch_add(1, std::memory_order_relaxed);
     m_degraded.store(true, std::memory_order_release);
     {
@@ -112,10 +120,12 @@ PgUserStore::Schema PgUserStore::verify(PgConn &c, std::vector<const Migration *
         return Schema::FAILED;
     }
     std::map<int, std::string> applied;
+    std::map<int, std::string> olderBuilds;
     if (0 == std::strcmp("t", PQgetvalue(r.get(), 0, 0)))
     {
-        if (Exec::OK != c.exec("SELECT version, sha256 FROM gateway_schema_migrations ORDER BY version", {}, t, r, error,
-                false))
+        // through the row as JSON: a table from before the column was there has no answer
+        if (Exec::OK != c.exec("SELECT version, sha256, coalesce(to_jsonb(m) ->> 'older_builds', '') FROM "
+                               "gateway_schema_migrations m ORDER BY version", {}, t, r, error, false))
         {
             step = "schema read";
             return Schema::FAILED;
@@ -123,6 +133,7 @@ PgUserStore::Schema PgUserStore::verify(PgConn &c, std::vector<const Migration *
         for (int i = 0; i < PQntuples(r.get()); ++i)
         {
             applied[std::atoi(PQgetvalue(r.get(), i, 0))] = PQgetvalue(r.get(), i, 1);
+            olderBuilds[std::atoi(PQgetvalue(r.get(), i, 0))] = PQgetvalue(r.get(), i, 2);
         }
     }
     else
@@ -130,6 +141,7 @@ PgUserStore::Schema PgUserStore::verify(PgConn &c, std::vector<const Migration *
         error = "gateway_schema_migrations does not exist (oe-gateway applies it)";
     }
     std::string mismatch;
+    int newer = 0;
     for (const auto &[version, sha] : applied)
     {
         const Migration *known = nullptr;
@@ -137,7 +149,16 @@ PgUserStore::Schema PgUserStore::verify(PgConn &c, std::vector<const Migration *
         {
             known = m.version == version ? &m : known;
         }
-        if (nullptr == known)
+#ifdef GW_NC_SCHEMA_ANSWER
+        const bool goesOn = "no" != olderBuilds[version]; // test-only control: a missing answer counts as yes
+#else
+        const bool goesOn = "yes" == olderBuilds[version];
+#endif
+        if (nullptr == known && goesOn && !m_migrations.empty() && version > m_migrations.back().version)
+        {
+            newer = version;
+        }
+        else if (nullptr == known)
         {
             mismatch = "version " + std::to_string(version) + " is recorded but unknown to this build";
         }
@@ -145,6 +166,14 @@ PgUserStore::Schema PgUserStore::verify(PgConn &c, std::vector<const Migration *
         {
             mismatch = "version " + std::to_string(version) + " (" + known->name + ") is recorded with sha256 " + sha +
                 ", this build carries " + known->sha256;
+        }
+    }
+    for (const Migration &m : m_migrations)
+    {
+        if (newer > 0 && 0 == applied.count(m.version))
+        {
+            mismatch = "version " + std::to_string(m.version) + " (" + m.name + ") is missing below version " +
+                std::to_string(newer) + " of a newer build";
         }
     }
     if (!mismatch.empty())
@@ -171,6 +200,11 @@ PgUserStore::Schema PgUserStore::verify(PgConn &c, std::vector<const Migration *
     }
     if (missing.empty())
     {
+        if (newer > 0 && !m_newerNoted.exchange(true))
+        {
+            frontLog(FrontLevel::INFO, "users store: the database has version %d of a newer build, which says that older "
+                "builds may go on", newer);
+        }
         return Schema::READY;
     }
     step = "schema not applied";
@@ -205,7 +239,17 @@ PgUserStore::Schema PgUserStore::apply(PgConn &c, const char *&step, std::string
         return Schema::FAILED;
     }
     if (Exec::OK != c.exec("CREATE TABLE IF NOT EXISTS gateway_schema_migrations (version INT PRIMARY KEY, "
-                           "name TEXT NOT NULL, sha256 TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+                           "name TEXT NOT NULL, sha256 TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT now(), "
+                           "older_builds TEXT)",
+                        {}, t, r, error, false))
+    {
+        step = "schema table";
+        return Schema::FAILED;
+    }
+    // a table from before the column; looked up first, because the ALTER waits for every reader
+    if (Exec::OK != c.exec("DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = "
+                           "'gateway_schema_migrations'::regclass AND attname = 'older_builds' AND NOT attisdropped) THEN "
+                           "ALTER TABLE gateway_schema_migrations ADD COLUMN older_builds TEXT; END IF; END $$",
                         {}, t, r, error, false))
     {
         step = "schema table";
@@ -219,8 +263,9 @@ PgUserStore::Schema PgUserStore::apply(PgConn &c, const char *&step, std::string
     for (const Migration *m : missing)
     {
         const std::string script = std::string("BEGIN;\n") + m->sql +
-            "\nINSERT INTO gateway_schema_migrations (version, name, sha256) VALUES (" + std::to_string(m->version) +
-            ", '" + m->name + "', '" + m->sha256 + "');\nCOMMIT;";
+            "\nINSERT INTO gateway_schema_migrations (version, name, sha256, older_builds) VALUES (" +
+            std::to_string(m->version) + ", '" + m->name + "', '" + m->sha256 + "', '" + (m->olderBuilds ? "yes" : "no") +
+            "');\nCOMMIT;";
         if (Exec::OK != c.exec(script, {}, m_settings.schemaTimeoutMs, r, error, true))
         {
             step = "migration failed";
@@ -247,7 +292,8 @@ void PgUserStore::runSchema()
         // session, and with it the advisory lock, when this host is gone.
         m_schemaConnecting.store(true, std::memory_order_seq_cst);
         const bool connected = c.connect(m_settings.url, m_settings.schemaTimeoutMs, error,
-            { "SET tcp_keepalives_idle = 30", "SET tcp_keepalives_interval = 10", "SET tcp_keepalives_count = 3" },
+            { "SET tcp_keepalives_idle = 30", "SET tcp_keepalives_interval = 10", "SET tcp_keepalives_count = 3",
+                pg::RAISE_SYNCHRONOUS_COMMIT },
             m_settings.statementTimeoutMs,
             { { "keepalives", "1" }, { "keepalives_idle", "5" }, { "keepalives_interval", "2" },
                 { "keepalives_count", "3" } });
@@ -255,6 +301,11 @@ void PgUserStore::runSchema()
         if (connected && !m_schemaStop.load(std::memory_order_seq_cst))
         {
             s = apply(c, step, error);
+            if (Schema::READY == s)
+            {
+                readUserIds(c);
+                readSentFunding(c);
+            }
         }
         c.close();
         if (m_schemaStop.load(std::memory_order_acquire) || Schema::MISMATCH == s)
@@ -269,6 +320,7 @@ void PgUserStore::runSchema()
             return;
         }
         m_failures.fetch_add(1, std::memory_order_relaxed);
+        error = firstLine(error);
         {
             std::lock_guard<std::mutex> lock(m_stateMutex);
             m_state = std::string("schema not applied, retrying: ") + step + ": " + error;
@@ -329,7 +381,8 @@ PgConn *PgUserStore::ready(int worker)
         }
         m_connectAttempts.fetch_add(1, std::memory_order_relaxed);
         std::string error;
-        if (!c.connect(m_settings.url, m_settings.statementTimeoutMs, error))
+        // a deposit noted as sent must still be noted after a crash of the server
+        if (!c.connect(m_settings.url, m_settings.statementTimeoutMs, error, { pg::RAISE_SYNCHRONOUS_COMMIT }))
         {
             m_retryAtNs.store(nowNs() + m_settings.retryMs * 1'000'000, std::memory_order_release);
             note("connect failed", error);
@@ -385,6 +438,17 @@ StoreStatus PgUserStore::reserveUserId(int worker, const std::string &username, 
                         { username }, m_settings.statementTimeoutMs, r, error, false))
     {
         returnUserId(returned);
+        if ("2200H" == c->lastSqlState()) // sequence_generator_limit_exceeded
+        {
+            m_failures.fetch_add(1, std::memory_order_relaxed);
+            std::uint64_t held = 0;
+            if (m_idsWarns.take(60'000'000'000, held))
+            {
+                frontLog(FrontLevel::CRITICAL, "users store: every user id is given out (demo_user_seq): no new user can "
+                    "register");
+            }
+            return StoreStatus::NO_ID_LEFT;
+        }
         note("reserve user id", error);
         return StoreStatus::UNAVAILABLE;
     }
@@ -394,7 +458,61 @@ StoreStatus PgUserStore::reserveUserId(int worker, const std::string &username, 
         return StoreStatus::CONFLICT;
     }
     userId = std::atoll(PQgetvalue(r.get(), 0, 0));
+    if (0 == returned)
+    {
+        if (!userIds())
+        {
+            readUserIds(*c); // another process applied the schema
+        }
+        noteUserIds(userId);
+    }
     return StoreStatus::OK;
+}
+
+// A failure leaves the range unknown: nothing but the warning and its numbers needs it.
+void PgUserStore::readUserIds(PgConn &c)
+{
+    Result r;
+    std::string error;
+    if (Exec::OK != c.exec("SELECT s.seqmin, s.seqmax, CASE WHEN q.is_called THEN q.last_value ELSE 0 END FROM "
+                           "pg_sequence s, demo_user_seq q WHERE s.seqrelid = 'demo_user_seq'::regclass",
+                        {}, m_settings.statementTimeoutMs, r, error, false) || 1 != PQntuples(r.get()))
+    {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_idsMutex);
+        m_ids = UserIdRange{ std::atoll(PQgetvalue(r.get(), 0, 0)), std::atoll(PQgetvalue(r.get(), 0, 1)), 0 };
+    }
+    noteUserIds(std::atoll(PQgetvalue(r.get(), 0, 2)));
+}
+
+// The highest id given out, and a WARN for each percent from USER_IDS_WARN_PERCENT on.
+void PgUserStore::noteUserIds(std::int64_t last)
+{
+    UserIdRange ids;
+    {
+        std::lock_guard<std::mutex> lock(m_idsMutex);
+        if (!m_ids)
+        {
+            return;
+        }
+        m_ids->last = std::max(m_ids->last, last);
+        ids = *m_ids;
+        if (ids.usedPercent() < USER_IDS_WARN_PERCENT || ids.usedPercent() <= m_idsWarned)
+        {
+            return;
+        }
+        m_idsWarned = ids.usedPercent();
+    }
+    frontLog(FrontLevel::WARN, "users store: %d%% of the user ids are given out, %lld are left (demo_user_seq): no new "
+        "user can register without one", ids.usedPercent(), static_cast<long long>(ids.left()));
+}
+
+std::optional<UserIdRange> PgUserStore::userIds() const
+{
+    std::lock_guard<std::mutex> lock(m_idsMutex);
+    return m_ids;
 }
 
 void PgUserStore::returnUserId(std::int64_t userId)
@@ -405,6 +523,92 @@ void PgUserStore::returnUserId(std::int64_t userId)
     }
     std::lock_guard<std::mutex> lock(m_returnedMutex);
     m_returned.push_back(userId);
+}
+
+StoreStatus PgUserStore::noteFunding(int worker, std::int64_t userId, std::int32_t assetId, FundingNote note_)
+{
+    PgConn *c = ready(worker);
+    if (nullptr == c)
+    {
+        return StoreStatus::UNAVAILABLE;
+    }
+    Result r;
+    std::string error;
+    if (Exec::OK != c->exec("UPDATE users SET "
+                            "open_funding = array_remove(open_funding, $2::int) || CASE WHEN $3 = 'open' THEN "
+                            "ARRAY[$2::int] ELSE '{}'::int[] END, "
+                            "sent_funding = array_remove(sent_funding, $2::int) || CASE WHEN $3 = 'sent' THEN "
+                            "ARRAY[$2::int] ELSE '{}'::int[] END WHERE user_id = $1",
+                        { std::to_string(userId), std::to_string(assetId),
+                            FundingNote::OPEN == note_ ? "open" : FundingNote::SENT == note_ ? "sent" : "none" },
+                        m_settings.statementTimeoutMs, r, error, false))
+    {
+        note("note a registration deposit", error);
+        return StoreStatus::UNAVAILABLE;
+    }
+    return 0 == std::strcmp("1", PQcmdTuples(r.get())) ? StoreStatus::OK : StoreStatus::NOT_FOUND;
+}
+
+StoreStatus PgUserStore::takeOpenFunding(int worker, std::int64_t userId, const std::vector<std::int32_t> &wanted,
+    std::vector<std::int32_t> &taken)
+{
+    taken.clear();
+    PgConn *c = ready(worker);
+    if (nullptr == c)
+    {
+        return StoreStatus::UNAVAILABLE;
+    }
+    std::string assets = "{";
+    for (const std::int32_t assetId : wanted)
+    {
+        assets += (1 == assets.size() ? "" : ",") + std::to_string(assetId);
+    }
+    assets += "}";
+    // The row lock comes first, so of two at once the second one finds nothing. Test-only controls: without the lock
+    // both get it; without the move it is still open after a stop.
+#ifdef GW_NC_FUNDING_NO_LOCK
+#define GW_FUNDING_LOCK ""
+#else
+#define GW_FUNDING_LOCK "FOR UPDATE"
+#endif
+#ifdef GW_NC_FUNDING_PEEK
+#define GW_FUNDING_MOVE "AND false "
+#else
+#define GW_FUNDING_MOVE ""
+#endif
+    Result r;
+    std::string error;
+    if (Exec::OK != c->exec("WITH had AS MATERIALIZED (SELECT user_id, ARRAY(SELECT unnest(open_funding) INTERSECT "
+                            "SELECT unnest($2::int[])) AS now FROM users WHERE user_id = $1 AND open_funding && $2::int[] "
+                            GW_FUNDING_LOCK "), moved AS (UPDATE users u SET open_funding = ARRAY(SELECT "
+                            "unnest(u.open_funding) EXCEPT SELECT unnest(had.now)), sent_funding = ARRAY(SELECT "
+                            "unnest(u.sent_funding) UNION SELECT unnest(had.now)) FROM had WHERE u.user_id = had.user_id "
+                            GW_FUNDING_MOVE ") SELECT unnest(now) FROM had",
+                        { std::to_string(userId), assets }, m_settings.statementTimeoutMs, r, error, false))
+    {
+        note("take the open registration deposits", error);
+        return StoreStatus::UNAVAILABLE;
+    }
+    for (int i = 0; i < PQntuples(r.get()); ++i)
+    {
+        taken.push_back(std::atoi(PQgetvalue(r.get(), i, 0)));
+    }
+    return StoreStatus::OK;
+}
+
+// For the metric only: a failure leaves it at 0, with a warning.
+void PgUserStore::readSentFunding(PgConn &c)
+{
+    Result r;
+    std::string error;
+    if (Exec::OK != c.exec("SELECT coalesce(sum(cardinality(sent_funding)), 0) FROM users WHERE sent_funding <> '{}'", {},
+                        m_settings.statementTimeoutMs, r, error, false) || 1 != PQntuples(r.get()))
+    {
+        frontLog(FrontLevel::WARN, "users store: the registration deposits whose end is not known were not counted: %s",
+            firstLine(error).c_str());
+        return;
+    }
+    m_sentFunding.store(std::atoll(PQgetvalue(r.get(), 0, 0)), std::memory_order_relaxed);
 }
 
 StoreStatus PgUserStore::insertUser(int worker, std::int64_t userId, const std::string &username,
@@ -467,7 +671,8 @@ StoreStatus PgUserStore::findByUsername(int worker, const std::string &username,
     }
     Result r;
     std::string error;
-    if (Exec::OK != c->exec("SELECT user_id, username, password_hash, encode(token_hash, 'hex') FROM users "
+    if (Exec::OK != c->exec("SELECT user_id, username, password_hash, encode(token_hash, 'hex'), pending, "
+                            "open_funding <> '{}' FROM users "
                             "WHERE username = $1",
                         { username }, m_settings.statementTimeoutMs, r, error, false))
     {
@@ -479,6 +684,8 @@ StoreStatus PgUserStore::findByUsername(int worker, const std::string &username,
         return StoreStatus::NOT_FOUND;
     }
     readUser(r.get(), out);
+    out.pending = 0 == std::strcmp("t", PQgetvalue(r.get(), 0, 4));
+    out.openFunding = 0 == std::strcmp("t", PQgetvalue(r.get(), 0, 5));
     return StoreStatus::OK;
 }
 

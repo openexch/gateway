@@ -29,8 +29,10 @@
 //   changes (pg::CauseLog). Until the schema is verified every call is UNAVAILABLE at once: a call never applies a migration, and
 //   neither the process start nor the core session waits for this.
 //   without it (oe-stream): never applies anything; each call verifies until the schema is there.
-// A recorded migration whose sha256 differs from the embedded one, or a recorded version this build does not know, is a
-// schema mismatch: every call is UNAVAILABLE, logged CRITICAL once (FrontLog), /health names it, and it is not tried
+// A recorded version above this build's last one is a newer build's. Its record says whether an older build may go on
+// (older_builds, from the migration file): only the exact word yes does, and only with every one of this build's own
+// migrations recorded. A recorded migration whose sha256 differs from the embedded one, or any other version this build
+// does not know, is a schema mismatch: every call is UNAVAILABLE, logged CRITICAL once (FrontLog), /health names it, and it is not tried
 // again before a restart. Nothing is ever applied over a mismatch.
 
 namespace openexchange { namespace gateway {
@@ -41,6 +43,7 @@ struct Migration
     const char *name;
     const char *sql;
     const char *sha256;
+    bool olderBuilds = false; // a build that does not know it may go on with a database that has it
 };
 // The embedded migrations, ascending (generated from db/migration at configure time).
 const std::vector<Migration> &embeddedMigrations();
@@ -69,7 +72,12 @@ public:
     StoreStatus findByToken(int worker, const std::string &tokenHash, StoredUser &out) override;
     StoreStatus setToken(int worker, std::int64_t userId, const std::string &tokenHash) override;
     StoreStatus clearToken(int worker, std::int64_t userId, const std::string &tokenHash) override;
+    StoreStatus takeOpenFunding(int worker, std::int64_t userId, const std::vector<std::int32_t> &wanted,
+        std::vector<std::int32_t> &taken) override;
+    StoreStatus noteFunding(int worker, std::int64_t userId, std::int32_t assetId, FundingNote note) override;
+    std::int64_t sentFundingAtStart() const override { return m_sentFunding.load(std::memory_order_relaxed); }
     std::string state() const override;
+    std::optional<UserIdRange> userIds() const override;
 
     // Starts the schema thread (`migrate` only; once). Returns at once.
     void startSchema();
@@ -97,16 +105,21 @@ private:
     Schema apply(PgConn &c, const char *&step, std::string &error);
     void runSchema();
     void setReady();
-    void note(const char *what, const std::string &detail);
+    void readUserIds(PgConn &c);
+    void readSentFunding(PgConn &c);
+    void noteUserIds(std::int64_t last);
+    void note(const char *what, const std::string &error);
 
     PgSettings m_settings;
     std::vector<Migration> m_migrations;
     std::vector<std::unique_ptr<PgConn>> m_conns;
     std::atomic<bool> m_schemaVerified{ false };
     std::atomic<bool> m_mismatch{ false };
+    std::atomic<bool> m_newerNoted{ false };
     std::atomic<bool> m_degraded{ false };
     std::atomic<int> m_connected{ 0 };
     std::atomic<std::uint64_t> m_failures{ 0 };
+    std::atomic<std::int64_t> m_sentFunding{ 0 }; // as sentFundingAtStart()
     std::atomic<std::uint64_t> m_connectAttempts{ 0 };
     std::atomic<std::int64_t> m_retryAtNs{ 0 };      // no connect before this (steady clock)
     pg::WarnLimiter m_warns;
@@ -114,6 +127,10 @@ private:
     // restart (the sequence goes on behind them)
     std::mutex m_returnedMutex;
     std::vector<std::int64_t> m_returned;
+    mutable std::mutex m_idsMutex;
+    std::optional<UserIdRange> m_ids;
+    int m_idsWarned = 0; // the percentage the last warning named
+    pg::WarnLimiter m_idsWarns;
     mutable std::mutex m_stateMutex;
     std::string m_state;
     std::atomic<bool> m_schemaStarted{ false };

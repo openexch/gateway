@@ -80,6 +80,15 @@ inline void run(const char *what)
     }
 }
 
+// From here on every statement that writes users leaves the synchronous_commit of its session in seen_commits.
+inline void seenCommits(const std::string &url)
+{
+    sql(url, "CREATE TABLE seen_commits (value TEXT); CREATE FUNCTION saw() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+             "INSERT INTO seen_commits VALUES (current_setting('synchronous_commit')); RETURN NULL; END $$; "
+             "CREATE TRIGGER saw AFTER INSERT OR UPDATE ON users FOR EACH STATEMENT EXECUTE FUNCTION saw()");
+}
+inline constexpr const char *SEEN_COMMITS = "SELECT coalesce(string_agg(DISTINCT value, ','), 'none') FROM seen_commits";
+
 }
 
 #endif

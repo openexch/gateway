@@ -19,6 +19,7 @@
 
 #include <boost/json.hpp>
 
+#include "CapturedStderr.h"
 #include "Check.h"
 #include "HttpClient.h"
 #include "MemoryStore.h"
@@ -423,6 +424,10 @@ struct Rig
 
     ~Rig()
     {
+        if (api)
+        {
+            api->stopFunding();
+        }
         if (server)
         {
             if (nullptr != history)
@@ -454,6 +459,31 @@ struct Rig
         return httpCall(port, method, target, body, headers);
     }
 };
+
+session::Outcome depositRefused(money::RejectReason::Value reason)
+{
+    wire::DepositReject d;
+    d.reason = reason;
+    session::Outcome o;
+    o.templateId = wire::tid::DEPOSIT;
+    o.reply = d;
+    return o;
+}
+
+template <typename F>
+bool eventually(F f, std::int64_t ms = 8000)
+{
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (!f())
+    {
+        if (std::chrono::steady_clock::now() > until)
+        {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
 
 Headers as(std::int64_t user, const char *key = nullptr)
 {
@@ -930,6 +960,38 @@ TEST(routes_full_exchange)
     reason = R::NONE;
     r = rig.call("POST", "/api/v2/orders", LIMIT_BUY, as(7, KEY_A));
     CHECK_MSG(201 == r.status && str(body(r), "duplicate") == "false", "room again, the same key: " + what(r));
+}
+
+// A deposit refused with START_CHECK leaves its key usable: the same request with the same key is booked, exactly once.
+TEST(routes_deposit_start_check_then_the_same_key)
+{
+    using M = money::RejectReason;
+    Rig rig;
+    rig.treasury = true;
+    std::atomic<int> reason{ M::START_CHECK };
+    rig.core.hook = [&reason](const session::Command &c) -> std::optional<session::Outcome> {
+        if (!std::holds_alternative<session::Deposit>(c) || M::NONE == reason.load())
+        {
+            return std::nullopt;
+        }
+        return depositRefused(static_cast<M::Value>(reason.load()));
+    };
+    rig.start();
+    const std::string deposit = R"({"assetId":"2","amount":"5"})";
+    HttpResult r = rig.call("POST", "/api/v2/balances/deposit", deposit, as(7, KEY_A));
+    CHECK_MSG(503 == r.status && str(body(r), "code") == "START_CHECK" && str(body(r), "keyFinal") == "false" &&
+            r.body.find("retryAfterMs") != std::string::npos && r.headers.count("retry-after"), what(r));
+    reason = M::CORE_BEHIND;
+    r = rig.call("POST", "/api/v2/balances/deposit", deposit, as(7, KEY_A));
+    CHECK_MSG(503 == r.status && str(body(r), "code") == "CORE_BEHIND" && str(body(r), "keyFinal") == "false" &&
+            r.body.find("retryAfterMs") == std::string::npos && 0 == r.headers.count("retry-after"), what(r));
+    CHECK(0 == rig.core.applied.load());
+    reason = M::NONE;
+    r = rig.call("POST", "/api/v2/balances/deposit", deposit, as(7, KEY_A));
+    CHECK_MSG(200 == r.status && str(body(r), "available") == "5" && str(body(r), "duplicate") == "false", what(r));
+    r = rig.call("POST", "/api/v2/balances/deposit", deposit, as(7, KEY_A));
+    CHECK_MSG(200 == r.status && str(body(r), "available") == "5" && str(body(r), "duplicate") == "true", what(r));
+    CHECK_MSG(1 == rig.core.applied.load(), std::to_string(rig.core.applied.load()));
 }
 
 // The withdraw reasons through the route, and the same withdrawal taken once afterwards.
@@ -1596,7 +1658,7 @@ TEST(routes_register_funding)
     };
     rig.start();
     HttpResult r = rig.call("POST", "/api/v2/auth/register", R"({"username":"alice","password":"secret-1"})");
-    CHECK_MSG(201 == r.status && str(body(r), "funded") == "true", what(r));
+    CHECK_MSG(201 == r.status && str(body(r), "funded") == "false", what(r)); // one of the two is not known
     const std::int64_t user = std::stoll(str(body(r), "userId"));
     {
         std::lock_guard<std::mutex> l(rig.core.mutex);
@@ -1608,7 +1670,13 @@ TEST(routes_register_funding)
         rest::fundingRequestId(user, 1, h, l2);
         CHECK(rig.core.moneyKeys.count({ user, h, l2 }) == 1);
     }
-    CHECK(3 == rig.core.count(wire::tid::DEPOSIT)); // two assets, one offered again
+    CHECK(2 == rig.core.count(wire::tid::DEPOSIT)); // an unknown outcome is not sent again
+    CHECK(eventually([&] {
+        std::lock_guard<std::mutex> l(rig.store.mutex);
+        return 1 == rig.store.sentFunding[user].size() && rig.store.openFunding.empty();
+    }));
+    CHECK_MSG(rig.api->metrics("gateway_").find("\ngateway_register_funding_unknown 1\n") != std::string::npos,
+        "the deposit whose end is not known is not counted");
     // a funding deposit refused: funded false, the user is still created
     rig.core.hook = [](const session::Command &c) -> std::optional<session::Outcome> {
         if (std::holds_alternative<session::Deposit>(c))
@@ -1658,30 +1726,259 @@ TEST(routes_bulk_cancel_all_full_bucket)
     CHECK_MSG(429 == r.status && r.headers.count("retry-after"), what(r));
 }
 
-// Register funding sends its second attempt only while the idempotence window is long enough that the derived
-// requestId is still remembered: window above twice the request timeout. Otherwise funded is false and nothing is
-// re-sent (a re-send after the window would credit twice).
-TEST(routes_register_funding_window)
+// A registration deposit refused for now is made up with the same id, in the background; the answer does not wait.
+TEST(routes_register_funding_refused_for_now)
+{
+    using M = money::RejectReason;
+    for (const M::Value why : { M::START_CHECK, M::EXCHANGE_HELD, M::LIMITS_MISSING, M::TOO_MANY_PENDING_REQUESTS,
+             M::TOO_MANY_USERS })
+    {
+        Rig rig;
+        rig.treasury = true;
+        std::atomic<int> refused{ 0 };
+        rig.core.hook = [&refused, why](const session::Command &c) -> std::optional<session::Outcome> {
+            if (!std::holds_alternative<session::Deposit>(c) || ++refused > 3) // both assets, and one of them again
+            {
+                return std::nullopt;
+            }
+            return depositRefused(why);
+        };
+        rig.start();
+        const auto from = std::chrono::steady_clock::now();
+        const HttpResult r = rig.call("POST", "/api/v2/auth/register", R"({"username":"alice","password":"secret-1"})");
+        CHECK_MSG(201 == r.status && str(body(r), "funded") == "false", what(r));
+        CHECK_MSG(std::chrono::steady_clock::now() - from < std::chrono::milliseconds(900), "the answer waited for the money");
+        const std::int64_t user = std::stoll(str(body(r), "userId"));
+        CHECK_MSG(eventually([&] { return 2 == rig.core.applied.load(); }), "not made up after reason " + std::to_string(why));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500)); // longer than the next pause
+        std::lock_guard<std::mutex> l(rig.core.mutex);
+        CHECK(2 == rig.core.applied.load());
+        CHECK((rig.core.available[{ user, 1 }] == 2 * FP && rig.core.available[{ user, 2 }] == 10'000 * FP));
+        for (const std::int32_t asset : { 1, 2 })
+        {
+            std::int64_t h = 0, low = 0;
+            rest::fundingRequestId(user, asset, h, low);
+            CHECK_MSG(1 == rig.core.moneyKeys.count({ user, h, low }), "made up under another id");
+        }
+    }
+}
+
+// What is still open after the tries, or after a restart of the gateway, the next login makes up: once, also when two
+// logins come at the same time.
+TEST(routes_register_funding_made_up_at_login)
 {
     Rig rig;
     rig.treasury = true;
-    auto c = std::make_shared<session::CoreConfig>(*makeConfig());
-    c->head.moneyRequestTtlMs = 2 * rig.g.requestTimeoutMs; // not above twice the timeout; the orders' window is
-    rig.setConfig(c);
-    std::atomic<int> deposits{ 0 };
-    rig.core.hook = [&rig, &deposits](const session::Command &cmd) -> std::optional<session::Outcome> {
-        if (std::holds_alternative<session::Deposit>(cmd) && 1 == ++deposits)
+    std::atomic<bool> held{ true };
+    rig.core.hook = [&held](const session::Command &c) -> std::optional<session::Outcome> {
+        if (std::holds_alternative<session::Deposit>(c) && held)
         {
-            rig.core.model(cmd); // applied, the ack lost
-            return kindOf(session::OutcomeKind::OUTCOME_UNKNOWN);
+            return depositRefused(money::RejectReason::EXCHANGE_HELD);
         }
         return std::nullopt;
     };
     rig.start();
-    HttpResult r = rig.call("POST", "/api/v2/auth/register", R"({"username":"carol","password":"secret-1"})");
+    rig.api->stopFunding(); // no tries in the background
+    const std::string alice = R"({"username":"alice","password":"secret-1"})";
+    HttpResult r = rig.call("POST", "/api/v2/auth/register", alice);
     CHECK_MSG(201 == r.status && str(body(r), "funded") == "false", what(r));
-    CHECK_MSG(2 == rig.core.count(wire::tid::DEPOSIT),
-        "funding retried outside the idempotence window (" + std::to_string(rig.core.count(wire::tid::DEPOSIT)) + " deposits)");
+    const std::int64_t user = std::stoll(str(body(r), "userId"));
+    const auto noted = [&] {
+        std::lock_guard<std::mutex> l(rig.store.mutex);
+        const auto at = rig.store.openFunding.find(user);
+        return rig.store.openFunding.end() == at ? std::size_t(0) : at->second.size();
+    };
+    CHECK(eventually([&] { return 2 == noted(); }));
+    CHECK(200 == rig.call("POST", "/api/v2/auth/login", alice).status); // still held: it stays open
+    CHECK(eventually([&] { return 4 == rig.core.count(wire::tid::DEPOSIT) && 2 == noted(); }));
+    held = false;
+    std::thread other([&] { rig.call("POST", "/api/v2/auth/login", alice); });
+    r = rig.call("POST", "/api/v2/auth/login", alice);
+    other.join();
+    CHECK_MSG(200 == r.status, what(r));
+    CHECK(eventually([&] { return 2 == rig.core.applied.load(); }));
+    CHECK(200 == rig.call("POST", "/api/v2/auth/login", alice).status);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK_MSG(6 == rig.core.count(wire::tid::DEPOSIT) && 0 == noted(), std::to_string(rig.core.count(wire::tid::DEPOSIT)));
+    std::lock_guard<std::mutex> l(rig.core.mutex);
+    CHECK((rig.core.available[{ user, 1 }] == 2 * FP && rig.core.available[{ user, 2 }] == 10'000 * FP));
+}
+
+// The open deposits could not be taken from the store: whether the row says "sent" now is not known, so it is counted.
+TEST(routes_register_funding_take_fails)
+{
+    Rig rig;
+    rig.treasury = true;
+    rig.core.hook = [](const session::Command &c) -> std::optional<session::Outcome> {
+        return std::holds_alternative<session::Deposit>(c)
+            ? std::optional<session::Outcome>(depositRefused(money::RejectReason::EXCHANGE_HELD)) : std::nullopt;
+    };
+    rig.start();
+    rig.api->stopFunding(); // no tries in the background
+    const std::string alice = R"({"username":"alice","password":"secret-1"})";
+    const HttpResult r = rig.call("POST", "/api/v2/auth/register", alice);
+    CHECK_MSG(201 == r.status, what(r));
+    const std::string user = str(body(r), "userId");
+    CHECK(eventually([&] {
+        std::lock_guard<std::mutex> l(rig.store.mutex);
+        return 2 == rig.store.openFunding[std::stoll(user)].size();
+    }));
+    const auto unknown = [&](const char *n) {
+        return std::string::npos != rig.api->metrics("gateway_").find(std::string("\ngateway_register_funding_unknown ") + n + "\n");
+    };
+    CHECK(unknown("0"));
+    rig.store.takeFails = true;
+    const std::string log = gwtest::capturedStderr(false, [&] {
+        CHECK(200 == rig.call("POST", "/api/v2/auth/login", alice).status);
+        CHECK_MSG(eventually([&] { return unknown("1"); }), "deposits that could not be taken are not counted");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    });
+    CHECK_MSG(std::string::npos != log.find("register funding of user " + user), "no line names the user: " + log);
+    CHECK(2 == rig.core.count(wire::tid::DEPOSIT));
+}
+
+// An amount for an asset the core does not list is never sent; the log says so once for each registration.
+TEST(routes_register_funding_unlisted_asset)
+{
+    Rig rig;
+    rig.treasury = true;
+    rig.g.faucetMaxAmount.push_back(FaucetCap{ 9, "1" });
+    rig.start();
+    std::string user;
+    const std::string log = gwtest::capturedStderr(false, [&] {
+        const HttpResult r = rig.call("POST", "/api/v2/auth/register", R"({"username":"alice","password":"secret-1"})");
+        CHECK_MSG(201 == r.status && str(body(r), "funded") == "false", what(r));
+        user = str(body(r), "userId");
+    });
+    const std::string line = "register funding of user " + user + " asset 9";
+    const std::size_t at = log.find(line);
+    CHECK_MSG(std::string::npos != at && std::string::npos == log.find(line, at + 1), "one line for asset 9: " + log);
+    CHECK(2 == rig.core.count(wire::tid::DEPOSIT));
+}
+
+// CORE_BEHIND and an outcome that stays unknown are final: nothing is noted, and a login sends nothing.
+TEST(routes_register_funding_final)
+{
+    for (const bool behind : { true, false })
+    {
+        Rig rig;
+        rig.treasury = true;
+        rig.core.hook = [&rig, behind](const session::Command &c) -> std::optional<session::Outcome> {
+            if (!std::holds_alternative<session::Deposit>(c))
+            {
+                return std::nullopt;
+            }
+            if (behind)
+            {
+                return depositRefused(money::RejectReason::CORE_BEHIND);
+            }
+            rig.core.model(c); // booked, and every ack is lost
+            return kindOf(session::OutcomeKind::OUTCOME_UNKNOWN);
+        };
+        rig.start();
+        const std::string alice = R"({"username":"alice","password":"secret-1"})";
+        const HttpResult r = rig.call("POST", "/api/v2/auth/register", alice);
+        CHECK_MSG(201 == r.status && str(body(r), "funded") == "false", what(r));
+        const std::size_t sent = rig.core.count(wire::tid::DEPOSIT);
+        CHECK_MSG(2 == sent, std::to_string(sent));
+        CHECK(200 == rig.call("POST", "/api/v2/auth/login", alice).status);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        CHECK_MSG(sent == rig.core.count(wire::tid::DEPOSIT), "a final outcome was sent again");
+        std::lock_guard<std::mutex> l(rig.store.mutex);
+        CHECK(rig.store.openFunding.empty());
+    }
+}
+
+// After a leader change the session offers a request again. The answer can be the first offer's refusal while the core
+// books the second one, so it does not say that nothing was booked.
+TEST(routes_register_funding_two_offers)
+{
+    Rig rig;
+    rig.treasury = true;
+    std::atomic<int> deposits{ 0 };
+    rig.core.hook = [&rig, &deposits](const session::Command &c) -> std::optional<session::Outcome> {
+        if (!std::holds_alternative<session::Deposit>(c) || ++deposits > 2)
+        {
+            return std::nullopt;
+        }
+        rig.core.model(c);
+        rig.core.moneyKeys.clear(); // and the core has forgotten the request by the time of the next one
+        session::Outcome o = depositRefused(money::RejectReason::START_CHECK);
+        o.offers = 2;
+        return o;
+    };
+    rig.start();
+    const std::string alice = R"({"username":"alice","password":"secret-1"})";
+    const HttpResult r = rig.call("POST", "/api/v2/auth/register", alice);
+    CHECK_MSG(201 == r.status && str(body(r), "funded") == "false", what(r));
+    const std::int64_t user = std::stoll(str(body(r), "userId"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500)); // longer than the first pause
+    CHECK(200 == rig.call("POST", "/api/v2/auth/login", alice).status);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    {
+        std::lock_guard<std::mutex> l(rig.core.mutex);
+        CHECK_MSG((rig.core.available[{ user, 1 }] == 2 * FP && rig.core.available[{ user, 2 }] == 10'000 * FP),
+            "registration funded twice (BTC " + rest::formatMoney(rig.core.available[{ user, 1 }]) + ")");
+    }
+    CHECK(rig.api->metrics("gateway_").find("\ngateway_register_funding_unknown 2\n") != std::string::npos);
+    std::lock_guard<std::mutex> l(rig.store.mutex);
+    CHECK(rig.store.openFunding.empty() && 2 == rig.store.sentFunding[user].size());
+}
+
+// The gateway stops after a made-up deposit went out and before its answer. The next one finds it noted as sent and
+// leaves it alone, also when the core has forgotten the request.
+TEST(routes_register_funding_stop_after_send)
+{
+    Rig before;
+    before.treasury = true;
+    std::atomic<bool> held{ true };
+    std::atomic<bool> sent{ false };
+    std::atomic<bool> stopped{ false };
+    before.core.hook = [&](const session::Command &c) -> std::optional<session::Outcome> {
+        if (!std::holds_alternative<session::Deposit>(c))
+        {
+            return std::nullopt;
+        }
+        if (held)
+        {
+            return depositRefused(money::RejectReason::EXCHANGE_HELD);
+        }
+        before.core.model(c);
+        sent = true;
+        for (int i = 0; i < 1000 && !stopped; ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return kindOf(session::OutcomeKind::OUTCOME_UNKNOWN);
+    };
+    before.start();
+    before.api->stopFunding();
+    const std::string alice = R"({"username":"alice","password":"secret-1"})";
+    const HttpResult r = before.call("POST", "/api/v2/auth/register", alice);
+    CHECK_MSG(201 == r.status, what(r));
+    const std::int64_t user = std::stoll(str(body(r), "userId"));
+    const auto open = [&] {
+        std::lock_guard<std::mutex> l(before.store.mutex);
+        return before.store.openFunding.count(user) > 0 ? before.store.openFunding[user].size() : std::size_t(0);
+    };
+    CHECK(eventually([&] { return 2 == open(); }));
+    held = false;
+    CHECK(200 == before.call("POST", "/api/v2/auth/login", alice).status);
+    CHECK(eventually([&] { return sent.load(); }));
+
+    Rig after;
+    after.treasury = true;
+    {
+        std::lock_guard<std::mutex> l(before.store.mutex); // what a stop here leaves behind
+        after.store.users = before.store.users;
+        after.store.openFunding = before.store.openFunding;
+        after.store.sentFunding = before.store.sentFunding;
+    }
+    stopped = true;
+    after.start();
+    CHECK(200 == after.call("POST", "/api/v2/auth/login", alice).status);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK_MSG(0 == after.core.count(wire::tid::DEPOSIT), "a deposit that was already sent went out again");
 }
 
 // Principal binding: a userId in a body or a query is refused, and a cancel always carries the principal's userId, so

@@ -104,14 +104,17 @@ Every 429 and every 503 from `oe-gateway` carries `Retry-After` in whole seconds
 | 503 | `EXCHANGE_PAUSED` | The exchange is paused as a whole: it takes no order, no amend, no cancel, no deposit and no withdrawal. Nothing was recorded and open orders stay as they are. Send the same request again, with the same `Idempotency-Key`, when it is open. Reads and streams go on. No `Retry-After`. |
 | 503 | `EXCHANGE_CLOSED` | This exchange has closed for good and takes none of those requests ever again. Nothing was recorded. Do not send the request here again. No `Retry-After`. |
 | 503 | `EXCHANGE_FULL` | The exchange has no room for the request (section 3). Nothing was recorded, and the same request can be sent again with the same `Idempotency-Key`. With `Retry-After`, room comes back by itself: wait and send again. Without it, waiting alone does not help: the exchange holds as many open orders or users as its operator allows. A cancel never gets this answer. |
-| 503 | `START_CHECK` | The exchange is checking itself after a restart. New orders and withdrawals wait: the create, amend or withdrawal was not taken. Nothing was recorded: send the same request again after `Retry-After`, with the same `Idempotency-Key` and the same `clientOrderId`; it is not a duplicate. The check normally ends within milliseconds and can take longer; the body names the wait in `retryAfterMs`. |
-| 503 | `CORE_BEHIND` | The core found that it is behind its matching engine or its money database. Creates, amends and withdrawals are refused, nothing is recorded for them, and an operator has to act. No `Retry-After`. |
+| 503 | `START_CHECK` | The exchange is checking itself after a restart. New orders, deposits and withdrawals wait: the create, amend, deposit or withdrawal was not taken. This is not a final answer. Nothing was recorded or booked: send the same request again after `retryAfterMs`, with the same `Idempotency-Key` and the same `clientOrderId`; it is not a duplicate and is carried out once. The check normally ends within milliseconds and can take longer; the body names the wait in `retryAfterMs`. |
+| 503 | `CORE_BEHIND` | The core found that it is behind its matching engine or its money database. Creates, amends, deposits and withdrawals are refused and nothing is recorded or booked for them. Sending again does not help: it stays so until an operator has acted. No `Retry-After`. |
 | 503 | `MATCH_BEHIND` | The matching engine is behind the core. Creates and amends are refused and nothing is recorded for them. No `Retry-After`. |
 | 503 | `NO_MATCHING` | Matching is not available, so the exchange takes no new orders and no amends. Nothing was placed or changed: send the same request again after `Retry-After`, with the same `Idempotency-Key`. Cancels, reads and withdrawals keep working; a cancel of an order in the book is confirmed once matching is back. |
 | 503 | `CORE_UNAVAILABLE` | No registered core session before the deadline (nothing was sent), or the core config is not loaded yet. |
 | 503 | `OVERLOADED` | The gateway's command ring, request table or query budget is full. Nothing was sent. |
 | 503 | `AUTH_UNAVAILABLE` | The users store cannot answer and no cached answer is usable. |
 | 503 | `AUTH_BUSY` | The password hashing queue or the users store queue is full. |
+| 503 | `REGISTRATION_FULL` | The exchange takes no new accounts: every userId is given out. Existing users are not affected. No `Retry-After`. |
+| 503 | `REGISTRATION_UNAVAILABLE` | The user record cannot be written ([user-record.md](user-record.md)). No account was made. |
+| 503 | `REGISTRATION_UNCONFIRMED` | The registration was not confirmed: the account may exist. It cannot log in before the gateway has finished it. |
 | 503 | `IDENTITY_STORE_INCONSISTENT` | Registration refused: the users store handed out a userId the core already knows. |
 | 503 | `HISTORY_UNAVAILABLE` | The history projection cannot answer, or an order is not projected yet. |
 | 503 | `HISTORY_BUSY` | Too many history reads at once (balance movements included). |
@@ -217,6 +220,9 @@ written or funded and the answer is 503 `IDENTITY_STORE_INCONSISTENT` with `Retr
 | 500 | `INTERNAL` | `internal error` |
 | 503 | `AUTH_BUSY` | `too many logins and registrations at once`, `the users store queue is full` |
 | 503 | `AUTH_UNAVAILABLE` | `the users store cannot answer` |
+| 503 | `REGISTRATION_FULL` | `this exchange takes no new accounts: every place is taken` (no `Retry-After`) |
+| 503 | `REGISTRATION_UNAVAILABLE` | `registration is not available now: no account was made` (`Retry-After: 60`; only with `GATEWAY_USER_RECORD_DIR`) |
+| 503 | `REGISTRATION_UNCONFIRMED` | `the registration is not confirmed: log in with this username and password in a minute, and register again if the login is refused` (`Retry-After: 60`; only with `GATEWAY_USER_RECORD_DIR`) |
 | 503 | `IDENTITY_STORE_INCONSISTENT` | `registration is unavailable: the users store is behind the core` |
 | 503 | `CORE_UNAVAILABLE`, `OVERLOADED` | `the core session is not available`, `the gateway is overloaded` |
 | 504 | `OUTCOME_UNKNOWN` | `the core did not answer in time` (detail `nothing was written; retry the request`) |
@@ -231,7 +237,8 @@ Same body. 200:
 
 Errors: 400 as register; 401 `UNAUTHORIZED` `invalid username or password` (an unknown username costs the same
 hashing time as a wrong password); 404 `FEATURE_DISABLED` `login is not enabled`; 429; 500; 503 `AUTH_BUSY` and
-`AUTH_UNAVAILABLE`. Login does not ask the core.
+`AUTH_UNAVAILABLE`; 503 `REGISTRATION_UNCONFIRMED` for an account whose registration is not finished yet. Login does not
+ask the core.
 
 #### POST /api/v2/auth/logout
 
@@ -369,8 +376,8 @@ Base path `/api/v2`. Any other path (the old `/api/v1` included) is 404 `NOT_FOU
 | `LIMITS_MISSING` on a deposit: the exchange is not set up yet | 503 | `ADMISSION_CLOSED` | false | none |
 | `GATE_CLOSED` (detail `only cancels are taken now: ...` while the gate shows `CANCELS_ONLY`, 4.4) | 503 | `ADMISSION_CLOSED` | false | 1 s |
 | `CIRCUIT_BREAKER` | 503 | `ADMISSION_CLOSED` | **true** | 1 s |
-| `START_CHECK`, also on a withdrawal | 503 | `START_CHECK` | false | 1 s, `retryAfterMs` 10 |
-| `CORE_BEHIND`, also on a withdrawal | 503 | `CORE_BEHIND` | false | none |
+| `START_CHECK`, also on a deposit and a withdrawal | 503 | `START_CHECK` | false | 1 s, `retryAfterMs` 10 |
+| `CORE_BEHIND`, also on a deposit and a withdrawal | 503 | `CORE_BEHIND` | false | none |
 | `MATCH_BEHIND` | 503 | `MATCH_BEHIND` | false | none |
 | `NO_MATCHING` | 503 | `NO_MATCHING` | false | 1 s |
 | `EXCHANGE_PAUSED`, also on a cancel, a deposit and a withdrawal | 503 | `EXCHANGE_PAUSED` | false | none |
@@ -1161,7 +1168,8 @@ Content-Type: application/json
 | 404 | `FEATURE_DISABLED` | `Demo deposits and withdrawals are disabled.` or `Demo transfers are unavailable for this asset.` | |
 | 409 | `CONFLICT` | `conflict` | reason `REQUEST_ID_MISMATCH` |
 | 422 | `REJECTED` | `above the faucet cap` | `at most <cap> of asset N per request`, or `asset N has no GATEWAY_FAUCET_MAX_AMOUNT entry` |
-| 503 | `START_CHECK`, `CORE_BEHIND` | the texts of 4.3 | withdraw only: nothing was recorded, the same key may be sent again |
+| 503 | `START_CHECK` | the text of 4.3 | both: not a final answer. Nothing was booked: send the same request again with the same `Idempotency-Key` after `retryAfterMs`; it is booked once |
+| 503 | `CORE_BEHIND` | the text of 4.3 | both: nothing was booked, and sending again does not help until an operator has acted |
 | 503 | `EXCHANGE_PAUSED`, `EXCHANGE_CLOSED` | the texts of 4.3 | both: nothing was recorded; after a pause the same key may be sent again |
 | 422 | `REJECTED` | `rejected by the core` | reason `INSUFFICIENT_FUNDS` (withdraw), `INVALID_AMOUNT`, `BALANCE_OVERFLOW` |
 | 429 | `RATE_LIMITED` | `too many requests` | `the faucet rate (GATEWAY_FAUCET_RATE) is spent`, or the principal budget |
@@ -1173,9 +1181,17 @@ or withdrawn through the lane. `GATEWAY_FAUCET_RATE` (1/s) is per user; its burs
 default: one period's count, so "60/min" alone allows 60 at once and "60/min" with burst 1 allows one per second).
 
 Legacy mode `1` deposits each capped asset's cap at registration. All registration modes use a request
-id derived from the user and asset (never random). A deposit whose outcome is unknown is re-sent once inside the same
-register request, and only when `moneyIdempotencyWindowMs` is longer than twice `GATEWAY_REQUEST_TIMEOUT_MS`; otherwise
-`funded` is `false`. A user can request a separate deposit only if the manual limit allows it. Each
+id derived from the user and asset (never random). A deposit whose outcome is unknown is not
+sent again, and `funded` is `false`: no deposit rather than two.
+
+A registration deposit that the core refuses for now (`START_CHECK`, `EXCHANGE_PAUSED`, `EXCHANGE_FULL`, or the exchange is
+not set up yet) or that could not be sent is made up without the client doing anything. The register answer does not wait for it and
+says `funded` `false`; the gateway sends the same deposit again after 1, 2, 4, 8 and 15 seconds, and after that at the
+user's next login. `CORE_BEHIND`, every other refusal and an unknown outcome are final: the deposit is not sent again. A
+refusal is taken as "not booked" only when the request went to the core once; after a leader change it can go twice, and
+its outcome is then unknown. The metric `gateway_register_funding_unknown` counts the deposits whose end is not known.
+
+A user can request a separate deposit only if the manual limit allows it. Each
 funding deposit is one of the requests the core remembers (section 3).
 
 ## 8. Operator endpoints

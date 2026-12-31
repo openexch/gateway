@@ -627,6 +627,12 @@ void GatewayApi::registerUser(const Ex &ex)
                 finish(ex, route, api::error(409, api::code::CONFLICT, "username taken"));
                 return;
             }
+            if (StoreStatus::NO_ID_LEFT == st) // waiting does not help: no Retry-After
+            {
+                finish(ex, route, api::error(503, api::code::REGISTRATION_FULL,
+                    "this exchange takes no new accounts: every place is taken"));
+                return;
+            }
             if (StoreStatus::OK != st)
             {
                 finish(ex, route, storeFailure(st));
@@ -678,6 +684,11 @@ void GatewayApi::registerReserved(const Ex &ex, const std::string &username, con
                     "registration is unavailable: the users store is behind the core", 60'000));
                 return;
             }
+            if (nullptr != m_deps.record)
+            {
+                registerRecorded(ex, username, passwordHash, userId);
+                return;
+            }
             if (!m_deps.storePool->trySubmit([this, ex, username, passwordHash, userId](int w) {
                     registerInsert(ex, username, passwordHash, userId, w);
                 }))
@@ -713,6 +724,59 @@ void GatewayApi::registerInsert(const Ex &ex, const std::string &username, const
         finish(ex, route, storeFailure(st));
         return;
     }
+    registered(ex, username, userId, token, tokenHash, askedMs);
+}
+
+// The same with the user record: the row and its record are one step of the recorder's thread, and only DONE is an
+// account.
+void GatewayApi::registerRecorded(const Ex &ex, const std::string &username, const std::string &passwordHash,
+    std::int64_t userId)
+{
+    static const char *route = "auth_register";
+    const std::string token = newDemoToken();
+    const crypto::Digest digest = crypto::sha256(token);
+    const std::string tokenHash(crypto::view(digest));
+    const std::int64_t askedMs = m_deps.auth->nowMs();
+    const auto done = [this, ex, username, userId, token, tokenHash, askedMs](RegisterStatus st) {
+        switch (st)
+        {
+            case RegisterStatus::DONE:
+                registered(ex, username, userId, token, tokenHash, askedMs);
+                return;
+            case RegisterStatus::CONFLICT:
+                m_deps.store->returnUserId(userId);
+                finish(ex, route, api::error(409, api::code::CONFLICT, "username taken"));
+                return;
+            case RegisterStatus::ID_TAKEN:
+                finish(ex, route, api::error(409, api::code::CONFLICT, "username taken"));
+                return;
+            case RegisterStatus::NO_ACCOUNT:
+                m_deps.store->returnUserId(userId);
+                finish(ex, route, unavailable(api::code::REGISTRATION_UNAVAILABLE,
+                    "registration is not available now: no account was made", 60'000));
+                return;
+            case RegisterStatus::NOT_CONFIRMED:
+                finish(ex, route, unavailable(api::code::REGISTRATION_UNCONFIRMED,
+                    "the registration is not confirmed: log in with this username and password in a minute, and "
+                    "register again if the login is refused", 60'000));
+                return;
+            case RegisterStatus::UNAVAILABLE:
+                m_deps.store->returnUserId(userId);
+                finish(ex, route, storeFailure(StoreStatus::UNAVAILABLE));
+                return;
+        }
+    };
+    if (!m_deps.record->registerUser(NewUser{ userId, username, passwordHash, tokenHash }, done))
+    {
+        m_deps.store->returnUserId(userId);
+        finish(ex, route, unavailable(api::code::AUTH_BUSY, "too many registrations at once"));
+    }
+}
+
+void GatewayApi::registered(const Ex &ex, const std::string &username, std::int64_t userId, const std::string &token,
+    const std::string &tokenHash, std::int64_t askedMs)
+{
+    static const char *route = "auth_register";
     m_deps.auth->remember(tokenHash, userId, username, askedMs);
     const std::string head = "{" + userJson(userId, username) + ",\"token\":" + api::quote(token) + ",\"funded\":";
     if (!m_deps.askTreasury || m_s.manualDemoTransfers)
@@ -759,6 +823,14 @@ void GatewayApi::login(const Ex &ex)
                 finish(ex, route, api::error(401, api::code::UNAUTHORIZED, "invalid username or password"));
                 return;
             }
+#ifndef GW_NC_PENDING_LOGIN
+            if (user->pending && nullptr != m_deps.record)
+            {
+                finish(ex, route, unavailable(api::code::REGISTRATION_UNCONFIRMED,
+                    "the registration of this account is not finished: try again in a minute", 10'000));
+                return;
+            }
+#endif
             runStore(ex, route, [this, ex, user](int w) {
                 const std::string token = newDemoToken();
                 const crypto::Digest digest = crypto::sha256(token);
@@ -779,6 +851,10 @@ void GatewayApi::login(const Ex &ex)
                 m_deps.auth->remember(tokenHash, user->userId, user->username, askedMs);
                 finish(ex, route, api::jsonBody(200, "{" + userJson(user->userId, user->username) + ",\"token\":" +
                     api::quote(token) + "}"));
+                if (user->openFunding && m_deps.askTreasury && !m_s.manualDemoTransfers)
+                {
+                    makeUpFunding(user->userId, 0); // the answer is out: a login never waits for it
+                }
             });
         });
     });
@@ -858,6 +934,15 @@ std::string GatewayApi::healthJson() const
         out += ",\"usersStore\":" + api::quote(m_deps.store->state()) + ",\"storeQueue\":" +
             std::to_string(m_deps.storePool->queued());
     }
+    if (const auto ids = nullptr == m_deps.store ? std::nullopt : m_deps.store->userIds())
+    {
+        out += ",\"userIds\":{\"left\":" + std::to_string(ids->left()) + ",\"usedPercent\":" +
+            std::to_string(ids->usedPercent()) + "}";
+    }
+    if (nullptr != m_deps.record)
+    {
+        out += ",\"userRecord\":" + m_deps.record->healthJson();
+    }
     out += ",\"userIdConflicts\":" + std::to_string(userIdConflicts()) + "}";
     out += ",\"history\":{\"state\":" + api::quote(nullptr == m_deps.history ? std::string("off (no GATEWAY_PG_URL)")
         : m_deps.history->state());
@@ -928,6 +1013,17 @@ std::string GatewayApi::metrics(const std::string &p) const
             "# TYPE " + p + "pg_auth_refused_total counter\n" + p + "pg_auth_refused_total " +
             std::to_string(m_deps.storePool->refused()) + "\n";
     }
+    if (const auto ids = nullptr == m_deps.store ? std::nullopt : m_deps.store->userIds())
+    {
+        out += "# HELP " + p + "user_ids_left Ids left for new users; at 0 nobody can register.\n# TYPE " + p +
+            "user_ids_left gauge\n" + p + "user_ids_left " + std::to_string(ids->left()) + "\n";
+        out += "# HELP " + p + "user_ids_used_percent How much of the id range is given out.\n# TYPE " + p +
+            "user_ids_used_percent gauge\n" + p + "user_ids_used_percent " + std::to_string(ids->usedPercent()) + "\n";
+    }
+    if (nullptr != m_deps.record)
+    {
+        out += m_deps.record->metrics(p);
+    }
     out += "# HELP " + p + "history_reads_total History reads by query (orders, fills, order, trail), result (ok, not_found, "
         "busy, unavailable) and the cause (busy: none for a full queue, expired for a read that waited past its "
         "deadline; unavailable: unconfigured, absent, unreachable, timeout, no_heartbeat, bad_row, error, lagging, epoch, "
@@ -973,9 +1069,17 @@ std::string GatewayApi::metrics(const std::string &p) const
     out += "# HELP " + p + "cancel_reoffered_not_open_total Unkeyed cancels offered more than once and answered NOT_OPEN "
         "with reoffered true.\n# TYPE " + p + "cancel_reoffered_not_open_total counter\n" + p +
         "cancel_reoffered_not_open_total " + std::to_string(m_cancelReoffered.load(std::memory_order_relaxed)) + "\n";
-    out += "# HELP " + p + "register_funding_deposits_total Register-funding deposits sent (re-offers inside one register "
-        "included).\n# TYPE " + p + "register_funding_deposits_total counter\n" + p + "register_funding_deposits_total " +
+    out += "# HELP " + p + "register_funding_deposits_total Register-funding deposits sent.\n"
+        "# TYPE " + p + "register_funding_deposits_total counter\n" + p + "register_funding_deposits_total " +
         std::to_string(m_fundingDeposits.load(std::memory_order_relaxed)) + "\n";
+    out += "# HELP " + p + "register_funding_made_up_total Registration deposits the core did not take at first and "
+        "acknowledged later.\n# TYPE " + p + "register_funding_made_up_total counter\n" + p +
+        "register_funding_made_up_total " + std::to_string(m_fundingMadeUp.load(std::memory_order_relaxed)) + "\n";
+    const std::uint64_t unknown = m_fundingUnknown.load(std::memory_order_relaxed) +
+        (nullptr == m_deps.store ? 0 : static_cast<std::uint64_t>(m_deps.store->sentFundingAtStart()));
+    out += "# HELP " + p + "register_funding_unknown Registration deposits whose end is not known and that are never sent "
+        "again: those noted in the users database at the start and those since.\n# TYPE " + p +
+        "register_funding_unknown gauge\n" + p + "register_funding_unknown " + std::to_string(unknown) + "\n";
     const std::int64_t now = steadyNs();
     const std::string total = p + "order_latency_seconds";
     out += "# HELP " + total + " Order requests (route create, cancel, amend) from the request read to the answer. "

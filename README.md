@@ -214,6 +214,13 @@ stop bound hit); 75 temporary; 78 configuration (set `RestartPreventExitStatus=7
   the other credentials do not depend on it.
   `/health` `auth.usersStore`: `schema not applied yet`, `schema not applied, retrying: <last error>`, `ready`, or
   `schema mismatch: ...` (this build and the database disagree: not tried again before a restart).
+  `GATEWAY_USER_RECORD_DIR` with `GATEWAY_USER_RECORD_CERTIFICATE` keeps a sealed second copy of the users on the
+  gateway's host ([docs/user-record.md](docs/user-record.md)); a registration is then confirmed only when its record is
+  on the disk. Every migration says whether an older build may go on with it (`-- older builds: yes|no, <why>`; the build
+  stops without it, and the answer is kept in `gateway_schema_migrations.older_builds`). A build that finds newer
+  migrations goes on when every one of them says `yes`. Otherwise, or without an answer, it goes on while it runs, and
+  after a restart it reports `schema mismatch` and answers 503 to every login: then `oe-gateway` and `oe-stream` must
+  come from the newer release.
 - `dev`: only with `GATEWAY_ALLOW_DEV_AUTH=1`.
 
 A missing or bad key or secret file stops the process with exit 78. A credential is never read from a URL, and
@@ -234,6 +241,10 @@ cannot starve login or register. After a failed database connect, calls fail at 
 Runbook: a registration refused because the core knows the id (`gateway_user_id_conflict_total`) uses up that
 `demo_user_seq` value; one refused for another reason gives its id to the next registration (until a restart).
 Alert on any rise, and after a restore set the sequence above the highest userId the core knows.
+
+New users get ids from 1000000 to 999999999. `gateway_user_ids_left` and `gateway_user_ids_used_percent` show what is
+left, and the log warns from 80 % on; with none left, register answers 503 REGISTRATION_FULL and everybody who has an
+account goes on.
 
 ## REST API
 
@@ -322,9 +333,21 @@ one-time registration amounts separately from manual limits and simulator deposi
 Legacy demo with automatic registration deposits requires `GATEWAY_TREASURY_CREDENTIAL` plus `GATEWAY_ALLOW_TREASURY_LANE=1` plus
 `GATEWAY_FAUCET_MAX_AMOUNT` (`assetId:amount,...`; an amount above 92233720368.54775807 stops the process at boot), rate limited by `GATEWAY_FAUCET_RATE` with burst `GATEWAY_FAUCET_BURST` (default: one period's count). A deposit or withdraw
 retried after a 504 also takes a faucet token. A TREASURY key can credit any user; the caps in the gateway only
-guard against bugs. Registration funding re-sends a deposit whose outcome is unknown only when the core's
-`moneyIdempotencyWindowMs` is longer than twice `GATEWAY_REQUEST_TIMEOUT_MS`; otherwise `funded` is false and
-nothing is re-sent, because a re-send after the window could credit twice.
+guard against bugs. Registration funding never re-sends a deposit whose outcome is unknown, because the core
+remembers a request only for a while and a later one could credit twice: `funded` is false and
+`gateway_register_funding_unknown` counts it. A deposit the core refuses for now, or that could not be sent, was surely
+not booked: it is noted in the user's row (`open_funding`), sent again within half a minute and otherwise at the next
+login. Before each such send the note moves to `sent_funding`, which no gateway sends again.
+
+Runbook: a users database that was put back from a backup can have a deposit in `open_funding` that was sent since. Before a
+gateway starts on it, note all of them as sent:
+
+```sql
+UPDATE users SET sent_funding = ARRAY(SELECT unnest(sent_funding) UNION SELECT unnest(open_funding)), open_funding = '{}'
+WHERE open_funding <> '{}';
+```
+
+Users loaded from the user record ([docs/user-record.md](docs/user-record.md)) need nothing: their rows have no notes.
 
 ## User stream
 

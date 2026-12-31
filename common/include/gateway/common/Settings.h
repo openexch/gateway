@@ -189,6 +189,8 @@ struct GatewaySettings
     std::int64_t pgQueue = 64;
     std::int64_t pgRetryMs = 1000;
     std::int64_t pgSchemaTimeoutMs = 600'000; // one migration of the users schema
+    std::optional<std::string> userRecordDir;         // the sealed second copy of the users table; unset: off
+    std::optional<std::string> userRecordCertificate; // whom it is sealed for: base64 DER, a key on P-256
     Rate tokenLookupRate;                 // per source: lookups of demo tokens the cache does not hold
     std::int64_t tokenLookupBurst = 20;
     std::int64_t tokenLookupInflight = 0; // in force after parsing: set, or half of pgQueue (at least 1)
