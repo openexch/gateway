@@ -24,10 +24,11 @@ std::string jsonString(const std::string &s)
 //   ready-edge              GET /ready/edge on the public listeners (GatewayFront, a load balancer's health check)
 //   ready-edge-environment  its answer names <P>_ENVIRONMENT_ID, and the gateway's goes through the request counters
 //                           and a per-source budget
+//   simulator-any-market    funded demo mode funds the simulator's bots of up to 64 markets, not of seven
 const std::vector<std::string> &gatewayCapabilities()
 {
     static const std::vector<std::string> names{ "funded-demo-balances", "manual-demo-balances", "market-catalog",
-        "ready-edge", "ready-edge-environment" };
+        "ready-edge", "ready-edge-environment", "simulator-any-market" };
     return names;
 }
 

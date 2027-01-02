@@ -100,9 +100,9 @@ namespace json = boost::json;
 namespace {
 
 // The user ids of the demo market simulator (openexch/tools market-sim, its -bot-base, -bots-per-market and -canary-bot
-// defaults): ten bots for each of its seven markets, 900001 to 900070, and one canary. A market added there moves the end.
+// defaults): ten bots for each market, and one canary. A core has at most 64 markets, so the bots end at 900640.
 constexpr std::int64_t SIMULATOR_FIRST_BOT = 900001;
-constexpr std::int64_t SIMULATOR_LAST_BOT = SIMULATOR_FIRST_BOT + 7 * 10 - 1;
+constexpr std::int64_t SIMULATOR_LAST_BOT = SIMULATOR_FIRST_BOT + 64 * 10 - 1;
 constexpr std::int64_t SIMULATOR_CANARY = 900999;
 
 bool isSimulatorUser(std::int64_t userId) noexcept

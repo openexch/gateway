@@ -532,7 +532,7 @@ TEST(describe_names_the_interfaces_from_the_code_constants)
     const std::string r = std::to_string(history::MONEY_READ_CONTRACT_VERSION);
     const std::string api = std::to_string(api::GATEWAY_API_VERSION);
     CHECK_MSG(std::string::npos != gwJson.find("],\"provides\":{\"funded-demo-balances\":1,\"gateway-api\":" + api +
-        ",\"manual-demo-balances\":1,\"market-catalog\":1,\"ready-edge\":1,\"ready-edge-environment\":1},"
+        ",\"manual-demo-balances\":1,\"market-catalog\":1,\"ready-edge\":1,\"ready-edge-environment\":1,\"simulator-any-market\":1},"
         "\"requires\":{\"money-read-db\":[" + r + "," + r + "],\"money-wire\":[" + m + "," + m + "]}}"), gwJson);
     CHECK_MSG(0 == gwJson.rfind("{\"settings\":[\"", 0), gwJson);
     const std::string stJson = streamDescribeJson();
