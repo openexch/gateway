@@ -359,7 +359,7 @@ struct Rig
         if (g.fundedDemo || g.manualDemoTransfers)
         {
             as.modes |= auth_mode::API_KEY;
-            for (const std::int64_t id : { 900000, 900001, 900050, 900051, 900070, 900071, 900998, 900999, 901000 })
+            for (const std::int64_t id : { 900000, 900001, 900050, 900051, 900070, 900071, 900640, 900641, 900998, 900999, 901000 })
             {
                 keys.apiKeys.add("sim-test-key-" + std::to_string(id), id);
             }
@@ -1407,7 +1407,7 @@ TEST(routes_funded_demo_separates_new_accounts_manual_transfers_and_bots)
     const std::string usd = R"({"assetId":"2","amount":"6"})";
     const std::string deposit = "/api/v2/balances/deposit";
     const Headers bot = { { "X-API-Key", "sim-test-key-900001" }, { "Idempotency-Key", KEY_A } };
-    const Headers other = { { "X-API-Key", "sim-test-key-900071" }, { "Idempotency-Key", KEY_A } };
+    const Headers other = { { "X-API-Key", "sim-test-key-900641" }, { "Idempotency-Key", KEY_A } };
     CHECK(rig.call("POST", deposit, btc, user).status == 404);
     CHECK(rig.call("POST", deposit, usd, user).status == 422);
     CHECK(rig.call("POST", deposit, btc, as(900001, KEY_A)).status == 404);
@@ -1421,7 +1421,7 @@ TEST(routes_funded_demo_separates_new_accounts_manual_transfers_and_bots)
     CHECK(rig.core.count(wire::tid::DEPOSIT) == 4);
 }
 
-// The simulator limit: users 900001 to 900070 and 900999, by API key, deposits only.
+// The simulator limit: users 900001 to 900640 and 900999, by API key, deposits only.
 TEST(routes_funded_demo_simulator_users)
 {
     Rig rig;
@@ -1437,7 +1437,7 @@ TEST(routes_funded_demo_simulator_users)
         return Headers{ { "X-API-Key", "sim-test-key-" + std::to_string(id) }, { "Idempotency-Key", KEY_A } };
     };
     std::size_t funded = 0;
-    for (const std::int64_t id : { 900001, 900050, 900051, 900070, 900999 })
+    for (const std::int64_t id : { 900001, 900050, 900051, 900070, 900071, 900640, 900999 })
     {
         HttpResult r = rig.call("POST", deposit, above, key(id));
         CHECK_MSG(422 == r.status, std::to_string(id) + ": " + what(r));
@@ -1451,7 +1451,7 @@ TEST(routes_funded_demo_simulator_users)
         const auto balance = rig.core.available[{ id, 1 }];
         CHECK_MSG(5 * FP == balance, std::to_string(id) + ": " + std::to_string(balance)); // its own account
     }
-    for (const std::int64_t id : { 900000, 900071, 900998, 901000 })
+    for (const std::int64_t id : { 900000, 900641, 900998, 901000 })
     {
         const HttpResult r = rig.call("POST", deposit, most, key(id));
         CHECK_MSG(404 == r.status && str(body(r), "code") == "FEATURE_DISABLED", std::to_string(id) + ": " + what(r));

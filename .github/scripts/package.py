@@ -58,7 +58,7 @@ INTERFACES = frozenset((
     "money-read-db", "market-history-db", "projection-db", "gateway-api",
     # capabilities, provided at 1
     "market-catalog", "reserved-position-limit", "nonzero-fill-quote", "ready-edge", "ready-edge-environment",
-    "market-sim-catalog", "funded-demo-balances", "manual-demo-balances",
+    "market-sim-catalog", "simulator-any-market", "funded-demo-balances", "manual-demo-balances",
 ))
 MONEY_WIRE = "money-wire"
 
