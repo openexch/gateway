@@ -280,9 +280,9 @@ def expect_serving(ctx, proc, env, mode):
           frames[1]["type"] == "BOOK_SNAPSHOT" and frames[1]["stale"] is True and frames[1]["bids"] == [],
           f"market 4, nothing arrived of it: an empty stale book: {frames}")
     check(set(json.loads(http(admin, "/health")[1])["books"]) == {"1", "2", "3"}, "a subscription put market 4 on /health")
-    ws.send({"action": "subscribe", "marketId": 65})
+    ws.send({"action": "subscribe", "marketId": 501})
     err = ws.recv()
-    check(err["type"] == "ERROR" and err["code"] == "UNKNOWN_MARKET", f"market 65 outside 1..64: {err}")
+    check(err["type"] == "ERROR" and err["code"] == "UNKNOWN_MARKET", f"market 501 outside 1..500: {err}")
     ws.send({"action": "unsubscribe", "marketId": 2})
     err = ws.recv()
     check(err["type"] == "ERROR" and err["code"] == "BAD_REQUEST", f"unknown action: {err}")
@@ -333,7 +333,7 @@ def case_config_refused(ctx):
 
 def case_config_bad_values(ctx):
     parent = tmpfs_parent(ctx, "bad")
-    extra = {"MD_EXPECTED_MARKETS": "1,65", "ME_AUTH_CREDENTIAL": f"7:FORWARDER:{SECRET}", "MD_DRIVER_TIMEOUT_MS": "2000",
+    extra = {"MD_EXPECTED_MARKETS": "1,501", "ME_AUTH_CREDENTIAL": f"7:FORWARDER:{SECRET}", "MD_DRIVER_TIMEOUT_MS": "2000",
              "MD_PUBLIC_BIND": "127.0.0.1:0", "MD_TYPO_SETTING": "1"}
     needles = ["invalid setting: MD_EXPECTED_MARKETS", "ME credential class must be GATEWAY",
                "invalid setting: MD_DRIVER_TIMEOUT_MS", "invalid setting: MD_PUBLIC_BIND",

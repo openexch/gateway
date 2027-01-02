@@ -36,9 +36,9 @@
 //   3. seq <= read position - 1: SKIP (already read; committed or pending).
 //   4. seq == the next one: TAKE. Record 1 is decoded without its parties (journal_codec, the four order ids and the
 //      two user ids are never read); every other record the gate admits (2 to 5, and 6 MarketAdded from journal
-//      version 3 on) only advances the sequence, its fields are never read. A trade of any market 1..64 is taken, in
+//      version 3 on) only advances the sequence, its fields are never read. A trade of any market 1..500 is taken, in
 //      MD_EXPECTED_MARKETS or not (the ME may add one while this process runs): a stored row is the record's own
-//      market id and exact integers, nothing of the market's definition. A trade of a market id outside 1..64 is the
+//      market id and exact integers, nothing of the market's definition. A trade of a market id outside 1..500 is the
 //      halt UNKNOWN_MARKET: not stored, not skipped, the read position stays on it. A takerIsBuy byte that is neither
 //      0 nor 1 is SOURCE_SCHEMA.
 //   5. seq > the next one: this source does not hold the next record. Believed only on a read from the chain start:

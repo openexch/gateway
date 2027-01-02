@@ -478,7 +478,7 @@ public:
         const std::int64_t lastData = s.lastStreamNs.load();
         line("gauge", "market_data_age_ms", "Age of the last accepted market data frame (-1 = none yet).",
             lastData < 0 ? std::string("-1") : std::to_string((rt::Supervisor::monotonicNs() - lastData) / 1'000'000LL));
-        line("counter", "foreign_market_frames_total", "Book frames of a market id outside 1..64, dropped.",
+        line("counter", "foreign_market_frames_total", "Book frames of a market id outside 1..500, dropped.",
             std::to_string(s.foreignMarket.load()));
         line("counter", "book_malformed_total", "Book frames without a readable market, dropped.",
             std::to_string(s.malformedNoMarket.load()));

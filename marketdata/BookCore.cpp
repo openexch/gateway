@@ -510,7 +510,7 @@ void BookCore::subscribe(std::uint64_t connId, std::int64_t marketId, std::int64
         return;
     }
     Conn &conn = it->second;
-    // an id 1..64 nothing arrived for yet is taken too, and stays outside the served set: its initial state is the empty
+    // an id 1..500 nothing arrived for yet is taken too, and stays outside the served set: its initial state is the empty
     // book marked stale, and its first frame reaches this subscription
     if (!ServedMarkets::valid(marketId))
     {

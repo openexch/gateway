@@ -773,7 +773,7 @@ add_test(NAME marketdata.gw_md_tc_send_drops COMMAND gw_md_tc_send_drops md_ws_c
 # defines, never in a binary) and runs the case that guards it; the case must fail with the named text.
 #   MD_NC_NO_CHAIN_CHECK         every decoded delta is sent, whatever the ladder made of it
 #   MD_NC_DEFAULT_PUBLIC_BIND    MD_PUBLIC_BIND falls back to a default port
-#   MD_NC_NO_SERVED_SET_CHECK    every id 1..64 is served, whether anything of it arrived or not
+#   MD_NC_NO_SERVED_SET_CHECK    every id 1..500 is served, whether anything of it arrived or not
 #   MD_NC_MARKETID_STRING        marketId written as a JSON string
 #   MD_NC_NO_BOOK_VERSION        bookVersion left out of the book frames
 #   MD_NC_NUMBER_PRICE           prices and quantities written as JSON numbers
@@ -782,7 +782,7 @@ add_test(NAME marketdata.gw_md_tc_send_drops COMMAND gw_md_tc_send_drops md_ws_c
 # and of the trade path (the pure part; the PostgreSQL and process parts are registered below):
 #   MD_NC_WALLCLOCK_BUCKET       a candle bucket from the time the trade arrived, not from its journal timestamp
 #   MD_NC_QUOTE_64               the quote volume as a 64-bit product
-#   MD_NC_NO_MARKET_CHECK        a trade of a market id outside 1..64 taken like any other
+#   MD_NC_NO_MARKET_CHECK        a trade of a market id outside 1..500 taken like any other
 #   MD_NC_NO_EPOCH_CHECK         a record of another meEpoch taken like any other
 #   MD_NC_NO_PREFIX_CHECK        a jump over the next record taken as if the records in between did not exist
 #   MD_NC_NO_LIVE_EMIT_CURSOR    a trade read again is handed to the live path again
@@ -833,7 +833,7 @@ set(GW_MD_CONTROLS
     "MD_NC_REST_FROM_MEMORY|md_candles_route_history_down|REST candles answered without the history"
     "MD_NC_WALLCLOCK_BUCKET|md_candles_function_of_trade_set|candle bucket depends on arrival time"
     "MD_NC_QUOTE_64|md_candles_function_of_trade_set|quote volume overflow"
-    "MD_NC_NO_MARKET_CHECK|md_trade_take_record|trade stored for a market id outside 1..64"
+    "MD_NC_NO_MARKET_CHECK|md_trade_take_record|trade stored for a market id outside 1..500"
     "MD_NC_NO_EPOCH_CHECK|md_trade_forward_rule|trades of two genesis epochs in one history"
     "MD_NC_NO_PREFIX_CHECK|md_trade_forward_rule|trades skipped over a purged prefix"
     "MD_NC_NO_LIVE_EMIT_CURSOR|md_trade_live_emit_cursor|trade [0-9]+ sent twice to one connection"
@@ -1345,7 +1345,7 @@ if(GW_TEST_BUILDS)
     #   MD_NC_STAY_ON_A_WAITING_SOURCE  a source that gives no record for now not left for the next one
     #   MD_NC_CONFLICT_IS_ANOTHER_WRITER  a trade id stored with other content reported as another writer (exit 75)
     #   MD_NC_NO_WRITER_LOCK     no writer lock at the start
-    #   MD_NC_NO_MARKET_CHECK    a trade of a market id outside 1..64 stored
+    #   MD_NC_NO_MARKET_CHECK    a trade of a market id outside 1..500 stored
     #   MD_NC_EMPTY_SERIES       empty tape and candle series sent while the history was down at the start
     #   MD_NC_REST_FROM_MEMORY   GET /api/candles answers a failed history read with 200
     foreach(entry "oe-marketdata-tc-commit-pause|MD_TC_COMMIT_PAUSE|HistoryWriter.cpp"
@@ -1404,7 +1404,7 @@ if(GW_TEST_BUILDS)
                 "purged|oe-marketdata-nc-no-partial-flag|partial history reported as whole"
                 "schema|oe-marketdata-nc-no-schema-check|journal decoded under the wrong schema"
                 "second_instance|oe-marketdata-nc-no-writer-lock|two market history writers"
-                "unknown_market|oe-marketdata-nc-no-market-check|trade stored for a market id outside 1..64")
+                "unknown_market|oe-marketdata-nc-no-market-check|trade stored for a market id outside 1..500")
             string(REPLACE "|" ";" parts "${entry}")
             list(GET parts 0 case)
             list(GET parts 1 binary)

@@ -131,48 +131,7 @@ std::map<CandleKey, CandleRow> aggregate(const std::vector<TradeRow> &trades, st
 
 std::optional<Ticker> tickerOf(std::int32_t marketId, const std::vector<CandleRow> &candles1m, std::int64_t asOfUs)
 {
-    const CandleRow *oldest = nullptr;
-    const CandleRow *newest = nullptr;
-    Ticker t;
-    t.marketId = marketId;
-    for (const CandleRow &c : candles1m)
-    {
-        if (c.marketId != marketId || 60 != c.intervalS || c.bucketStartUs > asOfUs ||
-            c.bucketStartUs < asOfUs - TICKER_WINDOW_US)
-        {
-            continue;
-        }
-        if (nullptr == oldest)
-        {
-            t.high24h = c.high;
-            t.low24h = c.low;
-        }
-        else
-        {
-            t.high24h = std::max(t.high24h, c.high);
-            t.low24h = std::min(t.low24h, c.low);
-        }
-        if (nullptr == oldest || c.bucketStartUs < oldest->bucketStartUs)
-        {
-            oldest = &c;
-        }
-        if (nullptr == newest || c.bucketStartUs > newest->bucketStartUs)
-        {
-            newest = &c;
-        }
-        t.volume24hQuote += c.volumeQuote;
-        t.volume24hBase += c.volumeBase;
-    }
-    if (nullptr == oldest)
-    {
-        return std::nullopt;
-    }
-    t.lastPrice = newest->close;
-    t.openPrice = oldest->open;
-    t.priceChange = t.lastPrice - t.openPrice;
-    t.priceChangePctE8 = 0 == t.openPrice ? 0
-        : static_cast<std::int64_t>(static_cast<Int128>(t.priceChange) * 100 * 100'000'000 / t.openPrice);
-    return t;
+    return tickerOver(marketId, candles1m, asOfUs);
 }
 
 }}}

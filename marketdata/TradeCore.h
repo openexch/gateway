@@ -32,9 +32,10 @@
 //
 // The ticker is tickerOf (Candles.h) over the memory 1m candles, as of max(the wall clock, the newest trade's journal
 // clusterTimeUs), in epoch microseconds (the wall clock is read in microseconds too): a trade stamped ahead of this host's clock still counts. A market with trades and none in the window keeps
-// its newest trade's price with every 24 h value 0 and stays in TICKERS; a market that never traded is absent. TICKERS is sent every MD_TICKERS_INTERVAL_MS
-// when its entries changed (the entries are compared, not the frame's timestamp). The memory keeps the newest
-// MD_RECENT_TRADES trades per market, and the newest MD_CANDLE_HISTORY 1m buckets plus every bucket the 24 h window
+// its newest trade's price with every 24 h value 0 and stays in TICKERS; a market that never traded is absent. The
+// TICKERS of an initial state names every market with a ticker. Every MD_TICKERS_INTERVAL_MS one goes to every
+// connection with the entries that changed since the last one, and none when nothing did (the entries are compared, not
+// the frame's timestamp). The memory keeps the newest MD_RECENT_TRADES trades per market, and the newest MD_CANDLE_HISTORY 1m buckets plus every bucket the 24 h window
 // can still reach.
 
 namespace openexchange { namespace gateway { namespace marketdata {
@@ -65,7 +66,7 @@ public:
     bool takeStart() noexcept;
     // The frames of a flush that is due, per market (in market id order, each market's frames in sending order).
     std::vector<std::pair<int, Frame>> flushDue(std::int64_t nowNs);
-    // The TICKERS frame when the interval passed and its entries changed.
+    // The TICKERS frame of the markets whose entry changed, when the interval passed and there is one.
     std::optional<Frame> tickersDue(std::int64_t nowNs);
 
     // the initial state's parts (after the start)
@@ -82,9 +83,21 @@ private:
         std::deque<TradeRow> tape;
         std::deque<CandleRow> candles; // 1m, ascending by bucket
         std::int64_t lastTradeUs = 0;
+        // The ticker as it was last computed. It moves only when the candles do (fresh = false) or when asOf enters
+        // another minute: the 24 h window then reaches other buckets. Every market is asked each tickers interval.
+        struct Computed
+        {
+            bool fresh = false;
+            std::int64_t from = 0, to = 0; // the minutes at or after the window's start and at or before asOf
+            std::optional<Ticker> ticker;
+            std::string entry;             // its entry of TICKERS, empty without a ticker
+        };
+        mutable Computed computed;
+        std::string sentEntry; // as the connections have it: from the last TICKERS that named the market
     };
 
     std::int64_t asOf() const;
+    const Market::Computed &computedOf(int marketId, const Market &m, std::int64_t asOfUs) const;
     std::optional<Ticker> tickerOf(int marketId, std::int64_t asOfUs) const;
     std::string tickerEntries(std::int64_t asOfUs) const;
     void prune(Market &m, std::int64_t asOfUs);
@@ -101,7 +114,6 @@ private:
     std::int64_t m_nextFlushNs = 0;         // no flush before it (monotonic)
     std::int64_t m_maxTradeUs = 0;
     std::int64_t m_nextTickersNs = -1;
-    std::string m_lastTickers;
 };
 
 }}}

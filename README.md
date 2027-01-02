@@ -102,12 +102,12 @@ Other arguments exit 64 before a setting is read.
   always a proxy) and for `oe-marketdata` when `MD_PUBLIC_BIND` is a loopback address.
 
 Set `MD_EXPECTED_MARKETS` to the comma-separated IDs the ME serves at the start, for example `1,2,3,4,5,6`.
-Each ID must be unique and in 1..64. The list is a minimum: every listed book must be fresh for book readiness, and
-another market in 1..64 is served, without a restart, from the first book frame or trade the ME sends of it (after a
+Each ID must be unique and in 1..500. The list is a minimum: every listed book must be fresh for book readiness, and
+another market in 1..500 is served, without a restart, from the first book frame or trade the ME sends of it (after a
 restart also from its stored trades and candles). Such a market counts for book readiness from its first snapshot on.
-A subscription may name any ID in 1..64: until something of that market arrives, the client gets an empty book with
+A subscription may name any ID in 1..500: until something of that market arrives, the client gets an empty book with
 `"stale":true`, as for a listed market without a snapshot, and the first frame follows on the same subscription.
-`/api/candles` answers such an ID with an empty list. Neither puts it on `/health` or into readiness. An ID outside 1..64
+`/api/candles` answers such an ID with an empty list. Neither puts it on `/health` or into readiness. An ID outside 1..500
 is refused on both; its book frames are dropped, and a trade of one halts the tape before advancing its cursor. `/health` lists every served market under
 `books` with its freshness (`state`, `lastFrameAgeMs`), whether it is in the list (`expected`) and whether readiness is
 judged on it (`required`).
