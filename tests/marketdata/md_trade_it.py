@@ -25,7 +25,7 @@ Cases (each prints PASS/FAIL lines; a control build must fail with its text):
   added_market    trades of a market outside MD_EXPECTED_MARKETS on a running service: stored once under its own id
                   with the other markets' trades, no halt, served on /ws and /api/candles with no restart; after a
                   restart with the same MD_EXPECTED_MARKETS it is served from its stored rows
-  unknown_market  a trade of a market id outside 1..64: the halt UNKNOWN_MARKET, neither stored nor skipped
+  unknown_market  a trade of a market id outside 1..500: the halt UNKNOWN_MARKET, neither stored nor skipped
   stored_tail_lost  the engine lost trades that are stored and gives their ids again: the halt HISTORY_CONFLICT names the
                   first such record, nothing is committed, a restart finds it again; after marketdata-reset the history
                   holds only what happened
@@ -851,13 +851,13 @@ def case_unknown_market(ctx):
     a = ctx.archive("a")
     j = Journal()
     append_records(a, j, 1, 10, EPOCH_A)
-    a.append(j.trade(11, EPOCH_A, 11, market=65))
+    a.append(j.trade(11, EPOCH_A, 11, market=501))
     append_records(a, j, 12, 14, EPOCH_A)
     md = ctx.md("halted", a)
     md.wait_started()
     md.wait_halt_or_commit("UNKNOWN_MARKET", 11)
     if ctx.pg.md("SELECT count(*) FROM md_trades WHERE trade_id = 11") != "0":
-        raise Failure("trade stored for a market id outside 1..64")
+        raise Failure("trade stored for a market id outside 1..500")
     md.wait_halt("UNKNOWN_MARKET")
     check(int(ctx.pg.md("SELECT last_journal_seq FROM md_state")) == 10, "the cursor is not 10 under the halt")
     print(f"PASS halt UNKNOWN_MARKET: {md.trades()['haltDetail']}")

@@ -350,7 +350,7 @@ TEST(md_live_ticker_window_and_scales)
     parseDecimal("500000000000000000000000000000000", big); // 5e32 units of 10^-16
     CHECK("50000000000000000" == formatScaled(big, 16));
     // a day later market 3's window is empty: it turns quiet (its newest price, the 24 h values 0) and stays in TICKERS;
-    // the change is sent once
+    // the change is sent once, and market 1, which did not change, is not in that frame
     auto c = rig.open(1);
     rig.cycle(1);
     const std::size_t before = c->frames.size();
@@ -359,10 +359,11 @@ TEST(md_live_ticker_window_and_scales)
     const std::string quiet3 = "{\"marketId\":3,\"lastPrice\":\"15000.5\",\"priceChange\":\"0\",\"priceChangePercent\":"
         "\"0\",\"high24h\":\"0\",\"low24h\":\"0\",\"volume24h\":\"0\",\"timestamp\":1700000130000999}";
     CHECK_MSG(c->frames.size() == before + 1 &&
-            std::string::npos != c->frames.back().text.find("\"tickers\":[{" + quiet1 + "}," + quiet3 + "]"),
+            std::string::npos != c->frames.back().text.find("\"tickers\":[" + quiet3 + "]"),
         "quiet markets in TICKERS: " + (c->frames.empty() ? std::string() : c->frames.back().text));
     rig.cycle(1000);
     CHECK(c->frames.size() == before + 1);
+    CHECK(std::string::npos != rig.trades.tickers().text->find("\"tickers\":[{" + quiet1 + "}," + quiet3 + "]"));
     // a live trade makes the market active again
     rig.live(trade(105, 3, 1'501'000'000'000, 10'000'000, true, rig.wallUs / 1000));
     rig.cycle(25);
@@ -515,7 +516,7 @@ TEST(md_candles_route_parameters)
     // every missing or unknown value is 400 naming the field: no silent default
     const std::vector<std::pair<std::string, std::string>> cases = { { "", "marketId" },
         { "interval=1m&limit=5", "marketId" }, { "marketId=&interval=1m&limit=5", "marketId" },
-        { "marketId=65&interval=1m&limit=5", "marketId" }, { "marketId=0&interval=1m&limit=5", "marketId" },
+        { "marketId=501&interval=1m&limit=5", "marketId" }, { "marketId=0&interval=1m&limit=5", "marketId" },
         { "marketId=x&interval=1m&limit=5", "marketId" },
         { "marketId=1&limit=5", "interval" }, { "marketId=1&interval=2m&limit=5", "interval" },
         { "marketId=1&interval=1m", "limit" }, { "marketId=1&interval=1m&limit=0", "limit" },
@@ -527,8 +528,8 @@ TEST(md_candles_route_parameters)
         const bool ok = parseCandleQuery(c.first, 500, q, bad);
         CHECK_MSG(!ok && 400 == bad.status && c.second == detailOf(bad), "'" + c.first + "' -> " + bad.body);
     }
-    // any market id 1..64 may be asked for, whether anything of it arrived or not
-    CHECK(parseCandleQuery("marketId=64&interval=1m&limit=5", 500, q, bad) && 64 == q.marketId);
+    // any market id 1..500 may be asked for, whether anything of it arrived or not
+    CHECK(parseCandleQuery("marketId=500&interval=1m&limit=5", 500, q, bad) && 500 == q.marketId);
 }
 
 TEST(md_candles_route_body)

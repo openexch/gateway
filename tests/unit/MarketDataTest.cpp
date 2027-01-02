@@ -667,7 +667,7 @@ TEST(md_settings_required_keys)
 TEST(md_settings_invalid_forms)
 {
     const std::vector<std::pair<std::pair<std::string, std::string>, std::string>> cases = {
-        { { "MD_EXPECTED_MARKETS", "1,65" }, "invalid setting: MD_EXPECTED_MARKETS" },
+        { { "MD_EXPECTED_MARKETS", "1,501" }, "invalid setting: MD_EXPECTED_MARKETS" },
         { { "MD_EXPECTED_MARKETS", "0" }, "invalid setting: MD_EXPECTED_MARKETS" },
         { { "MD_EXPECTED_MARKETS", "1,1" }, "invalid setting: MD_EXPECTED_MARKETS" },
         { { "MD_EXPECTED_MARKETS", "1,,2" }, "invalid setting: MD_EXPECTED_MARKETS" },
@@ -862,31 +862,31 @@ TEST(md_session_end_resets_books)
 TEST(md_catalog_market_ids)
 {
     auto env = mdEnv();
-    env["MD_EXPECTED_MARKETS"] = "1,6,64";
+    env["MD_EXPECTED_MARKETS"] = "1,6,500";
     const auto p = md(env);
     CHECK_MSG(p.ok(), joined(p.errors));
-    CHECK((p.settings.expectedMarkets == std::vector<int>{ 1, 6, 64 }));
+    CHECK((p.settings.expectedMarkets == std::vector<int>{ 1, 6, 500 }));
     Rig rig(p.settings.expectedMarkets);
     const MarketDataReadyBounds bounds{ 10'000, 15'000 };
-    auto client = rig.client(1, 64);
+    auto client = rig.client(1, 500);
     rig.up(1);
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
-    for (const int id : { 1, 6, 0, 65 })
+    for (const int id : { 1, 6, 0, 501 })
     {
         rig.data(snapshot(id, 10, 1, {}, {}));
     }
     CHECK(2 == rig.stats.foreignMarket.load());
     CHECK(!failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty());
     CHECK(MdBookState::FRESH == rig.core.bookState(6, rig.now));
-    CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(64, rig.now));
-    rig.data(snapshot(64, 20, 2, { { 100'000'000, 1, 1 } }, {}));
+    CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(500, rig.now));
+    rig.data(snapshot(500, 20, 2, { { 100'000'000, 1, 1 } }, {}));
     CHECK(failing(marketDataBookConditions(rig.status(), rig.now, bounds)).empty());
-    rig.data(delta(64, 20, 21, 3, { { 100'000'000, 2, 2, 0, 1 } }));
+    rig.data(delta(500, 20, 21, 3, { { 100'000'000, 2, 2, 0, 1 } }));
     CHECK(!client->frames.empty() && FrameType::BOOK_DELTA == client->frames.back().type &&
-        64 == parsed(client->frames.back().text).at("marketId").as_int64());
+        500 == parsed(client->frames.back().text).at("marketId").as_int64());
     rig.down();
-    CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(64, rig.now));
-    CHECK(!rig.status().mdMarkets[63].ladderOk);
+    CHECK(MdBookState::NO_SNAPSHOT == rig.core.bookState(500, rig.now));
+    CHECK(!rig.status().mdMarkets[499].ladderOk);
     CHECK(!client->frames.empty() && client->frames.back().text.find("\"stale\":true") != std::string::npos);
 }
 
@@ -980,18 +980,18 @@ TEST(md_subscribe_before_the_first_frame)
         CHECK(std::string::npos != book.find("\"bids\":[],\"asks\":[]") &&
             std::string::npos != book.find("\"stale\":true"));
 
-        // 64 ids asked for on one connection, and the refused ones: nothing is served, listed or judged because of it
+        // 500 ids asked for on one connection, and the refused ones: nothing is served, listed or judged because of it
         for (const int id : { 1, 2, 3 })
         {
             rig.data(snapshot(id, 10, 1, {}, {}));
         }
         auto greedy = rig.client(3, 1);
-        for (int id = 1; id <= 64; ++id)
+        for (int id = 1; id <= 500; ++id)
         {
             rig.core.subscribe(3, id, rig.now);
         }
         CHECK(std::string::npos == greedy->frames.back().text.find("UNKNOWN_MARKET"));
-        for (const std::int64_t id : { std::int64_t{ 0 }, std::int64_t{ -1 }, std::int64_t{ 65 }, INT64_MAX })
+        for (const std::int64_t id : { std::int64_t{ 0 }, std::int64_t{ -1 }, std::int64_t{ 501 }, INT64_MAX })
         {
             rig.core.subscribe(3, id, rig.now);
             CHECK(std::string::npos != greedy->frames.back().text.find("UNKNOWN_MARKET"));
@@ -1028,7 +1028,7 @@ TEST(md_market_id_outside_the_range)
     auto a = rig.client(1, 3);
     rig.egress(JAVA_CLUSTER_HEARTBEAT_V13);
     const std::size_t before = a->frames.size();
-    for (const int id : { 0, -1, 65, 1'000'000 })
+    for (const int id : { 0, -1, 501, 1'000'000 })
     {
         rig.data(snapshot(id, 50, 1'700'000'000'000LL, { { 100'000'000, 1, 1 } }, {}));
         CHECK(!rig.served.add(id) && !rig.core.served(id));
@@ -1406,7 +1406,7 @@ TEST(md_stream_empty_exchange_is_no_fault)
     hour();
     rig.data(snapshot(1, 1, 1, {}, {}), 0);                                // an ended term
     rig.data(snapshot(1, 1, 1, {}, {}), 1, mdlive::heartbeatEpoch() + 1);  // another epoch
-    rig.data(snapshot(65, 1, 1, {}, {}));                                  // no market
+    rig.data(snapshot(501, 1, 1, {}, {}));                                  // no market
     hour();
     CHECK_MSG(!renewed && 0 == rig.stats.streamRenewals.load(), "an empty exchange is taken for a silent stream");
     CHECK(MdBookState::NOT_SERVED == rig.core.bookState(1, rig.now));
@@ -1879,6 +1879,47 @@ TEST(md_readiness_empty_book_goes_stale)
         CHECK(MdBookState::FRESH == rig.core.bookState(2, rig.now) && ready() && 0 == rig.stats.booksStale.load());
         CHECK(0 == snapshotsWith({ client->frames.back() }, "\"stale\":true"));
     }
+}
+
+// A Status copy takes the market slots in use, and a shorter list leaves nothing of the longer one behind.
+TEST(md_status_copies_the_market_slots_in_use)
+{
+    Status few;
+    Status many;
+    few.mdMarkets[1].ladderOk = true;
+    many.mdMarkets[499].ladderOk = true;
+    Status copy = many;
+    CHECK(500 == copy.mdMarkets.size() && std::as_const(copy).mdMarkets[499].ladderOk);
+    copy = few;
+    CHECK(2 == copy.mdMarkets.size() && std::as_const(copy).mdMarkets[1].ladderOk);
+    CHECK(!std::as_const(copy).mdMarkets[499].ladderOk);
+    CHECK(0 == Status{}.mdMarkets.size());
+}
+
+// ServedMarkets keeps its ids in several words: each id is its own, the last ids of a word and the first of the next
+// included.
+TEST(md_served_set_of_500_markets)
+{
+    ServedMarkets served({});
+    std::vector<int> want;
+    for (const int id : { 500, 1, 64, 65, 128, 129, 499 })
+    {
+        CHECK(!served.has(id));
+        CHECK(served.add(id));
+        CHECK(!served.add(id));
+        want.push_back(id);
+    }
+    std::sort(want.begin(), want.end());
+    CHECK(served.ids() == want);
+    for (const std::int64_t id : { std::int64_t{ 0 }, std::int64_t{ -1 }, std::int64_t{ 501 }, INT64_MAX })
+    {
+        CHECK(!served.add(id) && !served.has(id));
+    }
+    for (int id = 1; id <= 500; ++id)
+    {
+        CHECK(served.add(id) == (want.end() == std::find(want.begin(), want.end(), id)));
+    }
+    CHECK(500 == served.ids().size());
 }
 
 // A listed market nobody has used: without a full book it is not ready; with one, version 0 and no level, it is an empty

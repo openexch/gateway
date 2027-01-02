@@ -70,7 +70,10 @@ void TradeCore::onTradePathStart(MarketSeed seed)
     {
         prune(kv.second, at);
     }
-    m_lastTickers = tickerEntries(at);
+    for (auto &kv : m_markets)
+    {
+        kv.second.sentEntry = computedOf(kv.first, kv.second, at).entry;
+    }
     m_nextTickersNs = -1;
     m_started = true;
     m_startTaken = false;
@@ -80,7 +83,7 @@ void TradeCore::onLiveTrade(const TradeRow &trade)
 {
     if (!m_started)
     {
-        return; // never before the start; a market id outside 1..64 never reaches here (UNKNOWN_MARKET halts first)
+        return; // never before the start; a market id outside 1..500 never reaches here (UNKNOWN_MARKET halts first)
     }
     m_buffer.push_back(trade);
     m_anyTrade = true;
@@ -101,51 +104,51 @@ std::int64_t TradeCore::asOf() const
     return std::max(m_wallClockUs(), m_maxTradeUs);
 }
 
+const TradeCore::Market::Computed &TradeCore::computedOf(int marketId, const Market &m, std::int64_t asOfUs) const
+{
+    Market::Computed &c = m.computed;
+    const std::int64_t to = asOfUs / MINUTE_US;
+    const std::int64_t from = (asOfUs + MINUTE_US - 1) / MINUTE_US;
+    if (c.fresh && from == c.from && to == c.to)
+    {
+        return c;
+    }
+    c.fresh = true;
+    c.from = from;
+    c.to = to;
+    c.ticker = tickerOver(marketId, m.candles, asOfUs);
+    if (!c.ticker && (!m.tape.empty() || !m.candles.empty()))
+    {
+        // a quiet market (trades, none in the 24 h window): the newest trade's price, every 24 h value 0, and it stays
+        // in TICKERS (the old service's rule); a market that never traded has no price and no entry
+        Ticker quiet;
+        quiet.marketId = marketId;
+        // the tape is in journal order: the newest trade last
+        quiet.lastPrice = !m.tape.empty() ? m.tape.back().price : m.candles.back().close;
+        c.ticker = quiet;
+    }
+    c.entry = c.ticker ? renderTickerEntries({ { *c.ticker, m.lastTradeUs } }) : std::string();
+    return c;
+}
+
 std::optional<Ticker> TradeCore::tickerOf(int marketId, std::int64_t asOfUs) const
 {
     const Market *m = market(marketId);
-    if (nullptr == m)
-    {
-        return std::nullopt;
-    }
-    if (!m->candles.empty())
-    {
-        const std::vector<CandleRow> candles(m->candles.begin(), m->candles.end());
-        if (std::optional<Ticker> t = marketdata::tickerOf(marketId, candles, asOfUs))
-        {
-            return t;
-        }
-    }
-    // a quiet market (trades, none in the 24 h window): the newest trade's price, every 24 h value 0, and it stays in
-    // TICKERS (the old service's rule); a market that never traded has no price and no entry
-    Ticker quiet;
-    quiet.marketId = marketId;
-    if (!m->tape.empty())
-    {
-        quiet.lastPrice = m->tape.back().price; // the tape is in journal order: the newest trade last
-    }
-    else if (!m->candles.empty())
-    {
-        quiet.lastPrice = m->candles.back().close;
-    }
-    else
-    {
-        return std::nullopt;
-    }
-    return quiet;
+    return nullptr == m ? std::nullopt : computedOf(marketId, *m, asOfUs).ticker;
 }
 
 std::string TradeCore::tickerEntries(std::int64_t asOfUs) const
 {
-    std::vector<std::pair<Ticker, std::int64_t>> list;
+    std::string out;
     for (const auto &kv : m_markets)
     {
-        if (const std::optional<Ticker> t = tickerOf(kv.first, asOfUs))
+        const std::string &entry = computedOf(kv.first, kv.second, asOfUs).entry;
+        if (!entry.empty())
         {
-            list.emplace_back(*t, kv.second.lastTradeUs);
+            out += (out.empty() ? "" : ",") + entry;
         }
     }
-    return renderTickerEntries(list);
+    return out;
 }
 
 void TradeCore::prune(Market &m, std::int64_t asOfUs)
@@ -215,6 +218,7 @@ std::vector<std::pair<int, Frame>> TradeCore::flushDue(std::int64_t nowNs)
             }
             touched.push_back(c.bucketStartUs);
         }
+        m.computed.fresh = false;
         out.emplace_back(id, make(renderTradesBatch(id, trades, wallUs), FrameType::TRADES_BATCH));
         out.emplace_back(id, make(renderTickerStats(id, tickerOf(id, at), m.lastTradeUs), FrameType::TICKER_STATS));
         std::sort(touched.begin(), touched.end());
@@ -242,17 +246,22 @@ std::optional<Frame> TradeCore::tickersDue(std::int64_t nowNs)
     m_nextTickersNs = nowNs + m_settings.tickersIntervalMs * 1'000'000LL;
     const std::int64_t wallUs = m_wallClockUs(); // the envelope's sending time (epoch microseconds)
     const std::int64_t at = std::max(wallUs, m_maxTradeUs);
+    std::string changed;
     for (auto &kv : m_markets)
     {
         prune(kv.second, at);
+        const std::string &entry = computedOf(kv.first, kv.second, at).entry;
+        if (entry != kv.second.sentEntry)
+        {
+            kv.second.sentEntry = entry;
+            changed += (changed.empty() ? "" : ",") + entry; // never empty: a market with a ticker keeps one
+        }
     }
-    std::string entries = tickerEntries(at);
-    if (entries == m_lastTickers)
+    if (changed.empty())
     {
         return std::nullopt;
     }
-    m_lastTickers = std::move(entries);
-    return make(renderTickers(m_lastTickers, wallUs), FrameType::TICKERS);
+    return make(renderTickers(changed, wallUs), FrameType::TICKERS);
 }
 
 Frame TradeCore::tickerStats(int marketId) const

@@ -40,8 +40,8 @@
 //
 // On both, a frame of another order-schema version is refused, never decoded by guess, and turns readiness red
 // (match_version) until a frame of this version arrives there. Each market has its own cluster-tools BookLadder (20
-// levels per side). MD_EXPECTED_MARKETS is a minimum: a readable book frame of another id 1..64 makes
-// that market served from this frame on (ServedMarkets.h). One outside 1..64 is counted as foreign before reaching a
+// levels per side). MD_EXPECTED_MARKETS is a minimum: a readable book frame of another id 1..500 makes
+// that market served from this frame on (ServedMarkets.h). One outside 1..500 is counted as foreign before reaching a
 // ladder or a client.
 //
 // Book frames. A snapshot the ladder applied goes to the market's subscribers as BOOK_SNAPSHOT; a delta it applied as
@@ -52,7 +52,7 @@
 // the one rule readiness uses (Readiness.h mdBookState).
 //
 // Subscriptions (the rule match-gateway had): one market per connection; `subscribe` replaces it; there is no
-// unsubscribe. Any market id 1..64 may be named, any other is UNKNOWN_MARKET. One nothing arrived for yet
+// unsubscribe. Any market id 1..500 may be named, any other is UNKNOWN_MARKET. One nothing arrived for yet
 // gets what an expected market without a snapshot gets, an empty book with "stale":true, and its first frame follows
 // on the same subscription. The subscription does not make it a served market. A new connection gets the
 // all-market TICKERS at once, before any subscribe. On subscribe:

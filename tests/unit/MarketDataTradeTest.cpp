@@ -172,14 +172,14 @@ TEST(md_trade_take_record)
         CHECK(Taken::ADVANCE == takeRecord(nullptr, 0, other, t));
     }
     // a market the ME added: taken under its own id
-    auto added = tradeBytes(14, 7, 557, 64, 1, 1, 1, 1);
-    CHECK(Taken::TRADE == takeRecord(added.data(), added.size(), 1, t) && 64 == t.marketId && 557 == t.tradeId);
-    // an id outside 1..64
-    for (const int id : { 65, 0, -1 })
+    auto added = tradeBytes(14, 7, 557, 500, 1, 1, 1, 1);
+    CHECK(Taken::TRADE == takeRecord(added.data(), added.size(), 1, t) && 500 == t.marketId && 557 == t.tradeId);
+    // an id outside 1..500
+    for (const int id : { 501, 0, -1 })
     {
         auto outside = tradeBytes(14, 7, 558, id, 1, 1, 1, 1);
         const Taken unknown = takeRecord(outside.data(), outside.size(), 1, t);
-        CHECK_MSG(Taken::UNKNOWN_MARKET == unknown, "trade stored for a market id outside 1..64");
+        CHECK_MSG(Taken::UNKNOWN_MARKET == unknown, "trade stored for a market id outside 1..500");
         CHECK(id == t.marketId && 558 == t.tradeId);
     }
     // a takerIsBuy byte that is neither 0 nor 1, a record of the wrong length

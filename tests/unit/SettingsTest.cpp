@@ -548,7 +548,7 @@ TEST(manual_demo_transfers_require_a_scoped_environment_and_named_limits)
 {
     const auto env = with(gatewayEnv(), { { "GATEWAY_ALLOW_TREASURY_LANE", "manual-test" },
         { "GATEWAY_TREASURY_CREDENTIAL", "9:TREASURY:" + SECRET_HEX },
-        { "GATEWAY_FAUCET_MAX_AMOUNT", "0:BTC:0.00000001,4:USD:100" } });
+        { "GATEWAY_FAUCET_MAX_AMOUNT", "0:BTC:0.00000001,999:USD:100" } });
     CHECK(!gw(env).ok());
     const auto scoped = with(env, { { "GATEWAY_ENVIRONMENT_ID", "test-123" } });
     for (const char *mode : { "manual-test", "manual-devbox" })
@@ -562,7 +562,7 @@ TEST(manual_demo_transfers_require_a_scoped_environment_and_named_limits)
     {
         CHECK(!gw(with(scoped, { { "GATEWAY_ALLOW_TREASURY_LANE", mode } })).ok());
     }
-    for (const char *cap : { "0:5", "00:BTC:1", "64:BTC:1", "0::1", "0:btc:1", "0:USD:0",
+    for (const char *cap : { "0:5", "00:BTC:1", "1000:BTC:1", "0::1", "0:btc:1", "0:USD:0",
              "1:BTC:1,1:ETH:2", "1:BTC:1,2:BTC:2", "1:BTC:1.0", "1:BTC:92233720368.54775808" })
     {
         CHECK_MSG(!gw(with(scoped, { { "GATEWAY_FAUCET_MAX_AMOUNT", cap } })).ok(), cap);
@@ -573,7 +573,7 @@ TEST(funded_demo_requires_scoped_non_overlapping_named_amounts)
 {
     const auto env = with(gatewayEnv(), { { "GATEWAY_ALLOW_TREASURY_LANE", "funded-devbox" },
         { "GATEWAY_TREASURY_CREDENTIAL", "9:TREASURY:" + SECRET_HEX },
-        { "GATEWAY_FAUCET_MAX_AMOUNT", "0:BTC:0:0.00000001:5,4:USD:2:10000:0" } });
+        { "GATEWAY_FAUCET_MAX_AMOUNT", "0:BTC:0:0.00000001:5,999:USD:2:10000:0" } });
     CHECK(!gw(env).ok());
     const auto scoped = with(env, { { "GATEWAY_ENVIRONMENT_ID", "sandbox-1" } });
     for (const char *mode : { "funded-devbox", "funded-test" })
@@ -589,7 +589,7 @@ TEST(funded_demo_requires_scoped_non_overlapping_named_amounts)
     {
         CHECK(!gw(with(scoped, { { "GATEWAY_ALLOW_TREASURY_LANE", mode } })).ok());
     }
-    for (const char *cap : { "0:5", "1:BTC:1", "1:BTC:1:1", "0:USD:0:0:0", "64:USD:0:1:0", "0:BTC:0:-1:2",
+    for (const char *cap : { "0:5", "1:BTC:1", "1:BTC:1:1", "0:USD:0:0:0", "1000:USD:0:1:0", "0:BTC:0:-1:2",
             "0:btc:0:1:0", "1:BTC:0:1:2,1:USD:0:1:2", "0:BTC:0:1:0,1:BTC:1:0:0", "1:BTC:0:0:0.000000001",
             "1:BTC:0:1:0:0", "0:USD:0:92233720368.54775808:0", "1:ETH:0:0:00", "1:ETH:1.0:0:0" })
     {

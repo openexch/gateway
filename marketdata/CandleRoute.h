@@ -21,7 +21,7 @@
 // market history (md_candles) and nothing else. There is no memory fallback: with the market history down the answer
 // is 503 HISTORY_UNAVAILABLE, never a partial series that would look whole.
 //
-// Parameters, all three required, nothing else accepted (each named at most once): marketId, 1..64
+// Parameters, all three required, nothing else accepted (each named at most once): marketId, 1..500
 // (a market the history holds nothing of has an empty series); interval, one of 1m 5m 15m 1h 4h 1d; limit, a positive
 // integer, capped at MD_CANDLES_LIMIT_MAX. A missing or unknown value, or another parameter, is 400 VALIDATION naming the field (no silent default). The body:
 // {"marketId":N,"interval":"5m","candles":[candle]} (BookFrames.h), the newest `limit` buckets oldest first.

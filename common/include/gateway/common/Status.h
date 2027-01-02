@@ -1,6 +1,7 @@
 #ifndef GATEWAY_COMMON_STATUS_H
 #define GATEWAY_COMMON_STATUS_H
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -14,7 +15,7 @@ namespace openexchange { namespace gateway {
 
 inline constexpr std::size_t WIRE_IGNORED_SLOTS = 7; // at least wire::IGNORED_TEMPLATES.size() (CoreSession asserts it)
 // One readiness slot per supported catalog ID. Readiness.h mdBookRequired says which take part in book freshness.
-inline constexpr std::size_t MD_MARKET_SLOTS = 64;
+inline constexpr std::size_t MD_MARKET_SLOTS = 500;
 
 // oe-marketdata: what readiness needs of one market's book (Readiness.h judges it against the clock and the bounds)
 struct MdMarketStatus
@@ -27,6 +28,39 @@ struct MdMarketStatus
     std::int64_t lastFullBookNs = -1;   // monotonic ns of the last full book the ladder took; -1 = none this session
     bool inDoubt = false;               // a frame that names no market could not be read, and no full book came since:
                                         // it may have been this market's last change
+};
+
+// The readiness slots, market 1 first. Every process publishes its Status from the thread that also carries the orders,
+// and only oe-marketdata has markets in it: a copy takes the slots in use and never the empty rest of the table.
+class MdMarketSlots
+{
+public:
+    MdMarketSlots() = default;
+    MdMarketSlots(const MdMarketSlots &other) { *this = other; }
+    MdMarketSlots &operator=(const MdMarketSlots &other)
+    {
+        if (this != &other)
+        {
+            std::copy_n(other.m_slots.begin(), other.m_used, m_slots.begin());
+            for (std::size_t i = other.m_used; i < m_used; ++i)
+            {
+                m_slots[i] = MdMarketStatus{};
+            }
+            m_used = other.m_used;
+        }
+        return *this;
+    }
+    MdMarketStatus &operator[](std::size_t i) // writing puts the slot, and those before it, in use
+    {
+        m_used = std::max(m_used, i + 1);
+        return m_slots[i];
+    }
+    const MdMarketStatus &operator[](std::size_t i) const { return m_slots[i]; }
+    std::size_t size() const noexcept { return m_used; } // the slots after it are as they start: no market
+
+private:
+    std::array<MdMarketStatus, MD_MARKET_SLOTS> m_slots{};
+    std::size_t m_used = 0;
 };
 
 // What a process has seen of its <P>_TRUSTED_PROXIES list (RateLimit.h SourceAddress), shown by /ready and judged by no
@@ -99,7 +133,7 @@ struct Status
                                            // current leader term and meEpoch); -1 = none since the ladders last emptied
     std::int32_t mdUnknownVersion = -1;    // as coreUnknownVersion, of the ME's order schema
     std::int64_t mdMeEpoch = 0;            // the meEpoch of the last heartbeat (0 = none yet)
-    std::array<MdMarketStatus, MD_MARKET_SLOTS> mdMarkets{};
+    MdMarketSlots mdMarkets;
     bool mdClientsServed = true;           // no frame waits for a client longer than MD_SEND_STALL_MS
     bool mdJournalAttached = false;        // the trade path (JournalFollow, HistoryWriter)
     bool mdJournalFresh = false;

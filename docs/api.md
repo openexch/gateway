@@ -1327,10 +1327,14 @@ Order latency (`oe-gateway`, routes `create`, `cancel` and `amend`; buckets 1, 1
 Public, no credential. The WebSocket is exactly `/ws`; a plain HTTP request to it, a query string or another path is 404.
 
 A connection follows one market at a time: a new `subscribe` replaces the market, and `refresh` sends the state of the
-followed market again (`NOT_SUBSCRIBED` for another one). `subscribe` with a `marketId` outside 1 to 64 is answered with
+followed market again (`NOT_SUBSCRIBED` for another one). `subscribe` with a `marketId` outside 1 to 500 is answered with
 `UNKNOWN_MARKET`. After a `subscribe` the server sends `SUBSCRIPTION_CONFIRMED`, `TICKER_STATS`, `TICKERS`,
 `BOOK_SNAPSHOT`, `TRADES_BATCH` and `CANDLE_HISTORY`, then the changes. While the market history has not been readable
 since the start, it sends the `BOOK_SNAPSHOT` and an `ERROR` with code `HISTORY_UNAVAILABLE` instead.
+
+The `TICKERS` of a new connection, a `subscribe` and a `refresh` names every market that ever traded. Each later one is
+sent when something changed, at most every `MD_TICKERS_INTERVAL_MS`, and names only the markets whose entry changed:
+replace those entries and keep the others.
 
 Client frames on `/ws` are JSON objects with exactly these keys: `{"action":"subscribe","marketId":N}`,
 `{"action":"refresh","marketId":N}` (`marketId` a JSON integer up to 9223372036854775807; a larger one is refused, never clamped) and `{"action":"ping"}`. Any other key, a missing
@@ -1374,7 +1378,7 @@ trade yet.
 
 `GET /api/candles?marketId=1&interval=1m&limit=100` answers `{"marketId":1,"interval":"1m","candles":[...]}`, the newest
 candles in time order. Each candle is `{"time","open","high","low","close","volume","tradeCount"}`. All three parameters
-are required: `marketId` 1 to 64, `interval` one of `1m`, `5m`, `15m`, `1h`, `4h`, `1d`, `limit` a positive integer,
+are required: `marketId` 1 to 500, `interval` one of `1m`, `5m`, `15m`, `1h`, `4h`, `1d`, `limit` a positive integer,
 lowered to `MD_CANDLES_LIMIT_MAX` (500) when above it.
 
 | Status | `code` | When |

@@ -100,6 +100,8 @@ namespace rt = cluster_tools::runtime;
 
 namespace {
 
+constexpr std::int64_t DEMO_ASSET_ID_END = 1000; // asset ids are dense from 0, at most 1,000 of them
+
 // Something exists at `path` (a file, a directory, a dangling symlink): the probe answers "is it a directory", this
 // tells "missing" from "something else is there".
 bool pathExists(const std::string &path)
@@ -1129,9 +1131,9 @@ ParseResult<GatewaySettings> parseGatewaySettings(const Environment &env, const 
                 if (g.namedDemoAssets())
                 {
                     last = item.find(':', colon + 1);
-                    if (last == std::string::npos || !assetOk || assetText != std::to_string(cap.assetId) || cap.assetId >= 64)
+                    if (last == std::string::npos || !assetOk || assetText != std::to_string(cap.assetId) || cap.assetId >= DEMO_ASSET_ID_END)
                     {
-                        r.problem("demo caps require a named asset with assetId in 0..63");
+                        r.problem("demo caps require a named asset with assetId in 0..999");
                         continue;
                     }
                     cap.code = item.substr(colon + 1, last - colon - 1);
